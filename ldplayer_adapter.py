@@ -330,18 +330,18 @@ class LDPlayerAdapter(EmulatorAdapter):
         """Chuyen toa do game (400x652) sang toa do Windows screen.
         
         Args:
-            gx: toa do x trong game
-            gy: toa do y trong game
+            gx: toa do x trong game (int, numpy.int32, numpy.int64 accepted)
+            gy: toa do y trong game (int, numpy.int32, numpy.int64 accepted)
         
         Returns:
-            (screen_x, screen_y) tren Windows desktop
+            (screen_x, screen_y) as native Python ints on Windows desktop
         """
         import ctypes
         import ctypes.wintypes as wintypes
         rect = wintypes.RECT()
         ctypes.windll.user32.GetWindowRect(self._hwnd, ctypes.byref(rect))
-        sx = rect.left + self._render_offset_x + gx
-        sy = rect.top + self._render_offset_y + gy
+        sx = int(rect.left + self._render_offset_x + gx)
+        sy = int(rect.top + self._render_offset_y + gy)
         return (sx, sy)
 
     def screen_to_game(self, sx: int, sy: int) -> tuple:
@@ -362,10 +362,13 @@ class LDPlayerAdapter(EmulatorAdapter):
         """Click tai toa do GAME (540x960).
         
         Adapter tu dong chuyen thanh toa do Windows screen.
+        Accepts int, numpy.int32, numpy.int64 coordinates.
         """
         import ctypes
-        # Chuyen game coordinate -> screen coordinate
+        # Chuyen game coordinate -> screen coordinate (native Python int)
         screen_x, screen_y = self.game_to_screen(x, y)
+        screen_x = int(screen_x)
+        screen_y = int(screen_y)
         ctypes.windll.user32.SetCursorPos(screen_x, screen_y)
         ctypes.windll.user32.mouse_event(0x0002, screen_x, screen_y, 0, 0)  # MOUSEEVENTF_LEFTDOWN
         ctypes.windll.user32.mouse_event(0x0004, screen_x, screen_y, 0, 0)  # MOUSEEVENTF_LEFTUP
@@ -374,11 +377,61 @@ class LDPlayerAdapter(EmulatorAdapter):
         """Scroll tai toa do game (400x652).
         
         Adapter tu dong chuyen thanh toa do Windows screen.
+        Accepts int, numpy.int32, numpy.int64 coordinates.
         """
         import ctypes
         screen_x, screen_y = self.game_to_screen(x, y)
+        screen_x = int(screen_x)
+        screen_y = int(screen_y)
         ctypes.windll.user32.SetCursorPos(screen_x, screen_y)
-        ctypes.windll.user32.mouse_event(0x0800, screen_x, screen_y, delta, 0)  # MOUSEEVENTF_WHEEL
+        ctypes.windll.user32.mouse_event(0x0800, screen_x, screen_y, int(delta), 0)  # MOUSEEVENTF_WHEEL
+
+    def swipe(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 300) -> None:
+        """Swipe from start to end using mouse drag (game coordinates).
+
+        Converts game coordinates to screen coordinates, then performs
+        a deterministic drag: press at start, move to end, release.
+
+        Args:
+            start_x: Starting x in game coordinates
+            start_y: Starting y in game coordinates
+            end_x: Ending x in game coordinates
+            end_y: Ending y in game coordinates
+            duration_ms: Duration of the drag movement in milliseconds
+
+        Accepts int, numpy.int32, numpy.int64 coordinates.
+        """
+        import ctypes
+        import time
+
+        screen_x1, screen_y1 = self.game_to_screen(start_x, start_y)
+        screen_x2, screen_y2 = self.game_to_screen(end_x, end_y)
+
+        # Ensure native Python int for Win32 API calls
+        screen_x1 = int(screen_x1)
+        screen_y1 = int(screen_y1)
+        screen_x2 = int(screen_x2)
+        screen_y2 = int(screen_y2)
+
+        MOUSEEVENTF_LEFTDOWN = 0x0002
+        MOUSEEVENTF_LEFTUP = 0x0004
+
+        # Press down at start
+        ctypes.windll.user32.SetCursorPos(screen_x1, screen_y1)
+        ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTDOWN, screen_x1, screen_y1, 0, 0)
+
+        # Move in steps for smooth drag
+        steps = 10
+        step_delay = duration_ms / steps / 1000.0
+        for i in range(1, steps + 1):
+            t = i / steps
+            cx = int(screen_x1 + (screen_x2 - screen_x1) * t)
+            cy = int(screen_y1 + (screen_y2 - screen_y1) * t)
+            ctypes.windll.user32.SetCursorPos(cx, cy)
+            time.sleep(step_delay)
+
+        # Release at end
+        ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, screen_x2, screen_y2, 0, 0)
 
     def send_key(self, key: str) -> None:
         import ctypes
@@ -413,19 +466,17 @@ class LDPlayerAdapter(EmulatorAdapter):
             time.sleep(0.02)
 
     def press_key_combo(self, modifier: str, key: str) -> None:
-        """Press a key combination like Ctrl+A.
+        """Press a key combination like Ctrl+A using Win32 SendInput.
 
         Args:
             modifier: 'ctrl', 'alt', or 'shift'
             key: The key to press with the modifier
         """
         import ctypes
+        import ctypes.wintypes as wintypes
         import time
 
-        ctypes.windll.user32.SetForegroundWindow(self._hwnd)
-        time.sleep(0.05)
-
-        # VK codes for modifiers
+        # VK codes
         modifier_vk = {
             'ctrl': 0x11,   # VK_CONTROL
             'alt': 0x12,    # VK_MENU
@@ -438,14 +489,95 @@ class LDPlayerAdapter(EmulatorAdapter):
 
         key_vk = ord(key.upper())
 
-        # Modifier down
-        ctypes.windll.user32.keybd_event(mod_vk, 0, 0, 0)
-        # Key down
-        ctypes.windll.user32.keybd_event(key_vk, 0, 0, 0)
-        # Key up
-        ctypes.windll.user32.keybd_event(key_vk, 0, 0x0002, 0)
-        # Modifier up
-        ctypes.windll.user32.keybd_event(mod_vk, 0, 0x0002, 0)
+        # --- Win32 structures for SendInput ---
+        INPUT_KEYBOARD = 1
+        KEYEVENTF_KEYUP = 0x0002
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [
+                ("wVk", wintypes.WORD),
+                ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [
+                ("dx", ctypes.c_long),
+                ("dy", ctypes.c_long),
+                ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [
+                ("uMsg", wintypes.DWORD),
+                ("wParamL", wintypes.WORD),
+                ("wParamH", wintypes.WORD),
+            ]
+
+        class _INPUT_UNION(ctypes.Union):
+            _fields_ = [
+                ("ki", KEYBDINPUT),
+                ("mi", MOUSEINPUT),
+                ("hi", HARDWAREINPUT),
+            ]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [
+                ("type", wintypes.DWORD),
+                ("union", _INPUT_UNION),
+            ]
+
+        user32 = ctypes.windll.user32
+        user32.SendInput.argtypes = [
+            wintypes.UINT,
+            ctypes.POINTER(INPUT),
+            ctypes.c_int,
+        ]
+        user32.SendInput.restype = wintypes.UINT
+
+        # Foreground
+        user32.SetForegroundWindow(self._hwnd)
+        time.sleep(0.10)
+
+        # Build 4 keyboard events: MOD DOWN, KEY DOWN, KEY UP, MOD UP
+        events = (INPUT * 4)()
+
+        # Event 0: Modifier DOWN
+        events[0].type = INPUT_KEYBOARD
+        events[0].union.ki.wVk = mod_vk
+        events[0].union.ki.dwFlags = 0
+
+        # Event 1: Key DOWN
+        events[1].type = INPUT_KEYBOARD
+        events[1].union.ki.wVk = key_vk
+        events[1].union.ki.dwFlags = 0
+
+        # Event 2: Key UP
+        events[2].type = INPUT_KEYBOARD
+        events[2].union.ki.wVk = key_vk
+        events[2].union.ki.dwFlags = KEYEVENTF_KEYUP
+
+        # Event 3: Modifier UP
+        events[3].type = INPUT_KEYBOARD
+        events[3].union.ki.wVk = mod_vk
+        events[3].union.ki.dwFlags = KEYEVENTF_KEYUP
+
+        # Send all 4 events atomically
+        inserted = user32.SendInput(4, events, ctypes.sizeof(INPUT))
+
+        if inserted < 4:
+            err = ctypes.get_last_error()
+            raise RuntimeError(
+                "press_key_combo SendInput failed: inserted %d of 4 events, "
+                "GetLastError=%d" % (inserted, err)
+            )
+
+        time.sleep(0.10)
 
     def focus(self) -> None:
         import ctypes
