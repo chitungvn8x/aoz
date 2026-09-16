@@ -18,9 +18,12 @@ import cv2
 import pickle
 import time
 import os
+import numpy as np
 from enum import Enum
 from dataclasses import dataclass, field
 from typing import Optional, Tuple, List
+
+from aooutils.Navigator import Frame
 
 
 class QuestResult(Enum):
@@ -189,33 +192,55 @@ class QuestDetector:
 
     def detect_mc_quest_reward(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
         """
-        Detect MAIN_CITY quest reward indicator using color-aware analysis.
+        Detect MAIN_CITY quest reward indicator using connected-component analysis.
 
-        Method: Count blue bright pixels in the glow area.
-        - Area: x=25-55, y=390-415 (Quest button reward indicator region)
-        - HSV range: H=100-130, S>100, V>180
-        - Threshold: > 160 blue bright pixels = reward present
+        Method: Find blue badge pixels in the Quest button area, then analyze
+        the largest connected component. The reward badge is a coherent circular
+        blue region, while no-reward Quest button artwork consists of multiple
+        small blue regions.
 
-        This approach works because the reward indicator is a brighter blue glow
-        that has more high-brightness, high-saturation blue pixels than the
-        no-reward state.
+        Parameters:
+        - ROI: x=30-50, y=390-410 (tight around badge location)
+        - HSV bounds: H=100-130, S>100, V>180 (blue pixels)
+        - Feature: largest connected component area
+        - Threshold: > 50 pixels in largest component = reward present
+
+        Measured evidence (tight ROI 20x20 = 400 pixels):
+        - offline_reward: largest component = 149 pixels (37.2%)
+        - offline_no_reward: largest component = 44 pixels (11.0%)
+        - live: largest component = 55 pixels (13.8%)
+        - Decision boundary: 50 pixels
+        - Min positive: 55, Max negative: 44
+        - Absolute margin: +11 pixels
+        - Relative margin: +25%
         """
-        # The glow area is at x=25-55, y=390-415
-        glow_area = screenshot[390:415, 25:55]
-        if glow_area.size == 0:
+        # Tight ROI around badge location (30, 390) to (50, 410)
+        roi = screenshot[390:410, 30:50]
+        if roi.size == 0:
             return False, 1.0
 
         # Convert to HSV
-        hsv = cv2.cvtColor(glow_area, cv2.COLOR_BGR2HSV)
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
 
-        # Count blue bright pixels (H=100-130, S>100, V>180)
-        blue_bright = int(((hsv[:, :, 0] > 100) & (hsv[:, :, 0] < 130) &
-                           (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 180)).sum())
+        # Create blue mask (H=100-130, S>100, V>180)
+        blue_mask = ((hsv[:, :, 0] > 100) & (hsv[:, :, 0] < 130) &
+                     (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 180))
 
-        # Threshold: reward has > 160 blue bright pixels
-        has_reward = blue_bright > 160
+        # Find connected components
+        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(
+            blue_mask.astype(np.uint8) * 255)
 
-        return has_reward, float(blue_bright)
+        if num_labels <= 1:
+            # No blue components found
+            return False, 0.0
+
+        # Find largest component area (excluding background label 0)
+        largest_area = stats[1:, cv2.CC_STAT_AREA].max()
+
+        # Threshold: reward badge has > 50 pixels in largest component
+        has_reward = largest_area > 50
+
+        return has_reward, float(largest_area)
 
     def detect_daily_chest_state(
         self, screenshot: cv2.Mat, chest_crop: Tuple[int, int, int, int]
@@ -331,6 +356,9 @@ class QuestTask:
         self.detector = QuestDetector()
         self.screenshot_count = 0
 
+        # Use shared Frame class with map_menu landmark for MAIN_CITY detection
+        self._main_city_frame = Frame("main_city", "map_menu")
+
     def _capture_screenshot(self) -> cv2.Mat:
         screenshot = self.adapter.capture_game_area()
         screenshot = cv2.cvtColor(screenshot, cv2.COLOR_RGB2BGR)
@@ -344,34 +372,13 @@ class QuestTask:
         return screenshot
 
     def _detect_main_city(self, screenshot: cv2.Mat) -> bool:
+        """
+        Detect MAIN_CITY using the shared Frame.am_i_here() method.
+
+        Uses the approved map_menu landmark via the shared Navigator Frame class.
+        """
         try:
-            pattern_path = "patterns/Navigator/frame_main_city.png"
-            pickle_path = "patterns/Navigator/frame_main_city.pickle"
-
-            if not os.path.exists(pattern_path) or not os.path.exists(pickle_path):
-                return False
-
-            pattern = cv2.imread(pattern_path)
-            with open(pickle_path, 'rb') as f:
-                data = pickle.load(f)
-
-            boxes = data.get('rectangles', {})
-            if 'event_menu' not in boxes:
-                return False
-
-            ref_box = boxes['event_menu']
-            h, w = screenshot.shape[:2]
-            rx1 = int(ref_box[0][0] * w)
-            ry1 = int(ref_box[0][1] * h)
-            rx2 = int(ref_box[1][0] * w)
-            ry2 = int(ref_box[1][1] * h)
-
-            ref_region = screenshot[ry1:ry2, rx1:rx2]
-            if ref_region.size == 0:
-                return False
-
-            result = cv2.matchTemplate(ref_region, pattern, cv2.TM_SQDIFF_NORMED)
-            return result.min() <= 0.15
+            return self._main_city_frame.am_i_here(screenshot)
         except Exception:
             return False
 
