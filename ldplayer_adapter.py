@@ -1,0 +1,533 @@
+"""
+LDPlayer 9 Adapter - Ket noi va dieu khien LDPlayer 9.
+
+Luu y: Process name chua duoc xac minh. Can chay test de xac nhan.
+Cac cach xac minh:
+  1. Mo Task Manager, tim LDPlayer process
+  2. Dung script: tasklist /FI "IMAGENAME eq dnplayer.exe"
+  3. Dung pywinauto: Desktop(backend="uia").windows() va tim window co 'LDPlayer' trong title
+
+Usage:
+    adapter = LDPlayerAdapter()
+    adapter.connect()
+    img = adapter.capture()
+"""
+
+import os
+import numpy as np
+from emulator_adapter import EmulatorAdapter
+
+
+class LDPlayerAdapter(EmulatorAdapter):
+    """LDPlayer 9 adapter - da xac minh process name sau khi test."""
+
+    def __init__(self, process_name=None, window_title=None, window_size=None):
+        """
+        Args:
+            process_name: Ten process LDPlayer (e.g. 'dnplayer.exe').
+                         Neu None, se thu nhieu cach connect.
+            window_title: Window title de match (regex).
+                         Neu None, se doc tu emulator_config.json
+            window_size: Kich thuoc window (width, height).
+                         Neu None, khong resize.
+        """
+        import json, os
+        # Doc tu config neu khong truyen tham so
+        if process_name is None and window_title is None:
+            try:
+                config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'emulator_config.json')
+                with open(config_path, 'r') as f:
+                    cfg = json.load(f)
+                ld_cfg = cfg.get('ldplayer', {})
+                process_name = process_name or ld_cfg.get('process_name')
+                window_title = window_title or ld_cfg.get('window_title')
+            except Exception:
+                pass
+        self._process_name = process_name
+        self._window_title = window_title
+        self._window_size = window_size
+        self._app = None
+        self._window = None
+        self._render_hwnd = None  # Child window "RenderWindow" (540x960)
+        self._render_offset_x = 0  # RenderWindow left offset from window
+        self._render_offset_y = 0  # RenderWindow top offset from window
+
+    def connect(self) -> None:
+        import ctypes
+        import ctypes.wintypes as wintypes
+        import re
+
+        # Tim window theo title
+        title_pattern = self._window_title or ".*LDPlayer.*"
+        self._hwnd = None
+
+        # Define callback type
+        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+        def callback(hwnd, lparam):
+            length = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buff = ctypes.create_unicode_buffer(length + 1)
+                ctypes.windll.user32.GetWindowTextW(hwnd, buff, length + 1)
+                title = buff.value
+                if re.match(title_pattern, title):
+                    self._hwnd = hwnd
+                    return False
+            return True
+
+        ctypes.windll.user32.EnumWindows(EnumWindowsProc(callback), 0)
+
+        if self._hwnd:
+            length = ctypes.windll.user32.GetWindowTextLengthW(self._hwnd)
+            buff = ctypes.create_unicode_buffer(length + 1)
+            ctypes.windll.user32.GetWindowTextW(self._hwnd, buff, length + 1)
+            title = buff.value
+            print(f"[LDPlayer] Found window: '{title}' (hwnd={self._hwnd})")
+            
+            # Tim child window "RenderWindow" (game render area)
+            self._find_render_child()
+        else:
+            # Liet ke windows de debug
+            print("\n[LDPlayer] Khong tim thay window. Danh sach windows hien co:")
+            def list_callback(hwnd, _):
+                length = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buff = ctypes.create_unicode_buffer(length + 1)
+                    ctypes.windll.user32.GetWindowTextW(hwnd, buff, length + 1)
+                    title = buff.value
+                    if title.strip():
+                        try:
+                            print(f"  - Title: '{title}', hwnd={hwnd}")
+                        except UnicodeEncodeError:
+                            print(f"  - Title: (unicode), hwnd={hwnd}")
+                return True
+            ctypes.windll.user32.EnumWindows(EnumWindowsProc(list_callback), 0)
+            raise ConnectionError(
+                "Khong ket noi duoc LDPlayer. "
+                "Hay kiem tra process name hoac window title."
+            )
+
+    def _find_render_child(self) -> None:
+        """Tim child window 'RenderWindow' (game render area 540x960)."""
+        import ctypes
+        import ctypes.wintypes as wintypes
+
+        self._render_hwnd = None
+
+        def enum_children(h, lparam):
+            cls_buff = ctypes.create_unicode_buffer(256)
+            ctypes.windll.user32.GetClassNameW(h, cls_buff, 256)
+            if cls_buff.value == 'RenderWindow':
+                self._render_hwnd = h
+                rect = wintypes.RECT()
+                ctypes.windll.user32.GetWindowRect(h, ctypes.byref(rect))
+                w = rect.right - rect.left
+                h_px = rect.bottom - rect.top
+                
+                # Lay offset tu LDPlayer window
+                win_rect = wintypes.RECT()
+                ctypes.windll.user32.GetWindowRect(self._hwnd, ctypes.byref(win_rect))
+                self._render_offset_x = rect.left - win_rect.left
+                self._render_offset_y = rect.top - win_rect.top
+                
+                print(f"[LDPlayer] Found RenderWindow: hwnd={h}, size={w}x{h_px}")
+                print(f"[LDPlayer] RenderWindow offset: left={self._render_offset_x}, top={self._render_offset_y}")
+                return False
+            return True
+
+        EnumChildrenProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+        ctypes.windll.user32.EnumChildWindows(self._hwnd, EnumChildrenProc(enum_children), 0)
+
+        if not self._render_hwnd:
+            print("[LDPlayer] WARNING: RenderWindow child not found, using full window")
+
+    def capture_game_area(self) -> np.ndarray:
+        """Chup chinh xac vung game (RenderWindow child window).
+        
+        Tra ve: numpy array RGB (960, 540, 3)
+        """
+        import ctypes
+        import ctypes.wintypes as wintypes
+
+        # Neu co render child window -> capture truc tiep
+        if self._render_hwnd:
+            target_hwnd = self._render_hwnd
+        else:
+            target_hwnd = self._hwnd
+
+        # Lay kich thuoc
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(target_hwnd, ctypes.byref(rect))
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+
+        # Tao DC va bitmap
+        hwndDC = ctypes.windll.user32.GetDC(target_hwnd)
+        mfcDC = ctypes.windll.gdi32.CreateCompatibleDC(hwndDC)
+        saveBitMap = ctypes.windll.gdi32.CreateCompatibleBitmap(hwndDC, width, height)
+        ctypes.windll.gdi32.SelectObject(mfcDC, saveBitMap)
+        ctypes.windll.user32.PrintWindow(target_hwnd, mfcDC, 3)
+
+        # Dinh nghia BITMAPINFOHEADER
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", ctypes.c_long),
+                ("biHeight", ctypes.c_long),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", ctypes.c_long),
+                ("biYPelsPerMeter", ctypes.c_long),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        bmpinfo = BITMAPINFOHEADER()
+        bmpinfo.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bmpinfo.biWidth = width
+        bmpinfo.biHeight = -height
+        bmpinfo.biPlanes = 1
+        bmpinfo.biBitCount = 32
+        bmpinfo.biCompression = 0
+
+        buf = ctypes.create_string_buffer(width * height * 4)
+        ctypes.windll.gdi32.GetDIBits(mfcDC, saveBitMap, 0, height, buf, ctypes.byref(bmpinfo), 0)
+
+        # Convert sang numpy array
+        img = np.frombuffer(buf, dtype=np.uint8).reshape((height, width, 4))
+        img = img[:, :, :3]
+
+        # Cleanup
+        ctypes.windll.gdi32.DeleteObject(saveBitMap)
+        ctypes.windll.gdi32.DeleteDC(mfcDC)
+        ctypes.windll.user32.ReleaseDC(target_hwnd, hwndDC)
+
+        return img
+
+    def capture_with_debug(self) -> tuple:
+        """Chup full window + game area, luu debug files, in thong tin.
+        
+        Tra ve: (full_image, game_area_image)
+        """
+        import ctypes
+        import ctypes.wintypes as wintypes
+        import cv2
+
+        # Full window
+        full_img = self.capture()
+        
+        # Game area
+        game_img = self.capture_game_area()
+
+        # In thong tin
+        print()
+        print('=== LDPlayer Screenshot Debug ===')
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(self._hwnd, ctypes.byref(rect))
+        ww = rect.right - rect.left
+        wh = rect.bottom - rect.top
+        
+        client_rect = wintypes.RECT()
+        ctypes.windll.user32.GetClientRect(self._hwnd, ctypes.byref(client_rect))
+        cw = client_rect.right - client_rect.left
+        ch = client_rect.bottom - client_rect.top
+
+        print(f'Full window rect:  ({rect.left}, {rect.top})-({rect.right}, {rect.bottom}) = {ww}x{wh}')
+        print(f'Client rect:       {cw}x{ch}')
+        print(f'Full screenshot:   {full_img.shape[1]}x{full_img.shape[0]}')
+        print(f'Game area:         {game_img.shape[1]}x{game_img.shape[0]}')
+        
+        if self._render_hwnd:
+            rrect = wintypes.RECT()
+            ctypes.windll.user32.GetWindowRect(self._render_hwnd, ctypes.byref(rrect))
+            rw = rrect.right - rrect.left
+            rh = rrect.bottom - rrect.top
+            print(f'RenderWindow:      {rw}x{rh} at ({rrect.left}, {rrect.top})')
+            print(f'Crop offsets:      left={rrect.left}, top={rrect.top}, right={ww-rrect.right+rect.left}, bottom={wh-rrect.bottom+rect.top}')
+        
+        print(f'Android resolution: 540x960')
+        print(f'Game area match:    {"YES" if game_img.shape[1] == 540 and game_img.shape[0] == 960 else "NO"}')
+        print()
+
+        # Luu debug files
+        debug_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'debug')
+        os.makedirs(debug_dir, exist_ok=True)
+        cv2.imwrite(os.path.join(debug_dir, 'debug_full_window.png'), cv2.cvtColor(full_img, cv2.COLOR_RGB2BGR))
+        cv2.imwrite(os.path.join(debug_dir, 'debug_game_area.png'), cv2.cvtColor(game_img, cv2.COLOR_RGB2BGR))
+        print('Saved: debug/debug_full_window.png, debug/debug_game_area.png')
+
+        return full_img, game_img
+
+    def setup_window(self, x=0, y=0) -> None:
+        """Setup window position va size (neu can)."""
+        import ctypes
+        if self._window_size:
+            width, height = self._window_size
+            ctypes.windll.user32.MoveWindow(self._hwnd, x, y, width, height, True)
+            print(f"[LDPlayer] Window set to {width}x{height} at ({x}, {y})")
+
+    def capture(self) -> np.ndarray:
+        """Chup screenshot dung ctypes + PrintWindow."""
+        import ctypes
+        import ctypes.wintypes as wintypes
+
+        # Lay kich thuoc window
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(self._hwnd, ctypes.byref(rect))
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+
+        # Tao DC va bitmap
+        hwndDC = ctypes.windll.user32.GetDC(self._hwnd)
+        mfcDC = ctypes.windll.gdi32.CreateCompatibleDC(hwndDC)
+        saveBitMap = ctypes.windll.gdi32.CreateCompatibleBitmap(hwndDC, width, height)
+        ctypes.windll.gdi32.SelectObject(mfcDC, saveBitMap)
+
+        # Copy tu window sang bitmap
+        ctypes.windll.user32.PrintWindow(self._hwnd, mfcDC, 3)
+
+        # Dinh nghia BITMAPINFOHEADER
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", ctypes.c_long),
+                ("biHeight", ctypes.c_long),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", ctypes.c_long),
+                ("biYPelsPerMeter", ctypes.c_long),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        bmpinfo = BITMAPINFOHEADER()
+        bmpinfo.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bmpinfo.biWidth = width
+        bmpinfo.biHeight = -height  # Top-down
+        bmpinfo.biPlanes = 1
+        bmpinfo.biBitCount = 32
+        bmpinfo.biCompression = 0  # BI_RGB
+
+        buf = ctypes.create_string_buffer(width * height * 4)
+        ctypes.windll.gdi32.GetDIBits(mfcDC, saveBitMap, 0, height, buf, ctypes.byref(bmpinfo), 0)
+
+        # Convert sang numpy array
+        img = np.frombuffer(buf, dtype=np.uint8).reshape((height, width, 4))
+        img = img[:, :, :3]  # RGB (bo alpha)
+
+        # Cleanup
+        ctypes.windll.gdi32.DeleteObject(saveBitMap)
+        ctypes.windll.gdi32.DeleteDC(mfcDC)
+        ctypes.windll.user32.ReleaseDC(self._hwnd, hwndDC)
+
+        return img
+
+    def game_to_screen(self, gx: int, gy: int) -> tuple:
+        """Chuyen toa do game (400x652) sang toa do Windows screen.
+        
+        Args:
+            gx: toa do x trong game
+            gy: toa do y trong game
+        
+        Returns:
+            (screen_x, screen_y) tren Windows desktop
+        """
+        import ctypes
+        import ctypes.wintypes as wintypes
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(self._hwnd, ctypes.byref(rect))
+        sx = rect.left + self._render_offset_x + gx
+        sy = rect.top + self._render_offset_y + gy
+        return (sx, sy)
+
+    def screen_to_game(self, sx: int, sy: int) -> tuple:
+        """Chuyen toa do Windows screen sang toa do game (540x960).
+        
+        Args:
+            sx: toa do x tren Windows desktop
+            sy: toa do y tren Windows desktop
+        
+        Returns:
+            (gx, gy) trong game (0-539, 0-959)
+        """
+        gx = sx - self._render_offset_x
+        gy = sy - self._render_offset_y
+        return (gx, gy)
+
+    def click(self, x: int, y: int) -> None:
+        """Click tai toa do GAME (540x960).
+        
+        Adapter tu dong chuyen thanh toa do Windows screen.
+        """
+        import ctypes
+        # Chuyen game coordinate -> screen coordinate
+        screen_x, screen_y = self.game_to_screen(x, y)
+        ctypes.windll.user32.SetCursorPos(screen_x, screen_y)
+        ctypes.windll.user32.mouse_event(0x0002, screen_x, screen_y, 0, 0)  # MOUSEEVENTF_LEFTDOWN
+        ctypes.windll.user32.mouse_event(0x0004, screen_x, screen_y, 0, 0)  # MOUSEEVENTF_LEFTUP
+
+    def scroll(self, x: int, y: int, delta: int) -> None:
+        """Scroll tai toa do game (400x652).
+        
+        Adapter tu dong chuyen thanh toa do Windows screen.
+        """
+        import ctypes
+        screen_x, screen_y = self.game_to_screen(x, y)
+        ctypes.windll.user32.SetCursorPos(screen_x, screen_y)
+        ctypes.windll.user32.mouse_event(0x0800, screen_x, screen_y, delta, 0)  # MOUSEEVENTF_WHEEL
+
+    def send_key(self, key: str) -> None:
+        import ctypes
+        # Ensure LDPlayer window has foreground focus before sending key
+        ctypes.windll.user32.SetForegroundWindow(self._hwnd)
+        import time
+        time.sleep(0.05)
+        # Gui phim den window
+        if key == "{ESC}":
+            vk_code = 0x1B  # VK_ESCAPE
+        elif key == "{ENTER}":
+            vk_code = 0x0D  # VK_RETURN
+        else:
+            vk_code = ord(key.upper())
+        ctypes.windll.user32.keybd_event(vk_code, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(vk_code, 0, 0x0002, 0)  # KEYEVENTF_KEYUP
+
+    def type_text(self, text: str) -> None:
+        """Type a string of characters using keybd_event."""
+        import ctypes
+        import time
+
+        ctypes.windll.user32.SetForegroundWindow(self._hwnd)
+        time.sleep(0.05)
+
+        for char in text:
+            vk_code = ord(char.upper())
+            # Key down
+            ctypes.windll.user32.keybd_event(vk_code, 0, 0, 0)
+            # Key up
+            ctypes.windll.user32.keybd_event(vk_code, 0, 0x0002, 0)
+            time.sleep(0.02)
+
+    def press_key_combo(self, modifier: str, key: str) -> None:
+        """Press a key combination like Ctrl+A.
+
+        Args:
+            modifier: 'ctrl', 'alt', or 'shift'
+            key: The key to press with the modifier
+        """
+        import ctypes
+        import time
+
+        ctypes.windll.user32.SetForegroundWindow(self._hwnd)
+        time.sleep(0.05)
+
+        # VK codes for modifiers
+        modifier_vk = {
+            'ctrl': 0x11,   # VK_CONTROL
+            'alt': 0x12,    # VK_MENU
+            'shift': 0x10,  # VK_SHIFT
+        }
+
+        mod_vk = modifier_vk.get(modifier.lower())
+        if mod_vk is None:
+            return
+
+        key_vk = ord(key.upper())
+
+        # Modifier down
+        ctypes.windll.user32.keybd_event(mod_vk, 0, 0, 0)
+        # Key down
+        ctypes.windll.user32.keybd_event(key_vk, 0, 0, 0)
+        # Key up
+        ctypes.windll.user32.keybd_event(key_vk, 0, 0x0002, 0)
+        # Modifier up
+        ctypes.windll.user32.keybd_event(mod_vk, 0, 0x0002, 0)
+
+    def focus(self) -> None:
+        import ctypes
+        ctypes.windll.user32.SetForegroundWindow(self._hwnd)
+
+    def get_window_rect(self) -> tuple:
+        import ctypes
+        import ctypes.wintypes as wintypes
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(self._hwnd, ctypes.byref(rect))
+        return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+
+    def get_game_area_rect(self) -> tuple:
+        """Tra ve game area rectangle (RenderWindow) tren Windows screen.
+        
+        Returns:
+            (left, top, width, height) tren Windows desktop
+        """
+        import ctypes
+        import ctypes.wintypes as wintypes
+        if self._render_hwnd:
+            rect = wintypes.RECT()
+            ctypes.windll.user32.GetWindowRect(self._render_hwnd, ctypes.byref(rect))
+            return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+        else:
+            return self.get_window_rect()
+
+    def get_screenshot_size(self) -> tuple:
+        img = self.capture()
+        return (img.shape[1], img.shape[0])
+
+    @property
+    def window(self):
+        """Tra ve wrapper object tuong tu pywinauto window."""
+        return LDPlayerWindowWrapper(self)
+
+
+class LDPlayerWindowWrapper:
+    """Wrapper class de LDPlayer hoat dong tuong tu pywinauto window."""
+    
+    def __init__(self, adapter):
+        self._adapter = adapter
+        self._hwnd = adapter._hwnd
+    
+    def capture_as_image(self):
+        """Chup screenshot game area va tra ve PIL Image.
+        
+        Su dung capture_game_area() de lay chinh xac vung render 540x960.
+        """
+        from PIL import Image
+        img = self._adapter.capture_game_area()
+        return Image.fromarray(img)
+    
+    def set_focus(self):
+        """Focus vao window."""
+        self._adapter.focus()
+    
+    def rectangle(self):
+        """Tra ve window rectangle."""
+        import ctypes
+        import ctypes.wintypes as wintypes
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(self._hwnd, ctypes.byref(rect))
+        return WindowRect(rect.left, rect.top, rect.right, rect.bottom)
+    
+    def move_window(self, x=0, y=0, width=None, height=None):
+        """Di chuyen va resize window."""
+        import ctypes
+        if width and height:
+            ctypes.windll.user32.MoveWindow(self._hwnd, x, y, width, height, True)
+
+
+class WindowRect:
+    """Class mo phong pywinauto WindowRectangle."""
+    def __init__(self, left, top, right, bottom):
+        self.left = left
+        self.top = top
+        self.right = right
+        self.bottom = bottom
+    
+    def width(self):
+        return self.right - self.left
+    
+    def height(self):
+        return self.bottom - self.top

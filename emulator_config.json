@@ -1,0 +1,12 @@
+{
+    "emulator": "ldplayer",
+    "ldplayer": {
+        "process_name": null,
+        "window_title": ".*Farm_1.*",
+        "game_width": 400,
+        "game_height": 652
+    },
+    "bluestacks": {
+        "path": "C:\\Program Files\\BlueStacks_nxt\\HD-Player.exe"
+    }
+}

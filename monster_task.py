@@ -1,0 +1,477 @@
+"""
+Monster Task - State machine for monster search (Slice 1).
+
+This module implements the Monster search flow:
+WORLD_MAP_READY -> Resource Search -> Monster Report -> MONSTER_SEARCH_BASE
+-> set level -> Go -> detect FOUND or decrease level -> retry
+
+Slice 1 scope: search only, no attack/formation/set-out.
+
+Usage:
+    task = MonsterTask(adapter, configured_level=8)
+    result = task.run()
+"""
+
+import cv2
+import pickle
+import time
+import os
+from enum import Enum
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Optional, Tuple
+
+# Reuse GatherFrame from gather_task
+from gather_task import GatherFrame, GameState
+
+
+class MonsterResult(Enum):
+    """Terminal results for the Monster task."""
+    FOUND = "FOUND"
+    MONSTER_NOT_FOUND = "MONSTER_NOT_FOUND"
+    TRANSITION_FAILED = "TRANSITION_FAILED"
+    TIMEOUT = "TIMEOUT"
+    UNKNOWN_STATE = "UNKNOWN_STATE"
+    INVALID_LEVEL = "INVALID_LEVEL"
+    MAIN_CITY_UNREACHABLE = "MAIN_CITY_UNREACHABLE"
+
+
+class MonsterGameState(Enum):
+    """Game states detected by the Monster task."""
+    MAIN_CITY = "MAIN_CITY"
+    WORLD_MAP_READY = "WORLD_MAP_READY"
+    RESOURCE_SEARCH_BASE = "RESOURCE_SEARCH_BASE"
+    MONSTER_SEARCH_BASE = "MONSTER_SEARCH_BASE"
+    MONSTER_SEARCH_FOUND = "MONSTER_SEARCH_FOUND"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass
+class MonsterConfig:
+    """Configuration for the Monster task."""
+    configured_level: int  # 1-35
+    screenshot_dir: Optional[str] = None
+
+
+class MonsterTask:
+    """
+    Monster search task (Slice 1).
+
+    Flow:
+    1. Ensure WORLD_MAP_READY
+    2. Open Resource Search
+    3. Select Monster Report
+    4. Verify MONSTER_SEARCH_BASE (Auto-Kill landmark)
+    5. Set configured_level via direct input
+    6. Click Go
+    7. Detect FOUND (yellow arrow) or decrease level and retry
+    8. Stop at FOUND or MONSTER_NOT_FOUND
+    """
+
+    def __init__(self, adapter, config: MonsterConfig):
+        self.adapter = adapter
+        self.config = config
+        self.screenshot_dir = config.screenshot_dir or "debug/monster"
+        os.makedirs(self.screenshot_dir, exist_ok=True)
+
+        # Validate level immediately
+        if not (1 <= config.configured_level <= 35):
+            raise ValueError(
+                f"Invalid configured_level: {config.configured_level}. "
+                f"Must be 1-35."
+            )
+
+        # Load frames
+        self.frames = {}
+        frame_names = ["world_map_ready", "resource_search"]
+        for name in frame_names:
+            try:
+                self.frames[name] = GatherFrame(name)
+            except FileNotFoundError as e:
+                print(f"[MonsterTask] Warning: Could not load frame {name}: {e}")
+
+        # Load monster-specific frames
+        try:
+            self.frames["monster_search_base"] = GatherFrame(
+                "monster_search_base", pattern_dir="patterns/Monster"
+            )
+        except FileNotFoundError as e:
+            print(f"[MonsterTask] Warning: Could not load monster_search_base: {e}")
+
+        try:
+            self.frames["monster_search_found"] = GatherFrame(
+                "monster_search_found", pattern_dir="patterns/Monster"
+            )
+        except FileNotFoundError as e:
+            print(f"[MonsterTask] Warning: Could not load monster_search_found: {e}")
+
+        # Load castle for composite WORLD_MAP_READY
+        try:
+            self.castle_frame = GatherFrame("world_map_castle")
+        except FileNotFoundError as e:
+            print(f"[MonsterTask] Warning: Could not load castle frame: {e}")
+
+        # State tracking
+        self.configured_level = config.configured_level
+        self.current_level = config.configured_level
+        self.screenshot_count = 0
+        self.last_world_state = None
+
+    def _capture_screenshot(self):
+        """Capture and convert screenshot from RGB to BGR."""
+        screenshot = self.adapter.capture_game_area()
+        # Adapter returns RGB, OpenCV expects BGR
+        screenshot = cv2.cvtColor(screenshot, cv2.COLOR_RGB2BGR)
+        self.screenshot_count += 1
+
+        # Save debug screenshot
+        if self.screenshot_dir:
+            filename = f"monster_{self.screenshot_count:04d}.png"
+            filepath = os.path.join(self.screenshot_dir, filename)
+            cv2.imwrite(filepath, screenshot)
+
+        return screenshot
+
+    def _detect_state(self, screenshot):
+        """Detect current game state using priority chain."""
+        h, w = screenshot.shape[:2]
+
+        # 1. MONSTER_SEARCH_FOUND (yellow arrow) - highest priority
+        if "monster_search_found" in self.frames:
+            detected, score = self.frames["monster_search_found"].detect(screenshot)
+            if detected:
+                return MonsterGameState.MONSTER_SEARCH_FOUND, score
+
+        # 2. MONSTER_SEARCH_BASE (Auto-Kill)
+        if "monster_search_base" in self.frames:
+            detected, score = self.frames["monster_search_base"].detect(screenshot)
+            if detected:
+                return MonsterGameState.MONSTER_SEARCH_BASE, score
+
+        # 3. WORLD_MAP_READY (radar + castle composite)
+        radar_detected = False
+        castle_detected = False
+        radar_score = 1.0
+        castle_score = 1.0
+
+        if "world_map_ready" in self.frames:
+            radar_detected, radar_score = self.frames["world_map_ready"].detect(screenshot)
+
+        if self.castle_frame:
+            castle_detected, castle_score = self.castle_frame.detect(screenshot)
+
+        if radar_detected and castle_detected:
+            return MonsterGameState.WORLD_MAP_READY, min(radar_score, castle_score)
+
+        # 4. RESOURCE_SEARCH_BASE (for navigation)
+        if "resource_search" in self.frames:
+            detected, score = self.frames["resource_search"].detect(screenshot)
+            if detected:
+                return MonsterGameState.RESOURCE_SEARCH_BASE, score
+
+        return MonsterGameState.UNKNOWN, 1.0
+
+    def _wait_for_state(self, target_state, timeout=10.0, interval=0.3):
+        """Wait for a specific state with polling."""
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            screenshot = self._capture_screenshot()
+            state, score = self._detect_state(screenshot)
+            if state == target_state:
+                return True, state
+            time.sleep(interval)
+        return False, state
+
+    def _press_esc(self):
+        """Press Escape key."""
+        self.adapter.send_key("{ESC}")
+        time.sleep(0.5)
+
+    def _ensure_world_map(self):
+        """Ensure we're on World Map Ready."""
+        screenshot = self._capture_screenshot()
+        state, score = self._detect_state(screenshot)
+
+        if state == MonsterGameState.WORLD_MAP_READY:
+            return True, state
+
+        # Try pressing ESC to go back
+        for _ in range(3):
+            self._press_esc()
+            screenshot = self._capture_screenshot()
+            state, score = self._detect_state(screenshot)
+            if state == MonsterGameState.WORLD_MAP_READY:
+                return True, state
+
+        return False, state
+
+    def _open_resource_search(self):
+        """Open Resource Search from World Map Ready."""
+        screenshot = self._capture_screenshot()
+        state, score = self._detect_state(screenshot)
+
+        if state != MonsterGameState.WORLD_MAP_READY:
+            return False, state
+
+        # Click green radar (same as GatherTask)
+        if "world_map_ready" in self.frames:
+            self.frames["world_map_ready"].click_box("click", self.adapter, screenshot)
+        time.sleep(1)
+
+        # Wait for Resource Search Base
+        found, state = self._wait_for_state(
+            MonsterGameState.RESOURCE_SEARCH_BASE, timeout=5
+        )
+        return found, state
+
+    def _select_monster_report(self):
+        """Select Monster Report in Resource Search."""
+        screenshot = self._capture_screenshot()
+
+        # Monster Report is in the resource_search frame
+        # For now, we need to find where Monster Report is
+        # Let's look for it in the frame boxes
+        if "resource_search" in self.frames:
+            frame = self.frames["resource_search"]
+            # Monster Report might be a tab or button
+            # We'll need to identify its location
+            # For now, let's click on the area where Monster Report typically is
+            # In the resource search panel, Monster Report is usually a tab
+
+            # Click on the Monster Report tab area
+            # This is a placeholder - we'll need to identify the exact location
+            h, w = screenshot.shape[:2]
+
+            # Monster Report is typically in the upper portion of the search panel
+            # Let's click on a reasonable location
+            # Based on typical game UI, Monster Report tab might be around:
+            # x=200 (center), y=100 (upper area)
+            self.adapter.click(200, 100)
+            time.sleep(1)
+
+            return True
+        return False
+
+    def _verify_monster_search_base(self):
+        """Verify MONSTER_SEARCH_BASE using Auto-Kill landmark."""
+        screenshot = self._capture_screenshot()
+        state, score = self._detect_state(screenshot)
+
+        if state == MonsterGameState.MONSTER_SEARCH_BASE:
+            return True, score
+        return False, score
+
+    def _set_level(self, level):
+        """Set monster level via direct input."""
+        screenshot = self._capture_screenshot()
+        h, w = screenshot.shape[:2]
+
+        # Click on the level input field
+        # Level bar is typically at the bottom of the search panel
+        if "resource_search" in self.frames:
+            frame = self.frames["resource_search"]
+            if "level_bar" in frame.boxes:
+                box = frame.boxes["level_bar"]
+                cx = int((box[0][0] + box[1][0]) / 2 * w)
+                cy = int((box[0][1] + box[1][1]) / 2 * h)
+                self.adapter.click(cx, cy)
+                time.sleep(0.5)
+
+                # Select all and type new level using adapter methods
+                self.adapter.press_key_combo("ctrl", "a")
+                time.sleep(0.2)
+
+                # Type the level digits
+                self.adapter.type_text(str(level))
+                time.sleep(0.2)
+
+                # Click OK or press Enter
+                self.adapter.send_key("{ENTER}")
+                time.sleep(0.5)
+
+                self.current_level = level
+                return True
+        return False
+
+    def _click_go(self):
+        """Click Go button."""
+        screenshot = self._capture_screenshot()
+        h, w = screenshot.shape[:2]
+
+        if "resource_search" in self.frames:
+            frame = self.frames["resource_search"]
+            if "go" in frame.boxes:
+                box = frame.boxes["go"]
+                cx = int((box[0][0] + box[1][0]) / 2 * w)
+                cy = int((box[0][1] + box[1][1]) / 2 * h)
+                self.adapter.click(cx, cy)
+                return True
+        return False
+
+    def _click_level_decrease(self):
+        """Click level decrease button."""
+        screenshot = self._capture_screenshot()
+        h, w = screenshot.shape[:2]
+
+        if "resource_search" in self.frames:
+            frame = self.frames["resource_search"]
+            if "level_decrease" in frame.boxes:
+                box = frame.boxes["level_decrease"]
+                cx = int((box[0][0] + box[1][0]) / 2 * w)
+                cy = int((box[0][1] + box[1][1]) / 2 * h)
+                self.adapter.click(cx, cy)
+                time.sleep(0.3)
+                return True
+        return False
+
+    def _wait_for_clean_base(self, timeout=2.5, interval=0.10):
+        """Wait for clean MONSTER_SEARCH_BASE (no FOUND overlay)."""
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            screenshot = self._capture_screenshot()
+            state, score = self._detect_state(screenshot)
+
+            base_detected = (state == MonsterGameState.MONSTER_SEARCH_BASE)
+            found_detected = (state == MonsterGameState.MONSTER_SEARCH_FOUND)
+
+            if base_detected and not found_detected:
+                return True
+            time.sleep(interval)
+        return False
+
+    def _scan_level(self, max_timeout=5.0):
+        """
+        Scan current level: click Go and wait for result.
+
+        Returns:
+            (MonsterGameState, detail_score)
+        """
+        # Clean-base guard
+        if not self._wait_for_clean_base():
+            return MonsterGameState.TRANSITION_FAILED, 1.0
+
+        # Click Go
+        self._click_go()
+
+        # Wait for result
+        initial_wait = 0.4
+        poll_interval = 0.15
+        time.sleep(initial_wait)
+
+        start_time = time.time()
+        while time.time() - start_time < max_timeout:
+            screenshot = self._capture_screenshot()
+            state, score = self._detect_state(screenshot)
+
+            if state == MonsterGameState.MONSTER_SEARCH_FOUND:
+                return state, score
+
+            # Check if we're still in search base (not found yet)
+            if state == MonsterGameState.MONSTER_SEARCH_BASE:
+                # Continue waiting
+                pass
+
+            time.sleep(poll_interval)
+
+        # Timeout - check final state
+        screenshot = self._capture_screenshot()
+        state, score = self._detect_state(screenshot)
+
+        if state == MonsterGameState.MONSTER_SEARCH_FOUND:
+            return state, score
+        elif state == MonsterGameState.MONSTER_SEARCH_BASE:
+            # Still in search base = not found at this level
+            return MonsterGameState.MONSTER_SEARCH_BASE, score
+        else:
+            return state, score
+
+    def run(self) -> MonsterResult:
+        """
+        Run the complete Monster search task (Slice 1).
+
+        Returns:
+            MonsterResult indicating the outcome
+        """
+        print(f"[MonsterTask] Starting Monster search for level {self.configured_level}")
+
+        # Validate level
+        if not (1 <= self.config.configured_level <= 35):
+            print(f"[MonsterTask] Invalid level: {self.config.configured_level}")
+            self.last_world_state = None
+            return MonsterResult.INVALID_LEVEL
+
+        # Ensure we're on World Map Ready
+        success, state = self._ensure_world_map()
+        if not success:
+            print(f"[MonsterTask] Failed to reach World Map Ready. State: {state}")
+            self.last_world_state = state
+            return MonsterResult.MAIN_CITY_UNREACHABLE
+
+        # Open Resource Search
+        found, state = self._open_resource_search()
+        if not found:
+            print(f"[MonsterTask] Failed to open Resource Search. State: {state}")
+            self.last_world_state = state
+            return MonsterResult.TRANSITION_FAILED
+
+        # Select Monster Report
+        if not self._select_monster_report():
+            print(f"[MonsterTask] Failed to select Monster Report")
+            self.last_world_state = state
+            return MonsterResult.TRANSITION_FAILED
+
+        # Verify MONSTER_SEARCH_BASE
+        found, score = self._verify_monster_search_base()
+        if not found:
+            print(f"[MonsterTask] MONSTER_SEARCH_BASE not detected (score={score:.4f})")
+            self.last_world_state = state
+            return MonsterResult.TRANSITION_FAILED
+
+        print(f"[MonsterTask] MONSTER_SEARCH_BASE detected (score={score:.4f})")
+
+        # Set configured level
+        if not self._set_level(self.configured_level):
+            print(f"[MonsterTask] Failed to set level {self.configured_level}")
+            self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+            return MonsterResult.TRANSITION_FAILED
+
+        print(f"[MonsterTask] Level set to {self.configured_level}")
+
+        # Main search loop: decrease level until found or level 1 fails
+        while True:
+            print(f"[MonsterTask] Searching at level {self.current_level}")
+
+            # Scan current level
+            result_state, score = self._scan_level()
+
+            if result_state == MonsterGameState.MONSTER_SEARCH_FOUND:
+                print(f"[MonsterTask] FOUND at level {self.current_level} (score={score:.4f})")
+                self.last_world_state = MonsterGameState.MONSTER_SEARCH_FOUND
+                return MonsterResult.FOUND
+
+            # Not found at this level
+            print(f"[MonsterTask] Not found at level {self.current_level}")
+
+            if self.current_level <= 1:
+                print(f"[MonsterTask] Level 1 also failed")
+                self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+                return MonsterResult.MONSTER_NOT_FOUND
+
+            # Decrease level
+            self.current_level -= 1
+            print(f"[MonsterTask] Decreasing to level {self.current_level}")
+
+            if not self._click_level_decrease():
+                print(f"[MonsterTask] Failed to decrease level")
+                self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+                return MonsterResult.TRANSITION_FAILED
+
+            # Wait for clean base before next Go
+            if not self._wait_for_clean_base():
+                print(f"[MonsterTask] Clean base failed after level decrease")
+                self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+                return MonsterResult.TRANSITION_FAILED
+
+        # Should not reach here
+        self.last_world_state = MonsterGameState.UNKNOWN
+        return MonsterResult.UNKNOWN_STATE
