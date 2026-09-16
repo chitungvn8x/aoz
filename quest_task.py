@@ -174,6 +174,7 @@ class QuestDetector:
             "daily_chest_closed_large",
             "mc_quest_reward",
             "quest_button",
+            "quest_reward_popup",
         ]
         for name in frame_names:
             try:
@@ -295,6 +296,24 @@ class QuestDetector:
         match_box = (match_x, match_y, match_x + match_w, match_y + match_h)
 
         return True, score, match_box
+
+    def detect_quest_reward_popup(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
+        """
+        Detect QUEST_REWARD_POPUP using template matching.
+
+        The popup contains the text "Congratulations, you got" which appears
+        after claiming a Daily Quest chest reward.
+
+        Parameters:
+        - screenshot: BGR screenshot (400x652)
+
+        Returns:
+        - detected: True if QUEST_REWARD_POPUP detected
+        - score: Template matching score (lower is better for TM_SQDIFF_NORMED)
+        """
+        if "quest_reward_popup" not in self.frames:
+            return False, 1.0
+        return self.frames["quest_reward_popup"].detect(screenshot)
 
     def detect_daily_chest_state(
         self, screenshot: cv2.Mat, chest_crop: Tuple[int, int, int, int]
@@ -502,6 +521,74 @@ class QuestTask:
         if quest_daily_detected:
             return QuestGameState.QUEST_DAILY
         return QuestGameState.UNKNOWN
+
+    def _click_daily_chest(self, chest_target: DailyChestTarget) -> bool:
+        """
+        Click the selected Daily chest exactly once.
+
+        Args:
+            chest_target: The target chest to click
+
+        Returns:
+            True if click was executed, False if target cannot be resolved
+        """
+        if chest_target.target_x is None or chest_target.target_y is None:
+            print("[QuestTask] Cannot click chest: target not resolved")
+            return False
+
+        click_x = chest_target.target_x
+        click_y = chest_target.target_y
+
+        print(f"[QuestTask] Clicking Daily chest at ({click_x}, {click_y})")
+        self.adapter.click(click_x, click_y)
+        time.sleep(2)  # Wait for transition
+
+        return True
+
+    def _wait_for_popup(self, timeout: float = 5.0) -> Tuple[bool, float]:
+        """
+        Wait for QUEST_REWARD_POPUP to appear after chest click.
+
+        Args:
+            timeout: Maximum time to wait for popup
+
+        Returns:
+            Tuple of (detected, score)
+        """
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            screenshot = self._capture_screenshot()
+            detected, score = self.detector.detect_quest_reward_popup(screenshot)
+            if detected:
+                return True, score
+            time.sleep(0.5)
+        return False, 1.0
+
+    def _dismiss_popup(self) -> Tuple[bool, bool]:
+        """
+        Dismiss the QUEST_REWARD_POPUP by pressing ESC once.
+
+        Returns:
+            Tuple of (popup_closed, quest_daily_verified)
+        """
+        print("[QuestTask] Pressing ESC to dismiss popup")
+        self.adapter.send_key("{ESC}")
+        time.sleep(1)
+
+        screenshot = self._capture_screenshot()
+
+        # Verify popup is closed
+        popup_detected, _ = self.detector.detect_quest_reward_popup(screenshot)
+        popup_closed = not popup_detected
+
+        # Verify QUEST_DAILY is still visible
+        quest_daily_detected, _ = self.detector.detect_quest_daily(screenshot)
+        quest_daily_verified = quest_daily_detected
+
+        print(f"[QuestTask] Popup closed: {popup_closed}")
+        print(f"[QuestTask] QUEST_DAILY verified: {quest_daily_verified}")
+
+        return popup_closed, quest_daily_verified
 
     def run(self) -> Tuple[QuestResult, Optional[DailyChestTarget]]:
         print("[QuestTask] Starting Quest task (Slice 1.1)")
