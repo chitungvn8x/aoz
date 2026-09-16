@@ -1,0 +1,487 @@
+"""
+Quest Task - State machine for Daily Quest analysis (Slice 1.1).
+
+Slice 1.1 scope:
+    MAIN_CITY -> inspect Quest button reward indicator ->
+    CASE A: reward present -> open Quest -> verify QUEST_DAILY ->
+            DAILY_HAS_REWARD -> inspect chest states -> target chest -> STOP
+    CASE B: no reward -> NO_QUEST_REWARD_AVAILABLE -> STOP
+
+Do NOT actually click the Daily reward chest in Slice 1.1.
+
+Usage:
+    task = QuestTask(adapter)
+    result = task.run()
+"""
+
+import cv2
+import pickle
+import time
+import os
+from enum import Enum
+from dataclasses import dataclass, field
+from typing import Optional, Tuple, List
+
+
+class QuestResult(Enum):
+    """Terminal results for the Quest task (Slice 1.1)."""
+    NO_QUEST_REWARD_AVAILABLE = "NO_QUEST_REWARD_AVAILABLE"
+    DAILY_NO_REWARD = "DAILY_NO_REWARD"
+    DAILY_TARGET_FOUND = "DAILY_TARGET_FOUND"
+    DAILY_ALL_OPENED = "DAILY_ALL_OPENED"
+    TRANSITION_FAILED = "TRANSITION_FAILED"
+    QUEST_NOT_OPENED = "QUEST_NOT_OPENED"
+    UNKNOWN_STATE = "UNKNOWN_STATE"
+
+
+class QuestGameState(Enum):
+    """Game states detected by the Quest task."""
+    MAIN_CITY = "MAIN_CITY"
+    QUEST_DAILY = "QUEST_DAILY"
+    UNKNOWN = "UNKNOWN"
+
+
+class DailyChestState(Enum):
+    """State of an individual Daily Quest chest."""
+    OPENED = "OPENED"
+    CLOSED = "CLOSED"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass
+class DailyChestTarget:
+    """Result of Daily chest analysis."""
+    has_reward: bool
+    chest_states: List[DailyChestState] = field(default_factory=list)
+    target_index: Optional[int] = None
+    target_x: Optional[int] = None
+    target_y: Optional[int] = None
+
+
+@dataclass
+class QuestConfig:
+    """Configuration for the Quest task."""
+    screenshot_dir: Optional[str] = None
+
+
+class QuestFrame:
+    """
+    Represents a Quest-specific frame for state detection.
+
+    Uses the project's template matching convention:
+    cv2.TM_SQDIFF_NORMED, threshold 0.15.
+    """
+
+    def __init__(self, name: str, pattern_dir: str = "patterns/Quest"):
+        self.name = name
+        pattern_path = os.path.join(pattern_dir, f"template_{name}.png")
+        pickle_path = os.path.join(pattern_dir, f"template_{name}.pickle")
+
+        if not os.path.exists(pattern_path):
+            raise FileNotFoundError(f"Pattern not found: {pattern_path}")
+        if not os.path.exists(pickle_path):
+            raise FileNotFoundError(f"Pickle not found: {pickle_path}")
+
+        self.pattern = cv2.imread(pattern_path)
+        with open(pickle_path, 'rb') as f:
+            data = pickle.load(f)
+
+        self.ref_box = data['ref_box']
+
+    def detect(self, screenshot: cv2.Mat, threshold: float = 0.15) -> Tuple[bool, float]:
+        h, w = screenshot.shape[:2]
+        ref_x1 = int(self.ref_box[0][0] * w)
+        ref_y1 = int(self.ref_box[0][1] * h)
+        ref_x2 = int(self.ref_box[1][0] * w)
+        ref_y2 = int(self.ref_box[1][1] * h)
+
+        ref_x1 = max(0, min(ref_x1, w - 1))
+        ref_y1 = max(0, min(ref_y1, h - 1))
+        ref_x2 = max(ref_x1 + 1, min(ref_x2, w))
+        ref_y2 = max(ref_y1 + 1, min(ref_y2, h))
+
+        ref_region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
+        if ref_region.size == 0:
+            return False, 1.0
+
+        try:
+            result = cv2.matchTemplate(ref_region, self.pattern, cv2.TM_SQDIFF_NORMED)
+            min_score = result.min()
+            return min_score <= threshold, min_score
+        except Exception:
+            return False, 1.0
+
+    def detect_crop(self, crop: cv2.Mat, threshold: float = 0.15) -> Tuple[bool, float]:
+        if crop.size == 0:
+            return False, 1.0
+        th, tw = self.pattern.shape[:2]
+        ch, cw = crop.shape[:2]
+        if ch < th or cw < tw:
+            return False, 1.0
+        try:
+            result = cv2.matchTemplate(crop, self.pattern, cv2.TM_SQDIFF_NORMED)
+            min_score = result.min()
+            return min_score <= threshold, min_score
+        except Exception:
+            return False, 1.0
+
+
+class QuestDetector:
+    """
+    Detector for Quest-related game states.
+
+    Uses tightly cropped semantic templates with cv2.TM_SQDIFF_NORMED.
+    Standard threshold: 0.15.
+    """
+
+    THRESHOLD = 0.15
+
+    def __init__(self):
+        self.frames = {}
+        self._load_frames()
+
+        # Known Daily chest positions and crop boxes (400x652 screenshot)
+        # Derived from source screenshot analysis
+        # (x1, y1, x2, y2) crop regions for each chest
+        self.daily_chest_crops = [
+            (30, 95, 85, 160),    # 30pts
+            (80, 95, 130, 160),   # 60pts
+            (125, 90, 180, 160),  # 150pts
+            (195, 90, 250, 160),  # 210pts
+            (250, 90, 310, 160),  # 270pts
+            (330, 85, 395, 160),  # 360pts
+        ]
+
+        # Click targets (center of each chest)
+        self.daily_chest_positions = [
+            (57, 129),   # 30pts
+            (105, 129),  # 60pts
+            (152, 129),  # 150pts
+            (222, 129),  # 210pts
+            (280, 129),  # 270pts
+            (362, 129),  # 360pts
+        ]
+
+    def _load_frames(self):
+        frame_names = [
+            "quest_daily",
+            "daily_has_reward",
+            "daily_chest_closed_small",
+            "daily_chest_opened_small",
+            "daily_chest_closed_large",
+            "mc_quest_reward",
+        ]
+        for name in frame_names:
+            try:
+                self.frames[name] = QuestFrame(name)
+            except FileNotFoundError as e:
+                print(f"[QuestDetector] Warning: Could not load frame {name}: {e}")
+
+    def detect_quest_daily(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
+        if "quest_daily" not in self.frames:
+            return False, 1.0
+        return self.frames["quest_daily"].detect(screenshot)
+
+    def detect_daily_has_reward(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
+        if "daily_has_reward" not in self.frames:
+            return False, 1.0
+        return self.frames["daily_has_reward"].detect(screenshot)
+
+    def detect_mc_quest_reward(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
+        """
+        Detect MAIN_CITY quest reward indicator using color-aware analysis.
+
+        Method: Count blue bright pixels in the glow area.
+        - Area: x=25-55, y=390-415 (Quest button reward indicator region)
+        - HSV range: H=100-130, S>100, V>180
+        - Threshold: > 160 blue bright pixels = reward present
+
+        This approach works because the reward indicator is a brighter blue glow
+        that has more high-brightness, high-saturation blue pixels than the
+        no-reward state.
+        """
+        # The glow area is at x=25-55, y=390-415
+        glow_area = screenshot[390:415, 25:55]
+        if glow_area.size == 0:
+            return False, 1.0
+
+        # Convert to HSV
+        hsv = cv2.cvtColor(glow_area, cv2.COLOR_BGR2HSV)
+
+        # Count blue bright pixels (H=100-130, S>100, V>180)
+        blue_bright = int(((hsv[:, :, 0] > 100) & (hsv[:, :, 0] < 130) &
+                           (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 180)).sum())
+
+        # Threshold: reward has > 160 blue bright pixels
+        has_reward = blue_bright > 160
+
+        return has_reward, float(blue_bright)
+
+    def detect_daily_chest_state(
+        self, screenshot: cv2.Mat, chest_crop: Tuple[int, int, int, int]
+    ) -> Tuple[DailyChestState, float, float]:
+        x1, y1, x2, y2 = chest_crop
+        crop = screenshot[y1:y2, x1:x2]
+        if crop.size == 0:
+            return DailyChestState.UNKNOWN, 1.0, 1.0
+
+        closed_score = 1.0
+        opened_score = 1.0
+
+        for name in ["daily_chest_closed_small", "daily_chest_closed_large"]:
+            if name in self.frames:
+                detected, score = self.frames[name].detect_crop(crop, self.THRESHOLD)
+                if score < closed_score:
+                    closed_score = score
+
+        for name in ["daily_chest_opened_small"]:
+            if name in self.frames:
+                detected, score = self.frames[name].detect_crop(crop, self.THRESHOLD)
+                if score < opened_score:
+                    opened_score = score
+
+        closed_match = closed_score <= self.THRESHOLD
+        opened_match = opened_score <= self.THRESHOLD
+
+        if opened_match and not closed_match:
+            return DailyChestState.OPENED, closed_score, opened_score
+        elif closed_match and not opened_match:
+            return DailyChestState.CLOSED, closed_score, opened_score
+        elif closed_match and opened_match:
+            if closed_score <= opened_score:
+                return DailyChestState.CLOSED, closed_score, opened_score
+            else:
+                return DailyChestState.OPENED, closed_score, opened_score
+        else:
+            if closed_score < opened_score:
+                return DailyChestState.CLOSED, closed_score, opened_score
+            else:
+                return DailyChestState.OPENED, closed_score, opened_score
+
+    def analyze_daily_chests(self, screenshot: cv2.Mat) -> DailyChestTarget:
+        has_reward, reward_score = self.detect_daily_has_reward(screenshot)
+
+        if not has_reward:
+            return DailyChestTarget(has_reward=False)
+
+        chest_states = []
+        for crop in self.daily_chest_crops:
+            state, cs, os = self.detect_daily_chest_state(screenshot, crop)
+            chest_states.append(state)
+
+        target_index = None
+        target_x = None
+        target_y = None
+
+        opened_count = sum(1 for s in chest_states if s == DailyChestState.OPENED)
+
+        if opened_count == 0:
+            target_index = 0
+        else:
+            opened_start = None
+            for i, state in enumerate(chest_states):
+                if state == DailyChestState.OPENED:
+                    opened_start = i
+                    break
+
+            if opened_start is not None:
+                opened_end = opened_start
+                for i in range(opened_start, len(chest_states)):
+                    if chest_states[i] == DailyChestState.OPENED:
+                        opened_end = i + 1
+                    else:
+                        break
+
+                if opened_end < len(chest_states):
+                    target_index = opened_end
+
+        if target_index is not None and target_index < len(self.daily_chest_positions):
+            target_x, target_y = self.daily_chest_positions[target_index]
+
+        return DailyChestTarget(
+            has_reward=True,
+            chest_states=chest_states,
+            target_index=target_index,
+            target_x=target_x,
+            target_y=target_y,
+        )
+
+
+class QuestTask:
+    """
+    Quest task (Slice 1.1).
+
+    Flow:
+    1. Start from MAIN_CITY
+    2. Detect MAIN_CITY using existing Navigator pattern (read-only)
+    3. Detect Quest button reward indicator
+    4. CASE A (reward present): open Quest, verify QUEST_DAILY,
+       analyze Daily chests, determine target -> STOP
+    5. CASE B (no reward): NO_QUEST_REWARD_AVAILABLE -> STOP
+
+    Do NOT click chest in this slice.
+    """
+
+    def __init__(self, adapter, config: Optional[QuestConfig] = None):
+        self.adapter = adapter
+        self.config = config or QuestConfig()
+        self.screenshot_dir = self.config.screenshot_dir or "debug/quest"
+        os.makedirs(self.screenshot_dir, exist_ok=True)
+
+        self.detector = QuestDetector()
+        self.screenshot_count = 0
+
+    def _capture_screenshot(self) -> cv2.Mat:
+        screenshot = self.adapter.capture_game_area()
+        screenshot = cv2.cvtColor(screenshot, cv2.COLOR_RGB2BGR)
+        self.screenshot_count += 1
+
+        if self.screenshot_dir:
+            filename = f"quest_{self.screenshot_count:04d}.png"
+            filepath = os.path.join(self.screenshot_dir, filename)
+            cv2.imwrite(filepath, screenshot)
+
+        return screenshot
+
+    def _detect_main_city(self, screenshot: cv2.Mat) -> bool:
+        try:
+            pattern_path = "patterns/Navigator/frame_main_city.png"
+            pickle_path = "patterns/Navigator/frame_main_city.pickle"
+
+            if not os.path.exists(pattern_path) or not os.path.exists(pickle_path):
+                return False
+
+            pattern = cv2.imread(pattern_path)
+            with open(pickle_path, 'rb') as f:
+                data = pickle.load(f)
+
+            boxes = data.get('rectangles', {})
+            if 'event_menu' not in boxes:
+                return False
+
+            ref_box = boxes['event_menu']
+            h, w = screenshot.shape[:2]
+            rx1 = int(ref_box[0][0] * w)
+            ry1 = int(ref_box[0][1] * h)
+            rx2 = int(ref_box[1][0] * w)
+            ry2 = int(ref_box[1][1] * h)
+
+            ref_region = screenshot[ry1:ry2, rx1:rx2]
+            if ref_region.size == 0:
+                return False
+
+            result = cv2.matchTemplate(ref_region, pattern, cv2.TM_SQDIFF_NORMED)
+            return result.min() <= 0.15
+        except Exception:
+            return False
+
+    def _open_quest(self) -> bool:
+        screenshot = self._capture_screenshot()
+
+        if not self._detect_main_city(screenshot):
+            print("[QuestTask] Not in MAIN_CITY, cannot open Quest")
+            return False
+
+        has_reward, blue_bright = self.detector.detect_mc_quest_reward(screenshot)
+        print(f"[QuestTask] MAIN_CITY quest reward indicator: {has_reward} (blue_bright={blue_bright:.0f})")
+
+        if not has_reward:
+            print("[QuestTask] No quest reward indicator on MAIN_CITY")
+            return False
+
+        # Click the Quest button at its known position on the left sidebar
+        # The Quest button is at approximately x=4-51, y=391-436
+        # Center: x=27, y=413
+        click_x, click_y = 27, 413
+
+        print(f"[QuestTask] Clicking Quest button at ({click_x}, {click_y})")
+        self.adapter.click(click_x, click_y)
+        time.sleep(2)
+
+        screenshot = self._capture_screenshot()
+        quest_daily_detected, score = self.detector.detect_quest_daily(screenshot)
+        if quest_daily_detected:
+            print(f"[QuestTask] QUEST_DAILY detected (score={score:.4f})")
+            return True
+
+        for _ in range(3):
+            self.adapter.send_key("{ESC}")
+            time.sleep(0.5)
+            screenshot = self._capture_screenshot()
+            if self._detect_main_city(screenshot):
+                break
+
+        return False
+
+    def _wait_for_state(
+        self,
+        target_state: QuestGameState,
+        timeout: float = 10.0,
+        interval: float = 0.5,
+    ) -> Tuple[bool, QuestGameState]:
+        start_time = time.time()
+        state = QuestGameState.UNKNOWN
+        while time.time() - start_time < timeout:
+            screenshot = self._capture_screenshot()
+            state = self._detect_state(screenshot)
+            if state == target_state:
+                return True, state
+            time.sleep(interval)
+        return False, state
+
+    def _detect_state(self, screenshot: cv2.Mat) -> QuestGameState:
+        quest_daily_detected, score = self.detector.detect_quest_daily(screenshot)
+        if quest_daily_detected:
+            return QuestGameState.QUEST_DAILY
+        return QuestGameState.UNKNOWN
+
+    def run(self) -> Tuple[QuestResult, Optional[DailyChestTarget]]:
+        print("[QuestTask] Starting Quest task (Slice 1.1)")
+
+        screenshot = self._capture_screenshot()
+        is_main_city = self._detect_main_city(screenshot)
+
+        if not is_main_city:
+            print("[QuestTask] Entry state is not MAIN_CITY")
+            return QuestResult.TRANSITION_FAILED, None
+
+        print("[QuestTask] MAIN_CITY verified")
+
+        has_reward, blue_bright = self.detector.detect_mc_quest_reward(screenshot)
+        print(f"[QuestTask] Quest reward indicator: {has_reward} (blue_bright={blue_bright:.0f})")
+
+        if not has_reward:
+            print("[QuestTask] NO_QUEST_REWARD_AVAILABLE")
+            return QuestResult.NO_QUEST_REWARD_AVAILABLE, None
+
+        if not self._open_quest():
+            print("[QuestTask] Failed to open Quest screen")
+            return QuestResult.QUEST_NOT_OPENED, None
+
+        found, state = self._wait_for_state(QuestGameState.QUEST_DAILY, timeout=5)
+        if not found:
+            print("[QuestTask] QUEST_DAILY not detected after opening Quest")
+            return QuestResult.TRANSITION_FAILED, None
+
+        print("[QuestTask] QUEST_DAILY verified")
+
+        screenshot = self._capture_screenshot()
+        chest_target = self.detector.analyze_daily_chests(screenshot)
+
+        print(f"[QuestTask] DAILY_HAS_REWARD: {chest_target.has_reward}")
+
+        if not chest_target.has_reward:
+            print("[QuestTask] No Daily reward available")
+            return QuestResult.DAILY_NO_REWARD, chest_target
+
+        print(f"[QuestTask] Chest states: {[s.value for s in chest_target.chest_states]}")
+
+        if chest_target.target_index is not None:
+            print(
+                f"[QuestTask] Target chest: index={chest_target.target_index} "
+                f"position=({chest_target.target_x}, {chest_target.target_y})"
+            )
+            return QuestResult.DAILY_TARGET_FOUND, chest_target
+        else:
+            print("[QuestTask] All chests appear opened")
+            return QuestResult.DAILY_ALL_OPENED, chest_target
