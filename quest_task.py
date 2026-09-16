@@ -173,6 +173,7 @@ class QuestDetector:
             "daily_chest_opened_small",
             "daily_chest_closed_large",
             "mc_quest_reward",
+            "quest_button",
         ]
         for name in frame_names:
             try:
@@ -241,6 +242,59 @@ class QuestDetector:
         has_reward = largest_area > 50
 
         return has_reward, float(largest_area)
+
+    def detect_quest_button(self, screenshot: cv2.Mat) -> Tuple[bool, float, Optional[Tuple[int, int, int, int]]]:
+        """
+        Detect QUEST_BUTTON in bottom navigation bar using template matching.
+
+        The Quest button is the second button from the left in the bottom navigation bar.
+        It contains the Quest icon and the label "Quest" below it.
+
+        Parameters:
+        - screenshot: BGR screenshot (400x652)
+
+        Returns:
+        - detected: True if QUEST_BUTTON detected
+        - score: Template matching score (lower is better for TM_SQDIFF_NORMED)
+        - match_box: (x1, y1, x2, y2) bounding box of the match, or None if not detected
+        """
+        if "quest_button" not in self.frames:
+            return False, 1.0, None
+
+        detected, score = self.frames["quest_button"].detect(screenshot)
+
+        if not detected:
+            return False, score, None
+
+        # Get the match location from the frame
+        # We need to recalculate to get the match box
+        h, w = screenshot.shape[:2]
+        ref_box = self.frames["quest_button"].ref_box
+        ref_x1 = int(ref_box[0][0] * w)
+        ref_y1 = int(ref_box[0][1] * h)
+        ref_x2 = int(ref_box[1][0] * w)
+        ref_y2 = int(ref_box[1][1] * h)
+
+        ref_x1 = max(0, min(ref_x1, w - 1))
+        ref_y1 = max(0, min(ref_y1, h - 1))
+        ref_x2 = max(ref_x1 + 1, min(ref_x2, w))
+        ref_y2 = max(ref_y1 + 1, min(ref_y2, h))
+
+        ref_region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
+
+        # Perform template matching to get the match location
+        result = cv2.matchTemplate(ref_region, self.frames["quest_button"].pattern, cv2.TM_SQDIFF_NORMED)
+        _, _, min_loc, _ = cv2.minMaxLoc(result)
+
+        # Calculate match box in screenshot coordinates
+        match_x = ref_x1 + min_loc[0]
+        match_y = ref_y1 + min_loc[1]
+        match_w = self.frames["quest_button"].pattern.shape[1]
+        match_h = self.frames["quest_button"].pattern.shape[0]
+
+        match_box = (match_x, match_y, match_x + match_w, match_y + match_h)
+
+        return True, score, match_box
 
     def detect_daily_chest_state(
         self, screenshot: cv2.Mat, chest_crop: Tuple[int, int, int, int]
@@ -396,11 +450,18 @@ class QuestTask:
             print("[QuestTask] No quest reward indicator on MAIN_CITY")
             return False
 
-        # Click the Quest button at its known position on the left sidebar
-        # The Quest button is at approximately x=4-51, y=391-436
-        # Center: x=27, y=413
-        click_x, click_y = 27, 413
+        # Detect QUEST_BUTTON using template matching
+        quest_detected, quest_score, quest_box = self.detector.detect_quest_button(screenshot)
 
+        if not quest_detected or quest_box is None:
+            print("[QuestTask] QUEST_BUTTON not detected")
+            return False
+
+        # Calculate click target from match box center
+        click_x = (quest_box[0] + quest_box[2]) // 2
+        click_y = (quest_box[1] + quest_box[3]) // 2
+
+        print(f"[QuestTask] QUEST_BUTTON detected (score={quest_score:.4f}, box={quest_box})")
         print(f"[QuestTask] Clicking Quest button at ({click_x}, {click_y})")
         self.adapter.click(click_x, click_y)
         time.sleep(2)
