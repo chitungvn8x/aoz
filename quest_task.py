@@ -1,5 +1,5 @@
 """
-Quest Task - State machine for Daily Quest analysis (Slice 1.1).
+Quest Task - State machine for Quest analysis (Slices 1-3).
 
 Slice 1.1 scope:
     MAIN_CITY -> inspect Quest button reward indicator ->
@@ -7,7 +7,17 @@ Slice 1.1 scope:
             DAILY_HAS_REWARD -> inspect chest states -> target chest -> STOP
     CASE B: no reward -> NO_QUEST_REWARD_AVAILABLE -> STOP
 
-Do NOT actually click the Daily reward chest in Slice 1.1.
+Slice 2 scope:
+    QUEST_DAILY -> click Daily chest -> QUEST_REWARD_POPUP -> ESC -> QUEST_DAILY -> STOP
+
+Slice 3 scope:
+    QUEST_DAILY -> detect GROWTH_TAB_ACTION -> click Growth Quest tab ->
+    verify QUEST_GROWTH -> detect visible group(s) with gift icon ->
+    select one reward group deterministically -> click gift icon to expand ->
+    detect green Claim button -> STOP
+
+Do NOT click Claim in Slice 3.
+Do NOT implement claim loop.
 
 Usage:
     task = QuestTask(adapter)
@@ -27,7 +37,7 @@ from aooutils.Navigator import Frame
 
 
 class QuestResult(Enum):
-    """Terminal results for the Quest task (Slice 1.1)."""
+    """Terminal results for the Quest task (Slices 1-3)."""
     NO_QUEST_REWARD_AVAILABLE = "NO_QUEST_REWARD_AVAILABLE"
     DAILY_NO_REWARD = "DAILY_NO_REWARD"
     DAILY_TARGET_FOUND = "DAILY_TARGET_FOUND"
@@ -35,13 +45,24 @@ class QuestResult(Enum):
     TRANSITION_FAILED = "TRANSITION_FAILED"
     QUEST_NOT_OPENED = "QUEST_NOT_OPENED"
     UNKNOWN_STATE = "UNKNOWN_STATE"
+    SLICE3_GROWTH_CLAIM_DETECTED = "SLICE3_GROWTH_CLAIM_DETECTED"
 
 
 class QuestGameState(Enum):
     """Game states detected by the Quest task."""
     MAIN_CITY = "MAIN_CITY"
     QUEST_DAILY = "QUEST_DAILY"
+    QUEST_GROWTH = "QUEST_GROWTH"
     UNKNOWN = "UNKNOWN"
+
+
+@dataclass
+class GrowthGiftMatch:
+    """Result of a gift icon match."""
+    detected: bool
+    score: float
+    box: Optional[Tuple[int, int, int, int]] = None
+    center: Optional[Tuple[int, int]] = None
 
 
 class DailyChestState(Enum):
@@ -175,6 +196,10 @@ class QuestDetector:
             "mc_quest_reward",
             "quest_button",
             "quest_reward_popup",
+            "growth_tab_action",
+            "quest_growth",
+            "growth_group_has_reward",
+            "growth_claim_action",
         ]
         for name in frame_names:
             try:
@@ -314,6 +339,230 @@ class QuestDetector:
         if "quest_reward_popup" not in self.frames:
             return False, 1.0
         return self.frames["quest_reward_popup"].detect(screenshot)
+
+    def detect_growth_tab_action(self, screenshot: cv2.Mat) -> Tuple[bool, float, Optional[Tuple[int, int, int, int]]]:
+        """
+        Detect GROWTH_TAB_ACTION - Growth Quest tab when NOT selected.
+
+        The tab appears grayed out when Daily Quest is selected.
+        Use this to detect and click to switch to Growth Quest.
+
+        Parameters:
+        - screenshot: BGR screenshot (400x652)
+
+        Returns:
+        - detected: True if Growth Quest tab detected (not selected)
+        - score: Template matching score
+        - match_box: (x1, y1, x2, y2) bounding box of the match
+        """
+        if "growth_tab_action" not in self.frames:
+            return False, 1.0, None
+
+        detected, score = self.frames["growth_tab_action"].detect(screenshot)
+
+        if not detected:
+            return False, score, None
+
+        # Get match location
+        h, w = screenshot.shape[:2]
+        ref_box = self.frames["growth_tab_action"].ref_box
+        ref_x1 = int(ref_box[0][0] * w)
+        ref_y1 = int(ref_box[0][1] * h)
+        ref_x2 = int(ref_box[1][0] * w)
+        ref_y2 = int(ref_box[1][1] * h)
+
+        ref_x1 = max(0, min(ref_x1, w - 1))
+        ref_y1 = max(0, min(ref_y1, h - 1))
+        ref_x2 = max(ref_x1 + 1, min(ref_x2, w))
+        ref_y2 = max(ref_y1 + 1, min(ref_y2, h))
+
+        ref_region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
+        result = cv2.matchTemplate(ref_region, self.frames["growth_tab_action"].pattern, cv2.TM_SQDIFF_NORMED)
+        _, _, min_loc, _ = cv2.minMaxLoc(result)
+
+        match_x = ref_x1 + min_loc[0]
+        match_y = ref_y1 + min_loc[1]
+        match_w = self.frames["growth_tab_action"].pattern.shape[1]
+        match_h = self.frames["growth_tab_action"].pattern.shape[0]
+
+        match_box = (match_x, match_y, match_x + match_w, match_y + match_h)
+
+        return True, score, match_box
+
+    def detect_quest_growth(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
+        """
+        Detect QUEST_GROWTH state - Growth Quest tab in SELECTED state.
+
+        Parameters:
+        - screenshot: BGR screenshot (400x652)
+
+        Returns:
+        - detected: True if Growth Quest tab is selected
+        - score: Template matching score
+        """
+        if "quest_growth" not in self.frames:
+            return False, 1.0
+        return self.frames["quest_growth"].detect(screenshot)
+
+    def detect_growth_group_has_reward(self, screenshot: cv2.Mat) -> List[GrowthGiftMatch]:
+        """
+        Detect GROWTH_GROUP_HAS_REWARD - gift icons on Growth Quest group headers.
+
+        The gift icon indicates a group has rewards to process.
+        Can detect multiple gift icons if multiple reward groups are visible.
+
+        Parameters:
+        - screenshot: BGR screenshot (400x652)
+
+        Returns:
+        - List of GrowthGiftMatch objects, sorted top-to-bottom by center Y
+        """
+        if "growth_group_has_reward" not in self.frames:
+            return []
+
+        matches = []
+        h, w = screenshot.shape[:2]
+        ref_box = self.frames["growth_group_has_reward"].ref_box
+        ref_x1 = int(ref_box[0][0] * w)
+        ref_y1 = int(ref_box[0][1] * h)
+        ref_x2 = int(ref_box[1][0] * w)
+        ref_y2 = int(ref_box[1][1] * h)
+
+        ref_x1 = max(0, min(ref_x1, w - 1))
+        ref_y1 = max(0, min(ref_y1, h - 1))
+        ref_x2 = max(ref_x1 + 1, min(ref_x2, w))
+        ref_y2 = max(ref_y1 + 1, min(ref_y2, h))
+
+        ref_region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
+
+        if ref_region.size == 0:
+            return []
+
+        try:
+            result = cv2.matchTemplate(ref_region, self.frames["growth_group_has_reward"].pattern, cv2.TM_SQDIFF_NORMED)
+            template_h, template_w = self.frames["growth_group_has_reward"].pattern.shape[:2]
+
+            # Find all matches below threshold
+            locations = np.where(result <= self.THRESHOLD)
+
+            # Group nearby matches (non-maximum suppression)
+            if len(locations[0]) > 0:
+                # Create list of (score, y, x) tuples
+                raw_matches = []
+                for pt_y, pt_x in zip(*locations):
+                    score = result[pt_y, pt_x]
+                    raw_matches.append((score, pt_y, pt_x))
+
+                # Sort by score (best first)
+                raw_matches.sort(key=lambda x: x[0])
+
+                # Apply simple NMS
+                used_locations = []
+                for score, pt_y, pt_x in raw_matches:
+                    # Check if this location is too close to an existing match
+                    is_duplicate = False
+                    for used_y, used_x in used_locations:
+                        if abs(pt_y - used_y) < template_h // 2 and abs(pt_x - used_x) < template_w // 2:
+                            is_duplicate = True
+                            break
+
+                    if not is_duplicate:
+                        used_locations.append((pt_y, pt_x))
+
+                        # Calculate match box in screenshot coordinates
+                        match_x = ref_x1 + pt_x
+                        match_y = ref_y1 + pt_y
+                        match_box = (match_x, match_y, match_x + template_w, match_y + template_h)
+                        center = (match_x + template_w // 2, match_y + template_h // 2)
+
+                        matches.append(GrowthGiftMatch(
+                            detected=True,
+                            score=score,
+                            box=match_box,
+                            center=center
+                        ))
+
+            # Sort by center Y (top-to-bottom)
+            matches.sort(key=lambda m: m.center[1] if m.center else 0)
+
+        except Exception as e:
+            print(f"[QuestDetector] Error in detect_growth_group_has_reward: {e}")
+
+        return matches
+
+    def detect_growth_claim_action(self, screenshot: cv2.Mat) -> Tuple[bool, float, List[Tuple[int, int, int, int]]]:
+        """
+        Detect GROWTH_CLAIM_ACTION - green Claim buttons.
+
+        Parameters:
+        - screenshot: BGR screenshot (400x652)
+
+        Returns:
+        - detected: True if at least one Claim button found
+        - score: Best (lowest) score among all matches
+        - match_boxes: List of (x1, y1, x2, y2) bounding boxes
+        """
+        if "growth_claim_action" not in self.frames:
+            return False, 1.0, []
+
+        h, w = screenshot.shape[:2]
+        ref_box = self.frames["growth_claim_action"].ref_box
+        ref_x1 = int(ref_box[0][0] * w)
+        ref_y1 = int(ref_box[0][1] * h)
+        ref_x2 = int(ref_box[1][0] * w)
+        ref_y2 = int(ref_box[1][1] * h)
+
+        ref_x1 = max(0, min(ref_x1, w - 1))
+        ref_y1 = max(0, min(ref_y1, h - 1))
+        ref_x2 = max(ref_x1 + 1, min(ref_x2, w))
+        ref_y2 = max(ref_y1 + 1, min(ref_y2, h))
+
+        ref_region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
+
+        if ref_region.size == 0:
+            return False, 1.0, []
+
+        try:
+            result = cv2.matchTemplate(ref_region, self.frames["growth_claim_action"].pattern, cv2.TM_SQDIFF_NORMED)
+            template_h, template_w = self.frames["growth_claim_action"].pattern.shape[:2]
+
+            # Find all matches below threshold
+            locations = np.where(result <= self.THRESHOLD)
+
+            match_boxes = []
+            best_score = 1.0
+
+            if len(locations[0]) > 0:
+                # Group nearby matches (simple NMS)
+                raw_matches = []
+                for pt_y, pt_x in zip(*locations):
+                    score = result[pt_y, pt_x]
+                    raw_matches.append((score, pt_y, pt_x))
+
+                raw_matches.sort(key=lambda x: x[0])
+
+                used_locations = []
+                for score, pt_y, pt_x in raw_matches:
+                    is_duplicate = False
+                    for used_y, used_x in used_locations:
+                        if abs(pt_y - used_y) < template_h // 2 and abs(pt_x - used_x) < template_w // 2:
+                            is_duplicate = True
+                            break
+
+                    if not is_duplicate:
+                        used_locations.append((pt_y, pt_x))
+                        match_x = ref_x1 + pt_x
+                        match_y = ref_y1 + pt_y
+                        match_box = (match_x, match_y, match_x + template_w, match_y + template_h)
+                        match_boxes.append(match_box)
+                        if score < best_score:
+                            best_score = score
+
+            detected = len(match_boxes) > 0
+            return detected, best_score, match_boxes
+
+        except Exception:
+            return False, 1.0, []
 
     def detect_daily_chest_state(
         self, screenshot: cv2.Mat, chest_crop: Tuple[int, int, int, int]
@@ -590,8 +839,164 @@ class QuestTask:
 
         return popup_closed, quest_daily_verified
 
+    def _run_slice2_daily_reward(self, chest_target: DailyChestTarget) -> Tuple[bool, bool]:
+        """
+        Slice 2: Click Daily chest, handle reward popup, restore QUEST_DAILY.
+
+        Flow:
+        1. Click Daily chest exactly once
+        2. Wait for QUEST_REWARD_POPUP
+        3. If popup detected: ESC once to dismiss
+        4. Verify QUEST_DAILY restored
+
+        Args:
+            chest_target: The target chest from Slice 1 analysis
+
+        Returns:
+            Tuple of (slice2_success, quest_daily_restored)
+        """
+        print("[QuestTask] Starting Slice 2: Daily reward handling")
+
+        # Step 1: Click Daily chest exactly once
+        if not self._click_daily_chest(chest_target):
+            print("[QuestTask] Failed to click Daily chest")
+            return False, False
+
+        print("[QuestTask] Daily chest clicked exactly once")
+
+        # Step 2: Wait for QUEST_REWARD_POPUP
+        popup_detected, popup_score = self._wait_for_popup(timeout=5.0)
+
+        if popup_detected:
+            print(f"[QuestTask] QUEST_REWARD_POPUP detected (score={popup_score:.4f})")
+
+            # Step 3: Dismiss popup with ESC exactly once
+            popup_closed, quest_daily_verified = self._dismiss_popup()
+
+            if not popup_closed:
+                print("[QuestTask] Popup not closed after ESC")
+                return False, False
+
+            if not quest_daily_verified:
+                print("[QuestTask] QUEST_DAILY not verified after popup dismissal")
+                return False, False
+
+            print("[QuestTask] Slice 2 complete: popup dismissed, QUEST_DAILY restored")
+            return True, True
+        else:
+            print("[QuestTask] No reward popup detected")
+            # Even without popup, check if QUEST_DAILY is still visible
+            screenshot = self._capture_screenshot()
+            quest_daily_detected, _ = self.detector.detect_quest_daily(screenshot)
+            if quest_daily_detected:
+                print("[QuestTask] QUEST_DAILY still visible, Slice 2 complete")
+                return True, True
+            else:
+                print("[QuestTask] QUEST_DAILY not visible after chest click")
+                return False, False
+
+    def _run_slice3_growth_quest(self) -> bool:
+        """
+        Slice 3: Navigate from QUEST_DAILY to Growth Quest and detect Claim button.
+
+        Flow:
+        1. Verify QUEST_DAILY
+        2. Detect GROWTH_TAB_ACTION
+        3. Click Growth Quest tab
+        4. Verify QUEST_GROWTH
+        5. Detect gift icons (GROWTH_GROUP_HAS_REWARD)
+        6. Click first gift icon
+        7. Verify QUEST_GROWTH remains
+        8. Detect GROWTH_CLAIM_ACTION
+        9. STOP (do not click Claim)
+
+        Returns:
+            True if Slice 3 transition successful, False otherwise
+        """
+        print("[QuestTask] Starting Slice 3: Growth Quest transition")
+
+        # Step 1: Verify QUEST_DAILY
+        screenshot = self._capture_screenshot()
+        quest_daily_detected, score = self.detector.detect_quest_daily(screenshot)
+        if not quest_daily_detected:
+            print("[QuestTask] Entry state is not QUEST_DAILY")
+            return False
+        print(f"[QuestTask] QUEST_DAILY verified (score={score:.4f})")
+
+        # Step 2: Detect GROWTH_TAB_ACTION
+        print("[QuestTask] Detecting GROWTH_TAB_ACTION...")
+        tab_detected, tab_score, tab_box = self.detector.detect_growth_tab_action(screenshot)
+        if not tab_detected or tab_box is None:
+            print("[QuestTask] GROWTH_TAB_ACTION not detected")
+            return False
+
+        tab_center = ((tab_box[0] + tab_box[2]) // 2, (tab_box[1] + tab_box[3]) // 2)
+        print(f"[QuestTask] GROWTH_TAB_ACTION detected (score={tab_score:.4f}, box={tab_box})")
+        print(f"[QuestTask] Tab center: {tab_center}")
+
+        # Step 3: Click Growth Quest tab (ONE click only)
+        print("[QuestTask] Clicking Growth Quest tab...")
+        self.adapter.click(tab_center[0], tab_center[1])
+        time.sleep(2)
+
+        # Step 4: Verify QUEST_GROWTH
+        screenshot = self._capture_screenshot()
+        growth_detected, growth_score = self.detector.detect_quest_growth(screenshot)
+        if not growth_detected:
+            print("[QuestTask] QUEST_GROWTH not detected after tab click")
+            return False
+        print(f"[QuestTask] QUEST_GROWTH verified (score={growth_score:.4f})")
+
+        # Step 5: Detect gift icons
+        print("[QuestTask] Detecting GROWTH_GROUP_HAS_REWARD (gift icons)...")
+        gift_matches = self.detector.detect_growth_group_has_reward(screenshot)
+        if not gift_matches:
+            print("[QuestTask] No gift icons detected - no visible Growth reward group")
+            return False
+
+        print(f"[QuestTask] Found {len(gift_matches)} gift icon(s)")
+        for i, match in enumerate(gift_matches):
+            print(f"  Gift {i}: score={match.score:.4f}, box={match.box}, center={match.center}")
+
+        # Step 6: Select first gift icon (deterministic: top-to-bottom)
+        selected_gift = gift_matches[0]
+        if not selected_gift.center:
+            print("[QuestTask] Selected gift icon has no center")
+            return False
+
+        print(f"[QuestTask] Selected gift icon: box={selected_gift.box}, center={selected_gift.center}")
+
+        # Step 7: Click gift icon (ONE click only)
+        print("[QuestTask] Clicking gift icon to expand group...")
+        self.adapter.click(selected_gift.center[0], selected_gift.center[1])
+        time.sleep(2)
+
+        # Step 8: Verify QUEST_GROWTH remains
+        screenshot = self._capture_screenshot()
+        growth_still, growth_still_score = self.detector.detect_quest_growth(screenshot)
+        if not growth_still:
+            print("[QuestTask] QUEST_GROWTH not detected after gift click")
+            return False
+        print(f"[QuestTask] QUEST_GROWTH still verified (score={growth_still_score:.4f})")
+
+        # Step 9: Detect GROWTH_CLAIM_ACTION
+        print("[QuestTask] Detecting GROWTH_CLAIM_ACTION (Claim button)...")
+        claim_detected, claim_score, claim_boxes = self.detector.detect_growth_claim_action(screenshot)
+
+        if not claim_detected:
+            print("[QuestTask] GROWTH_CLAIM_ACTION not detected after group expansion")
+            return False
+
+        print(f"[QuestTask] GROWTH_CLAIM_ACTION detected: {len(claim_boxes)} Claim button(s)")
+        for i, box in enumerate(claim_boxes):
+            print(f"  Claim {i}: box={box}")
+
+        print("[QuestTask] Slice 3 transition SUCCESS")
+        print("[QuestTask] DO NOT CLICK CLAIM - Slice 3 stops here")
+        return True
+
     def run(self) -> Tuple[QuestResult, Optional[DailyChestTarget]]:
-        print("[QuestTask] Starting Quest task (Slice 1.1)")
+        print("[QuestTask] Starting Quest task (Slices 1-3)")
 
         screenshot = self._capture_screenshot()
         is_main_city = self._detect_main_city(screenshot)
@@ -631,12 +1036,34 @@ class QuestTask:
 
         print(f"[QuestTask] Chest states: {[s.value for s in chest_target.chest_states]}")
 
-        if chest_target.target_index is not None:
-            print(
-                f"[QuestTask] Target chest: index={chest_target.target_index} "
-                f"position=({chest_target.target_x}, {chest_target.target_y})"
-            )
-            return QuestResult.DAILY_TARGET_FOUND, chest_target
-        else:
+        if chest_target.target_index is None:
             print("[QuestTask] All chests appear opened")
             return QuestResult.DAILY_ALL_OPENED, chest_target
+
+        print(
+            f"[QuestTask] Target chest: index={chest_target.target_index} "
+            f"position=({chest_target.target_x}, {chest_target.target_y})"
+        )
+
+        # Slice 2: Click Daily chest, handle popup, restore QUEST_DAILY
+        slice2_success, quest_daily_restored = self._run_slice2_daily_reward(chest_target)
+
+        if not slice2_success:
+            print("[QuestTask] Slice 2 failed")
+            return QuestResult.TRANSITION_FAILED, chest_target
+
+        if not quest_daily_restored:
+            print("[QuestTask] QUEST_DAILY not restored after Slice 2")
+            return QuestResult.TRANSITION_FAILED, chest_target
+
+        print("[QuestTask] Slice 2 complete, QUEST_DAILY restored")
+
+        # Slice 3: Growth Quest transition
+        slice3_success = self._run_slice3_growth_quest()
+
+        if not slice3_success:
+            print("[QuestTask] Slice 3 failed")
+            return QuestResult.TRANSITION_FAILED, chest_target
+
+        print("[QuestTask] Slice 3 complete: GROWTH_CLAIM_ACTION detected")
+        return QuestResult.SLICE3_GROWTH_CLAIM_DETECTED, chest_target
