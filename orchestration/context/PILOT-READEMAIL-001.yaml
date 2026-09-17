@@ -1,0 +1,320 @@
+schema: AOZ_TASK_CONTEXT_V1
+version: 1.0.0
+task_id: PILOT-READEMAIL-001
+created_at: "2026-09-17T15:31:48Z"
+provider: aoz-doc-agent
+source_message_id: MSG-RES-CTX-PILOT-READEMAIL-001-001
+task_identity_and_objective:
+  task_id: PILOT-READEMAIL-001
+  title: ReadEmailTask Multi-Agent Orchestration Pilot
+  objective: Validate the AOZ multi-agent development workflow against the existing ReadEmailTask without modifying its business implementation.
+  assigned_worker: aoz-read-email-worker
+  domain_task_name: ReadEmailTask
+  domain_purpose: >
+    Autonomous in-game mailbox checking and batch reward collection state machine.
+    Detects unread notifications from Main City or World Map, navigates to mailbox,
+    gates on reward mail presence, enters selection mode, selects all messages via verified
+    green checkmark analysis, and batch-claims rewards.
+
+entry_assumptions_and_preconditions:
+  entry_states:
+    - ReadEmailGameState.MAIN_CITY
+    - ReadEmailGameState.WORLD_MAP_READY
+  state_resolution_order:
+    - "1. MAIL_SCREEN (highest priority; detected if task already inside mailbox)"
+    - "2. MAIN_CITY (checked before WORLD_MAP_READY via main_city_map_menu to resolve detector overlap)"
+    - "3. WORLD_MAP_READY (checked via world_map_ready radar)"
+    - "4. UNKNOWN (fallback, triggers ENTRY_STATE_INVALID)"
+  preconditions:
+    - "Game canvas must be in MAIN_CITY or WORLD_MAP_READY state."
+    - "Unread Badge Gate: MAIL_BADGE must be detected; if absent, task exits immediately with NO_UNREAD_MAIL and performs zero Mail clicks."
+    - "Reward Mail Gate: REWARD_MAIL_AVAILABLE (gift icon) must be present in mail list after reaching MAIL_SCREEN; if absent, task issues exactly 1 ESC key, verifies neutral exit (MAIN_CITY or WORLD_MAP_READY), and terminates with NO_REWARD_MAIL without entering selection mode or clicking batch actions."
+
+known_states:
+  code_state_enum: ReadEmailGameState
+  code_states:
+    - symbol: ReadEmailGameState.MAIN_CITY
+      semantic: Inner city home view with building grid and HUD toolbar.
+      canonical_ref: MAIN_CITY
+    - symbol: ReadEmailGameState.WORLD_MAP_READY
+      semantic: Wilderness map view displaying resource tiles, monsters, and radar HUD.
+      canonical_ref: WORLD_MAP_READY
+    - symbol: ReadEmailGameState.MAIL_SCREEN
+      semantic: Active mailbox view displaying message rows and tabs, confirmed via 'System' text header.
+      canonical_ref: MAIL_SCREEN
+    - symbol: ReadEmailGameState.MAIL_SELECTION_MODE
+      semantic: Mail selection mode active with bottom action bar visible.
+      canonical_ref: MAIL_SELECTION_MODE
+    - symbol: ReadEmailGameState.MAIL_ALL_SELECTED
+      semantic: All messages in active view selected, confirmed by HSV green pixel ratio in checkmark ROI.
+      canonical_ref: MAIL_ALL_SELECTED
+    - symbol: ReadEmailGameState.CONGRATULATIONS_REWARD
+      semantic: Reward claim modal dialog displaying 'Congratulations, you got'.
+      canonical_ref: REWARD_POPUP
+    - symbol: ReadEmailGameState.UNKNOWN
+      semantic: Unrecognized game state outside expected entry or transition states.
+      canonical_ref: UNKNOWN
+  terminal_results:
+    enum: ReadEmailResult
+    success_and_boundary_results:
+      - "NO_UNREAD_MAIL (badge absent, 0 clicks)"
+      - "NO_REWARD_MAIL (no gift icon, 1 Mail click, 1 ESC, verified neutral exit)"
+      - "MAIL_SCREEN_REACHED (Slice 1 completion boundary)"
+      - "MAIL_ALL_SELECTED_REACHED (Slice 2 completion boundary)"
+      - "CONGRATULATIONS_REWARD_REACHED (Slice 3 completion boundary)"
+    error_and_failure_results:
+      - ENTRY_STATE_INVALID
+      - MAIL_CLICK_FAILED
+      - MAIL_SCREEN_NOT_DETECTED
+      - DOTS_CLICK_FAILED
+      - SELECTION_MODE_NOT_DETECTED
+      - SELECT_ALL_CLICK_FAILED
+      - ALL_SELECTED_NOT_DETECTED
+      - READ_ALL_CLAIM_ALL_CLICK_FAILED
+      - CONGRATULATIONS_NOT_DETECTED
+      - TECHNICAL_FAILURE
+  canonical_registry_status: "All states registered in docs/knowledge/states.yaml under status DRAFT."
+
+known_actions:
+  actions:
+    - canonical_name: OPEN_MAIL_SCREEN
+      code_method: "ReadEmailTask._click_mail(screenshot)"
+      interaction_type: Click on mail icon bounding box
+      source_states: [MAIN_CITY, WORLD_MAP_READY]
+      expected_transition: MAIL_SCREEN
+      safety_class: SAFE_NAVIGATION
+      asset_dependency: patterns/ReadEmailTask/frame_mail_icon.pickle
+    - canonical_name: ENTER_MAIL_SELECTION_MODE
+      code_method: "ReadEmailTask._click_dots(screenshot)"
+      interaction_type: Click on three dots button bounding box
+      source_states: [MAIL_SCREEN]
+      expected_transition: MAIL_SELECTION_MODE
+      safety_class: REVERSIBLE_UI
+      asset_dependency: patterns/ReadEmailTask/frame_mail_dots_button.pickle
+    - canonical_name: SELECT_ALL_MAILS
+      code_method: "ReadEmailTask._click_select_all(screenshot)"
+      interaction_type: Click on Select All button bounding box
+      source_states: [MAIL_SELECTION_MODE]
+      expected_transition: MAIL_ALL_SELECTED
+      safety_class: REVERSIBLE_UI
+      asset_dependency: patterns/ReadEmailTask/frame_mail_select_all.pickle
+    - canonical_name: CLAIM_ALL_REWARDS
+      code_method: "ReadEmailTask._click_read_all_claim_all(screenshot)"
+      interaction_type: Click on Read All + Claim All button bounding box
+      source_states: [MAIL_ALL_SELECTED]
+      expected_transition: REWARD_POPUP (CONGRATULATIONS_REWARD)
+      safety_class: REVERSIBLE_UI
+      asset_dependency: patterns/ReadEmailTask/frame_mail_read_all_claim_all.pickle
+    - canonical_name: ESC_NEUTRAL_RECOVERY
+      code_method: "ReadEmailTask._esc_once()"
+      interaction_type: Key event {ESC}
+      source_states: ["MAIL_SCREEN (no rewards)"]
+      expected_transition: MAIN_CITY or WORLD_MAP_READY
+      safety_class: SAFE_NAVIGATION
+      asset_dependency: "adapter.send_key('{ESC}')"
+
+known_landmarks_and_detection_assets:
+  status_summary: "All 8 mail-related landmarks hold status PROPOSED in docs/knowledge/landmarks.yaml; none are USER_CONFIRMED."
+  landmarks:
+    - canonical_name: MAIL_NOTIFICATION_BADGE
+      semantic: Red numeric notification badge overlay on bottom HUD mail icon.
+      status: PROPOSED
+      detection_assets:
+        - patterns/ReadEmailTask/frame_mail_badge.png
+        - patterns/ReadEmailTask/frame_mail_badge.pickle
+      detector_method: "GatherFrame('mail_badge', pattern_dir='patterns/ReadEmailTask').detect(screenshot)"
+    - canonical_name: MAIL_SCREEN_SYSTEM_HEADER
+      semantic: Header text landmark 'System' confirming presence of mailbox screen.
+      status: PROPOSED
+      detection_assets:
+        - patterns/ReadEmailTask/frame_mail_screen.png
+        - patterns/ReadEmailTask/frame_mail_screen.pickle
+      detector_method: "GatherFrame('mail_screen', pattern_dir='patterns/ReadEmailTask').detect(screenshot)"
+    - canonical_name: MAIL_REWARD_GIFT_ICON
+      semantic: Gift box icon in mail row indicating collectible rewards (reward gate).
+      status: PROPOSED
+      detection_assets:
+        - patterns/ReadEmailTask/frame_mail_reward_gift.png
+        - patterns/ReadEmailTask/frame_mail_reward_gift.pickle
+      detector_method: "GatherFrame('mail_reward_gift', pattern_dir='patterns/ReadEmailTask').detect(screenshot)"
+    - canonical_name: MAIL_SELECTION_OPTIONS_BUTTON
+      semantic: Three dots button ('...') at bottom of mail list used to enter selection mode.
+      status: PROPOSED
+      detection_assets:
+        - patterns/ReadEmailTask/frame_mail_dots_button.png
+        - patterns/ReadEmailTask/frame_mail_dots_button.pickle
+      detector_method: "GatherFrame('mail_dots_button', pattern_dir='patterns/ReadEmailTask').click_box('click', adapter, screenshot)"
+    - canonical_name: MAIL_SELECT_ALL_BUTTON
+      semantic: Select All button displayed on the mail selection mode bottom action bar.
+      status: PROPOSED
+      detection_assets:
+        - patterns/ReadEmailTask/frame_mail_select_all.png
+        - patterns/ReadEmailTask/frame_mail_select_all.pickle
+      detector_method: "GatherFrame('mail_select_all', pattern_dir='patterns/ReadEmailTask').click_box('click', adapter, screenshot)"
+    - canonical_name: MAIL_GREEN_CHECKMARK
+      semantic: Green checkmark inside mail selection checkbox, analyzed via HSV green pixel ratio in ROI.
+      status: PROPOSED
+      detection_assets:
+        - patterns/ReadEmailTask/frame_mail_green_check.png
+        - patterns/ReadEmailTask/frame_mail_green_check.pickle
+      detector_method: "HSV green inRange ((35,50,50),(85,255,255)) with ratio > green_check_threshold (default 0.05)"
+    - canonical_name: MAIL_READ_CLAIM_ALL_BUTTON
+      semantic: Read All + Claim All button on selection action bar used to batch-collect rewards.
+      status: PROPOSED
+      detection_assets:
+        - patterns/ReadEmailTask/frame_mail_read_all_claim_all.png
+        - patterns/ReadEmailTask/frame_mail_read_all_claim_all.pickle
+      detector_method: "GatherFrame('mail_read_all_claim_all', pattern_dir='patterns/ReadEmailTask').click_box('click', adapter, screenshot)"
+    - canonical_name: REWARD_CONGRATULATIONS_POPUP
+      semantic: Modal reward dialog displaying 'Congratulations, you got', requiring ESC dismissal.
+      status: PROPOSED
+      detection_assets:
+        - patterns/ReadEmailTask/frame_mail_congratulations_reward.png
+        - patterns/ReadEmailTask/frame_mail_congratulations_reward.pickle
+      detector_method: "GatherFrame('mail_congratulations_reward', pattern_dir='patterns/ReadEmailTask').detect(screenshot)"
+    - canonical_name: MAIN_CITY_MAP_MENU
+      semantic: Shared bottom-left circular map icon for Main City navigation detection.
+      status: DRAFT
+      detection_assets:
+        - patterns/Gather/frame_main_city_map_menu.png
+        - patterns/Gather/frame_main_city_map_menu.pickle
+      detector_method: "GatherFrame('main_city_map_menu').detect(screenshot)"
+    - canonical_name: WORLD_MAP_RADAR
+      semantic: Shared green radar HUD button for World Map detection.
+      status: DRAFT
+      detection_assets:
+        - patterns/Gather/frame_world_map_ready.png
+        - patterns/Gather/frame_world_map_ready.pickle
+      detector_method: "GatherFrame('world_map_ready').detect(screenshot)"
+
+dependencies:
+  internal_code_dependencies:
+    - module: gather_task.GatherFrame
+      import_path: from gather_task import GatherFrame
+      classification: ARCHITECTURAL_COUPLING (UQ-003)
+      purpose: Template matching, normalized bounding-box loading, and click execution engine.
+    - module: ldplayer_adapter.LDPlayerAdapter
+      import_path: from ldplayer_adapter import LDPlayerAdapter
+      classification: PLATFORM_ADAPTER
+      purpose: Live Win32 communication with LDPlayer Android emulator canvas (used by live test scripts).
+    - module: emulator_adapter.EmulatorAdapterInterface
+      import_path: from emulator_adapter import EmulatorAdapterInterface
+      classification: ABSTRACT_INTERFACE
+      purpose: Abstract adapter contract (connect, capture_game_area, click, send_key, focus).
+  external_libraries:
+    - "cv2 (OpenCV): cv2.matchTemplate, cv2.TM_SQDIFF_NORMED, cv2.cvtColor, cv2.inRange, cv2.imwrite"
+    - "numpy: array slicing, boolean masks, green ratio calculation"
+    - "pickle: serialized rectangle dictionary deserialization"
+    - "dataclasses, enum, time, os, sys, typing: standard library support"
+  hardware_and_emulator:
+    - "LDPlayer 9 Android emulator (Win32 window hierarchy: LDPlayerMainFrame -> RenderWindow)"
+    - "Standard Android render canvas: 540x960"
+
+shared_components_and_locks:
+  shared_components:
+    - component_name: gather_task.py (GatherFrame)
+      shared_lock_status: SHARED_LOCK / READ_ONLY to ReadEmail Worker
+      rule: ReadEmail Worker must NOT edit gather_task.py. Extraction to aooutils.vision.frame is pending Manager Decision MD-001.
+    - component_name: ldplayer_adapter.py & emulator_config.json
+      shared_lock_status: SHARED_LOCK / READ_ONLY to ReadEmail Worker
+      rule: Core platform adapter. Any changes require multi-task regression and AOZ Manager signoff.
+    - component_name: patterns/Gather/* (SharedNavigationTemplates)
+      shared_lock_status: SHARED_LOCK / READ_ONLY to ReadEmail Worker
+      rule: Shared visual templates (frame_main_city_map_menu, frame_world_map_ready). Must not be modified or relocated without formal coordination.
+
+test_suite_and_validation_evidence:
+  offline_test_file: test_read_email_task.py
+  offline_test_count: 55
+  offline_test_status: PASS
+  offline_test_structure:
+    - "Tests 1-6: Unit template matching positive/negative for mail_badge and mail_screen across Main City and World Map."
+    - "Tests 7-11: Core business flows (badge absent zero click, badge click to screen, timeout failure, world map entry)."
+    - "Test 12: Live badge '2' digit-independence regression."
+    - "Tests 13-18d: Slice 2 detectors and button boundaries (mail_selection_mode, HSV mail_all_selected, dots button, Select All bounding box and middle button exclusion)."
+    - "Tests 19-21: Slice 2 transitions and stop conditions (SELECTION_MODE_NOT_DETECTED, ALL_SELECTED_NOT_DETECTED)."
+    - "Tests 22-28: Slice 3 detectors and button boundaries (congratulations reward, read_all_claim_all locate, button boundaries, select all exclusion)."
+    - "Tests 29-32: Slice 3 business flow, stop without retry on missing congratulations, assert zero ESC keys sent in Slice 3."
+    - "Tests 33-44: Reward Gate behavior (positive/negative REWARD_MAIL_AVAILABLE, zero clicks on dots/select all/RACA when no reward, exact 1 ESC, verified neutral exit to Main City or World Map, NO_UNREAD_MAIL regression)."
+    - "Tests 45-48: State priority resolver matrix (MAIL_SCREEN overrides neutral; MAIN_CITY wins over WORLD_MAP_READY; UNKNOWN fallback)."
+    - "Tests 49-52: Offline diagnostic image validation against transition screenshots."
+  live_test_utilities:
+    - file: test_read_email_live.py
+      scope: "Slice 1 live validation (stops at MAIL_SCREEN_REACHED)"
+    - file: test_read_email_live_slice2.py
+      scope: "Slice 2 live validation (stops at MAIL_ALL_SELECTED_REACHED)"
+    - file: test_read_email_live_slice3.py
+      scope: "Slice 3 live validation (uncommitted in AOZ_READ_EMAIL; reaches CONGRATULATIONS_REWARD -> STOP)"
+
+safety_constraints_and_fail_closed_rules:
+  fail_closed_rules:
+    - "Invalid Entry State: If game_state not in ENTRY_STATES, immediately returns ENTRY_STATE_INVALID with zero actions."
+    - "No Unread Mail: If mail_badge absent, immediately returns NO_UNREAD_MAIL with exactly zero clicks."
+    - "No Reward Mail: If reward gift absent at MAIL_SCREEN, sends exactly 1 {ESC}, verifies neutral exit (MAIN_CITY or WORLD_MAP_READY), and returns NO_REWARD_MAIL; if neutral exit verification fails, returns TECHNICAL_FAILURE."
+    - "Transition Timeout: If expected next state is not detected within transition_timeout (default 8.0s), aborts immediately with step-specific failure enum; no indefinite polling or unauthorized retries."
+    - "Clean Base Invariant: Before clicking '...', verifies not already in selection mode or all selected. Before clicking Select All, verifies not already all selected. Before clicking Read All + Claim All, verifies not already in congratulations modal."
+  live_interaction_rule: "PILOT-READEMAIL-001 is strictly READ-ONLY. Direct game interaction (click, ESC, key, swipe, ADB input) against live emulator runtime is completely forbidden under live-test-policy.md."
+
+application_integration_gaps:
+  overall_readiness_status: "NEEDS_LIFECYCLE_CONTRACT (per docs/bootstrap/application-readiness-v1.yaml)"
+  gaps:
+    - dimension: lifecycle_hooks
+      status: ABSENT
+      details: "Executes synchronously in blocking .run() loop. Lacks standard start(), stop(), pause(), resume() lifecycle interface."
+    - dimension: cancellation_support
+      status: ABSENT
+      details: "No cancellation tokens or graceful termination signals during wait loops."
+    - dimension: structured_events
+      status: ABSENT
+      details: "Uses standard print() calls; lacks event emitters (on_state_change, on_step, on_progress) for external orchestrators or GUI."
+    - dimension: configuration_schema
+      status: PARTIAL
+      details: "Provides ReadEmailConfig dataclass (transition_timeout, poll_interval, screenshot_dir, green_check_threshold), but does not inherit from common TaskConfig interface."
+    - dimension: post_claim_modal_exit
+      status: UNIMPLEMENTED
+      details: "Slice 3 terminates upon detecting CONGRATULATIONS_REWARD leaving modal dialog on screen. Lacks ESC dismissal and return verification to mailbox or neutral city."
+
+unresolved_semantics_and_open_questions:
+  items:
+    - id: UQ-001
+      subject: "MAIN_CITY semantic and visual detector standardization"
+      impact: "read_email_task.py uses patterns/Gather/frame_main_city_map_menu.png (bottom-left map button) which diverges from legacy Navigator (event_menu landmark). Pending User resolution."
+    - id: UQ-003
+      subject: "Cross-module coupling between gather_task.py and read_email_task.py"
+      impact: "read_email_task imports GatherFrame from gather_task.py:51. Requires extraction of Unified Frame Service (MD-001)."
+    - id: UQ-005
+      subject: "WORLD_MAP_READY detector discrepancy"
+      impact: "gather_task and monster_task check radar AND castle; read_email_task checks radar alone and relies on priority order (MAIN_CITY checked before WORLD_MAP_READY)."
+    - id: UQ-007
+      subject: "Screen resolution discrepancies across mock adapters and documentation"
+      impact: "MockAdapter in test_read_email_task.py specifies 400x652 canvas, whereas LDPlayer native game canvas is 540x960."
+    - id: UQ-008
+      subject: "Standardization of Application Lifecycle Contract"
+      impact: "TaskInterface / TaskRunner contract required before programmatic GUI/multi-task orchestration can integrate ReadEmailTask."
+    - id: WR-003
+      subject: "Congratulations reward modal dismissal routine"
+      impact: "Worker Review item: implementing ESC dismissal routine for Congratulations reward popup following batch claim."
+    - id: TERM-001
+      subject: "Terminology drift between 'email' and 'mail'"
+      impact: "Code class uses ReadEmailTask / email, whereas in-game HUD, pattern filenames, and UI use 'mail'. Cataloged as DOMAIN_SYNONYM in terminology_aliases.yaml."
+    - id: GIT-001
+      subject: "Uncommitted files in feature worktree AOZ_READ_EMAIL"
+      impact: "test_read_email_live_slice3.py (17 KB) and diagnostic screenshots in debug/read_email_live_slice3 remain uncommitted in D:/Automation AI Tool/AOZ_READ_EMAIL."
+
+git_and_worktree_provenance:
+  feature_worktree:
+    worktree_path: D:/Automation AI Tool/AOZ_READ_EMAIL
+    branch: feature/read-email-task
+    commit_sha: 0631786cfa52cff9e2f009ddb97fa329a0d10071
+    gitdir: D:/Automation AI Tool/AOZ/.git/worktrees/AOZ_READ_EMAIL
+    working_tree_state: Clean baseline for production files (identical to integration/aoz); contains uncommitted test_read_email_live_slice3.py and debug screenshots.
+  integration_worktree:
+    worktree_path: D:/Automation AI Tool/AOZ_INTEGRATION
+    branch: integration/aoz
+    commit_sha: 2fb599cb312bca3500801967f822d84fd400bb56
+    gitdir: D:/Automation AI Tool/AOZ/.git/worktrees/AOZ_INTEGRATION
+    working_tree_state: Committed read_email_task.py and test_read_email_task.py are already merged into integration baseline.
+  orchestration_worktree:
+    worktree_path: D:/Automation AI Tool/AOZ_ORCHESTRATION
+    branch: feature/multi-agent-bootstrap
+    commit_sha: 2f73122b695e654346b1c7b79c41d999e6b23fba
+    gitdir: D:/Automation AI Tool/AOZ/.git/worktrees/AOZ_ORCHESTRATION

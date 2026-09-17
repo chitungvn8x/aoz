@@ -2,5 +2,256 @@ schema: AOZ_TASK_REGISTRY_V1
 version: 1.0.0
 project: AOZ_AUTOMATION
 description: Authoritative central registry of AOZ automation development tasks.
-updated_at: "2026-09-17T00:00:00Z"
-tasks: {}
+updated_at: "2026-09-17T16:15:00Z"
+tasks:
+  PILOT-READEMAIL-001:
+    protocol: AOZ_TASK_STATE_V1
+    schema_version: "1.0.0"
+    task_id: PILOT-READEMAIL-001
+    title: ReadEmailTask Multi-Agent Orchestration Pilot
+    state: COMPLETE
+    resume_state: null
+    priority: HIGH
+    created_at: "2026-09-17T15:20:30Z"
+    updated_at: "2026-09-17T16:15:00Z"
+    manager: aoz-manager
+    worker: aoz-read-email-worker
+    objective: Validate the AOZ multi-agent development workflow against the existing ReadEmailTask without modifying its business implementation.
+    scope:
+      allowed:
+        - "read-only inspection of ReadEmailTask"
+        - "read-only inspection of its tests"
+        - "read-only inspection of integration provenance"
+        - "application-readiness assessment"
+        - "documentation/context assessment"
+      forbidden:
+        - "production modifications"
+        - "test modifications"
+        - "live game interaction"
+        - "landmark creation"
+        - "shared-lock modification"
+        - "real Git integration"
+    context:
+      context_pack_ref: orchestration/context/PILOT-READEMAIL-001.yaml
+      concepts:
+        - MAIN_CITY
+        - WORLD_MAP_READY
+        - MAIL_SCREEN
+        - MAIL_SELECTION_MODE
+        - MAIL_ALL_SELECTED
+        - REWARD_POPUP
+      states:
+        - ReadEmailGameState.MAIN_CITY
+        - ReadEmailGameState.WORLD_MAP_READY
+        - ReadEmailGameState.MAIL_SCREEN
+        - ReadEmailGameState.MAIL_SELECTION_MODE
+        - ReadEmailGameState.MAIL_ALL_SELECTED
+        - ReadEmailGameState.CONGRATULATIONS_REWARD
+        - ReadEmailGameState.UNKNOWN
+      actions:
+        - OPEN_MAIL_SCREEN
+        - ENTER_MAIL_SELECTION_MODE
+        - SELECT_ALL_MAILS
+        - CLAIM_ALL_REWARDS
+        - ESC_NEUTRAL_RECOVERY
+      landmarks:
+        - MAIL_NOTIFICATION_BADGE
+        - MAIL_SCREEN_SYSTEM_HEADER
+        - MAIL_REWARD_GIFT_ICON
+        - MAIL_SELECTION_OPTIONS_BUTTON
+        - MAIL_SELECT_ALL_BUTTON
+        - MAIL_GREEN_CHECKMARK
+        - MAIL_READ_CLAIM_ALL_BUTTON
+        - REWARD_CONGRATULATIONS_POPUP
+      owned_files:
+        - read_email_task.py
+        - test_read_email_task.py
+      shared_components:
+        - gather_task.py (GatherFrame)
+        - ldplayer_adapter.py
+        - patterns/Gather/*
+      adrs: []
+      safety_rules:
+        - "Invalid Entry State: If game_state not in ENTRY_STATES, immediately returns ENTRY_STATE_INVALID with zero actions."
+        - "No Unread Mail: If mail_badge absent, immediately returns NO_UNREAD_MAIL with zero clicks."
+        - "No Reward Mail: If reward gift absent at MAIL_SCREEN, sends exactly 1 {ESC}, verifies neutral exit, and returns NO_REWARD_MAIL."
+        - "Strictly read-only pilot; no emulator/game interaction permitted."
+      open_questions:
+        - "UQ-001: MAIN_CITY semantic and visual detector standardization."
+        - "UQ-003: Cross-module coupling between gather_task.py and read_email_task.py."
+        - "UQ-005: WORLD_MAP_READY detector discrepancy."
+        - "UQ-007: Screen resolution discrepancies across mock adapters and documentation."
+        - "UQ-008: Standardization of Application Lifecycle Contract."
+    approvals:
+      pending: []
+      granted:
+        - approval_id: APP-PILOT-READEMAIL-001-001
+          granted_by: User
+          granted_at: "2026-09-17T16:08:00Z"
+          constraints: "Limited strictly to adding NOT_APPLICABLE to quality_gates.integration and quality_gates.regression enums in task-state.schema.yaml for read-only / no-change tasks."
+    landmarks:
+      required: []
+      confirmed: []
+    shared_locks:
+      requested: []
+      granted: []
+    live_test: null
+    quality_gates:
+      implementation: PASS
+      tests: PASS
+      docs: PASS
+      application: NOT_APPLICABLE
+      git_preflight: PASS
+      integration: NOT_APPLICABLE
+      regression: NOT_APPLICABLE
+    evidence:
+      - gate: docs
+        status: PASS
+        timestamp: "2026-09-17T15:31:48Z"
+        details: "Task Context Pack compiled and verified by aoz-doc-agent"
+        artifacts:
+          - orchestration/context/PILOT-READEMAIL-001.yaml
+      - gate: implementation
+        status: PASS
+        timestamp: "2026-09-17T15:42:33Z"
+        details: "Worker read-only assessment completed and validated"
+        artifacts:
+          - MSG-RES-TSK-PILOT-READEMAIL-001-001
+      - gate: tests
+        status: PASS
+        timestamp: "2026-09-17T15:42:33Z"
+        details: "Offline unit test suite verified: 55 passed, 0 failed (28.32s)"
+        artifacts:
+          - test_read_email_task.py
+      - gate: docs
+        status: PASS
+        timestamp: "2026-09-17T15:50:51Z"
+        details: "DOC_CHECK PASS issued by aoz-doc-agent; zero doc delta verified against DRAFT registries"
+        artifacts:
+          - MSG-RES-DOC-PILOT-READEMAIL-001-001
+      - gate: application
+        status: NOT_APPLICABLE
+        timestamp: "2026-09-17T15:54:02Z"
+        details: "Application Contract Review completed by aoz-application-integration-agent; 8 of 9 dimensions require migration, gate resolved as NOT_APPLICABLE for read-only pilot"
+        artifacts:
+          - MSG-RES-APP-PILOT-READEMAIL-001-001
+      - gate: git_preflight
+        status: PASS
+        timestamp: "2026-09-17T15:58:03Z"
+        details: "Read-only Git preflight PASS; feature commits already merged in integration/aoz (0 ahead, 0 diff)"
+        artifacts:
+          - MSG-RES-GIT-PILOT-READEMAIL-001-001
+      - gate: integration
+        status: NOT_APPLICABLE
+        timestamp: "2026-09-17T16:11:30Z"
+        details: "Read-only pilot produced 0 unintegrated commits; ReadEmail source already merged into integration/aoz at 2fb599c; zero merge required"
+        artifacts:
+          - MSG-RES-GIT-PILOT-READEMAIL-001-001
+          - orchestration/schema/task-state.schema.yaml
+      - gate: regression
+        status: NOT_APPLICABLE
+        timestamp: "2026-09-17T16:13:30Z"
+        details: "No merge performed and zero production code modified; post-merge regression testing not applicable to read-only pilot"
+        artifacts:
+          - test_read_email_task.py
+    doc_delta:
+      concepts: []
+      states: []
+      actions: []
+      landmarks: []
+      components: []
+      adrs: []
+      summary: "Zero doc delta. Implementation matches Context Pack 100%."
+    blockers:
+      - blocker_id: BLK-PILOT-READEMAIL-001-001
+        type: GIT_CONFLICT
+        owner: aoz-manager
+        status: RESOLVED
+        resolved_at: "2026-09-17T16:10:00Z"
+        resolution: "User granted explicit L2 approval to extend task-state.schema.yaml enums with NOT_APPLICABLE for quality_gates.integration and regression. Schema updated and validated."
+        description: "Zero implementation commits ahead of integration/aoz (code already merged at 2fb599c). Task-state schema lacks NOT_APPLICABLE for integration and regression gates, preventing clean terminal resolution for read-only pilots without Git mutations."
+        required_resolution: "Orchestration schema amendment to permit NOT_APPLICABLE in quality_gates.integration and quality_gates.regression for read-only analysis tasks."
+        resume_state: GIT_PREFLIGHT
+    history:
+      - from_state: NEW
+        to_state: CONTEXT_PENDING
+        timestamp: "2026-09-17T15:21:00Z"
+        actor: aoz-manager
+        reason: "Request Task Context Pack from aoz-doc-agent"
+        trigger_message_id: MSG-REQ-CTX-PILOT-READEMAIL-001-001
+      - from_state: CONTEXT_PENDING
+        to_state: CONTEXT_READY
+        timestamp: "2026-09-17T15:32:30Z"
+        actor: aoz-manager
+        reason: "Task Context Pack received and verified; ready for Phase 3D.2 reload and worker assignment"
+        trigger_message_id: MSG-RES-CTX-PILOT-READEMAIL-001-001
+      - from_state: CONTEXT_READY
+        to_state: READY_FOR_IMPLEMENTATION
+        timestamp: "2026-09-17T15:40:00Z"
+        actor: aoz-manager
+        reason: "Task context verified and worker discovered; task prepared for implementation dispatch"
+        trigger_message_id: null
+      - from_state: READY_FOR_IMPLEMENTATION
+        to_state: IMPLEMENTING
+        timestamp: "2026-09-17T15:40:05Z"
+        actor: aoz-manager
+        reason: "Dispatching read-only assessment task request to aoz-read-email-worker"
+        trigger_message_id: MSG-REQ-TSK-PILOT-READEMAIL-001-001
+      - from_state: IMPLEMENTING
+        to_state: VALIDATING
+        timestamp: "2026-09-17T15:43:00Z"
+        actor: aoz-manager
+        reason: "Worker read-only assessment completed; offline verification validated"
+        trigger_message_id: MSG-RES-TSK-PILOT-READEMAIL-001-001
+      - from_state: VALIDATING
+        to_state: DOC_REVIEW
+        timestamp: "2026-09-17T15:43:20Z"
+        actor: aoz-manager
+        reason: "Request DOC_CHECK from aoz-doc-agent to review worker evidence and doc delta"
+        trigger_message_id: MSG-REQ-DOC-PILOT-READEMAIL-001-001
+      - from_state: DOC_REVIEW
+        to_state: APPLICATION_REVIEW
+        timestamp: "2026-09-17T15:51:00Z"
+        actor: aoz-manager
+        reason: "DOC_CHECK passed; task transitioned to APPLICATION_REVIEW for programmatic contract evaluation"
+        trigger_message_id: MSG-RES-DOC-PILOT-READEMAIL-001-001
+      - from_state: APPLICATION_REVIEW
+        to_state: GIT_PREFLIGHT
+        timestamp: "2026-09-17T15:55:00Z"
+        actor: aoz-manager
+        reason: "Application contract review completed (NOT_APPLICABLE for read-only pilot); advanced to GIT_PREFLIGHT"
+        trigger_message_id: MSG-RES-APP-PILOT-READEMAIL-001-001
+      - from_state: GIT_PREFLIGHT
+        to_state: BLOCKED
+        timestamp: "2026-09-17T15:58:30Z"
+        actor: aoz-manager
+        reason: "Git preflight verified zero diff and integration already satisfied; halted fail-closed due to schema gap in integration/regression quality gates for read-only tasks"
+        trigger_message_id: MSG-RES-GIT-PILOT-READEMAIL-001-001
+      - from_state: BLOCKED
+        to_state: GIT_PREFLIGHT
+        timestamp: "2026-09-17T16:11:00Z"
+        actor: aoz-manager
+        reason: "Blocker BLK-PILOT-READEMAIL-001-001 resolved via user L2 approval; task resumed at GIT_PREFLIGHT"
+        trigger_message_id: null
+      - from_state: GIT_PREFLIGHT
+        to_state: READY_FOR_INTEGRATION
+        timestamp: "2026-09-17T16:12:00Z"
+        actor: aoz-manager
+        reason: "Preflight verified 0 diff; integration gate resolved as NOT_APPLICABLE for read-only pilot; ready for integration evaluation"
+        trigger_message_id: null
+      - from_state: READY_FOR_INTEGRATION
+        to_state: INTEGRATING
+        timestamp: "2026-09-17T16:13:00Z"
+        actor: aoz-manager
+        reason: "Integration phase entered; zero merge operations required as commits already present in integration/aoz"
+        trigger_message_id: null
+      - from_state: INTEGRATING
+        to_state: COMPLETE
+        timestamp: "2026-09-17T16:14:00Z"
+        actor: aoz-manager
+        reason: "All 7 quality gates satisfied (integration=NOT_APPLICABLE, regression=NOT_APPLICABLE); no pending approvals or blockers; pilot complete"
+        trigger_message_id: null
+    application_contract:
+      affected: false
+      status: NOT_APPLICABLE
+      backward_compatible: true

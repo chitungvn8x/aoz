@@ -349,10 +349,10 @@ properties:
         enum: [PENDING, PASS, FAIL]
       integration:
         type: string
-        enum: [PENDING, PASS, FAIL]
+        enum: [PENDING, PASS, FAIL, NOT_APPLICABLE]
       regression:
         type: string
-        enum: [PENDING, PASS, FAIL]
+        enum: [PENDING, PASS, FAIL, NOT_APPLICABLE]
 
   evidence:
     type: array
