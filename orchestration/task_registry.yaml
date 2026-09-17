@@ -1,0 +1,6 @@
+schema: AOZ_TASK_REGISTRY_V1
+version: 1.0.0
+project: AOZ_AUTOMATION
+description: Authoritative central registry of AOZ automation development tasks.
+updated_at: "2026-09-17T00:00:00Z"
+tasks: {}

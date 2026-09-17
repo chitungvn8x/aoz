@@ -1,0 +1,489 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZTaskStateSchema
+description: Authoritative schema for AOZ Automation Task State records.
+version: 1.0.0
+
+type: object
+required:
+  - protocol
+  - schema_version
+  - task_id
+  - title
+  - state
+  - priority
+  - created_at
+  - updated_at
+  - manager
+  - objective
+  - scope
+  - quality_gates
+
+properties:
+  protocol:
+    type: string
+    const: AOZ_TASK_STATE_V1
+    description: Protocol identifier for task state serialization.
+
+  schema_version:
+    type: string
+    pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    description: Semantic version of the task state schema.
+
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Unique task identifier (e.g., TASK-GATHER-001, TASK-EMAIL-002).
+
+  title:
+    type: string
+    minLength: 5
+    description: Human-readable title of the task.
+
+  state:
+    type: string
+    description: Current authoritative lifecycle state of the task.
+    enum:
+      # Primary lifecycle states
+      - NEW
+      - CONTEXT_PENDING
+      - CONTEXT_READY
+      - READY_FOR_IMPLEMENTATION
+      - IMPLEMENTING
+      - VALIDATING
+      - DOC_REVIEW
+      - APPLICATION_REVIEW
+      - GIT_PREFLIGHT
+      - READY_FOR_INTEGRATION
+      - INTEGRATING
+      - COMPLETE
+      # Special / exceptional states
+      - WAITING_APPROVAL
+      - WAITING_LANDMARK
+      - WAITING_USER_ENTRY
+      - BLOCKED
+      - FAILED
+      - ABORTED
+      - CANCELLED
+
+  resume_state:
+    type: [string, "null"]
+    description: The state to return to once an approval, landmark, blocker, or wait condition is resolved.
+    enum:
+      - NEW
+      - CONTEXT_PENDING
+      - CONTEXT_READY
+      - READY_FOR_IMPLEMENTATION
+      - IMPLEMENTING
+      - VALIDATING
+      - DOC_REVIEW
+      - APPLICATION_REVIEW
+      - GIT_PREFLIGHT
+      - READY_FOR_INTEGRATION
+      - INTEGRATING
+      - null
+
+  priority:
+    type: string
+    enum:
+      - LOW
+      - MEDIUM
+      - HIGH
+      - CRITICAL
+    description: Scheduling priority for the task.
+
+  created_at:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp of task creation.
+
+  updated_at:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp of last authoritative update.
+
+  manager:
+    type: string
+    const: aoz-manager
+    description: Responsible manager agent (single authoritative writer).
+
+  worker:
+    type: [string, "null"]
+    description: Assigned worker agent responsible for implementation.
+
+  objective:
+    type: string
+    minLength: 10
+    description: Primary functional or architectural objective of this task.
+
+  scope:
+    type: object
+    required:
+      - allowed
+      - forbidden
+    properties:
+      allowed:
+        type: array
+        items:
+          type: string
+        description: List of allowed file paths, directories, or architectural boundaries.
+      forbidden:
+        type: array
+        items:
+          type: string
+        description: List of explicitly prohibited file paths, directories, or actions.
+
+  context:
+    type: object
+    description: Context pack reference or summarized context inputs for the task.
+    properties:
+      context_pack_ref:
+        type: string
+      concepts:
+        type: array
+        items:
+          type: string
+      states:
+        type: array
+        items:
+          type: string
+      actions:
+        type: array
+        items:
+          type: string
+      landmarks:
+        type: array
+        items:
+          type: string
+      owned_files:
+        type: array
+        items:
+          type: string
+      shared_components:
+        type: array
+        items:
+          type: string
+      adrs:
+        type: array
+        items:
+          type: string
+      safety_rules:
+        type: array
+        items:
+          type: string
+      open_questions:
+        type: array
+        items:
+          type: string
+
+  approvals:
+    type: object
+    properties:
+      pending:
+        type: array
+        items:
+          type: object
+          required:
+            - approval_id
+            - approval_type
+            - requested_by
+            - requested_at
+            - scope
+          properties:
+            approval_id:
+              type: string
+            approval_type:
+              type: string
+            requested_by:
+              type: string
+            requested_at:
+              type: string
+            scope:
+              type: string
+            reason:
+              type: string
+      granted:
+        type: array
+        items:
+          type: object
+          required:
+            - approval_id
+            - granted_by
+            - granted_at
+          properties:
+            approval_id:
+              type: string
+            granted_by:
+              type: string
+            granted_at:
+              type: string
+            constraints:
+              type: string
+
+  landmarks:
+    type: object
+    properties:
+      required:
+        type: array
+        items:
+          type: object
+          required:
+            - landmark_id
+            - target_state
+            - reason
+          properties:
+            landmark_id:
+              type: string
+            target_state:
+              type: string
+            reason:
+              type: string
+            observed_candidates:
+              type: array
+              items:
+                type: string
+      confirmed:
+        type: array
+        items:
+          type: object
+          required:
+            - landmark_id
+            - confirmed_by
+            - confirmed_at
+          properties:
+            landmark_id:
+              type: string
+            confirmed_by:
+              type: string
+            confirmed_at:
+              type: string
+            template_path:
+              type: string
+
+  shared_locks:
+    type: object
+    properties:
+      requested:
+        type: array
+        items:
+          type: object
+          required:
+            - component
+            - reason
+          properties:
+            component:
+              type: string
+            reason:
+              type: string
+            requested_at:
+              type: string
+      granted:
+        type: array
+        items:
+          type: object
+          required:
+            - component
+            - granted_by
+            - granted_at
+          properties:
+            component:
+              type: string
+            granted_by:
+              type: string
+            granted_at:
+              type: string
+            allowed_changes:
+              type: string
+
+  live_test:
+    type: [object, "null"]
+    description: Live test configuration and safety bounds when live execution is authorized.
+    properties:
+      required_entry_state:
+        type: string
+      preconditions:
+        type: array
+        items:
+          type: string
+      allowed_actions:
+        type: array
+        items:
+          type: string
+      forbidden_actions:
+        type: array
+        items:
+          type: string
+      expected_result:
+        type: string
+      stop_condition:
+        type: string
+      recovery_rule:
+        type: string
+      human_entry_wait:
+        type: boolean
+
+  quality_gates:
+    type: object
+    required:
+      - implementation
+      - tests
+      - docs
+      - application
+      - git_preflight
+      - integration
+      - regression
+    properties:
+      implementation:
+        type: string
+        enum: [PENDING, PASS, FAIL]
+      tests:
+        type: string
+        enum: [PENDING, PASS, FAIL]
+      docs:
+        type: string
+        enum: [PENDING, PASS, FAIL]
+      application:
+        type: string
+        enum: [PENDING, PASS, FAIL, NOT_APPLICABLE]
+      git_preflight:
+        type: string
+        enum: [PENDING, PASS, FAIL]
+      integration:
+        type: string
+        enum: [PENDING, PASS, FAIL]
+      regression:
+        type: string
+        enum: [PENDING, PASS, FAIL]
+
+  evidence:
+    type: array
+    items:
+      type: object
+      required:
+        - gate
+        - status
+        - timestamp
+      properties:
+        gate:
+          type: string
+        status:
+          type: string
+        timestamp:
+          type: string
+        details:
+          type: string
+        artifacts:
+          type: array
+          items:
+            type: string
+
+  doc_delta:
+    type: object
+    properties:
+      concepts:
+        type: array
+        items:
+          type: string
+      states:
+        type: array
+        items:
+          type: string
+      actions:
+        type: array
+        items:
+          type: string
+      landmarks:
+        type: array
+        items:
+          type: string
+      components:
+        type: array
+        items:
+          type: string
+      adrs:
+        type: array
+        items:
+          type: string
+      summary:
+        type: string
+
+  blockers:
+    type: array
+    items:
+      type: object
+      required:
+        - blocker_id
+        - type
+        - owner
+        - description
+        - required_resolution
+        - resume_state
+      properties:
+        blocker_id:
+          type: string
+        type:
+          type: string
+          enum:
+            - MISSING_CONTEXT
+            - SEMANTIC_CONFLICT
+            - MISSING_DEPENDENCY
+            - SHARED_LOCK_NOT_AUTHORIZED
+            - TEST_FAILURE
+            - DOC_CONFLICT
+            - GIT_CONFLICT
+            - APPLICATION_CONTRACT_CONFLICT
+            - ENVIRONMENT_FAILURE
+        owner:
+          type: string
+        description:
+          type: string
+        required_resolution:
+          type: string
+        resume_state:
+          type: string
+
+  history:
+    type: array
+    items:
+      type: object
+      required:
+        - from_state
+        - to_state
+        - timestamp
+        - actor
+        - reason
+      properties:
+        from_state:
+          type: string
+        to_state:
+          type: string
+        timestamp:
+          type: string
+        actor:
+          type: string
+        reason:
+          type: string
+        trigger_message_id:
+          type: string
+
+  application_contract:
+    type: object
+    properties:
+      affected:
+        type: boolean
+      status:
+        type: string
+        enum: [PENDING, PASS, FAIL, NOT_APPLICABLE]
+      configuration:
+        type: object
+      lifecycle:
+        type: object
+      status_interface:
+        type: object
+      events:
+        type: object
+      results:
+        type: object
+      errors:
+        type: object
+      backward_compatible:
+        type: boolean

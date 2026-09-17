@@ -1,0 +1,117 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZMessageSchema
+description: Authoritative schema for inter-agent messages conforming to AOZ Agent Communication Protocol V1.
+version: 1.0.0
+
+type: object
+required:
+  - protocol
+  - message_type
+  - message_id
+  - task_id
+  - sender
+  - recipient
+  - status
+  - summary
+  - blocking
+  - requested_action
+
+properties:
+  protocol:
+    type: string
+    const: AOZ_AGENT_PROTOCOL_V1
+    description: Protocol identifier for all AOZ multi-agent communication.
+
+  message_type:
+    type: string
+    description: Primary message type determining message purpose and semantics.
+    enum:
+      - TASK_CREATE
+      - TASK_CONTEXT_REQUEST
+      - TASK_CONTEXT_RESULT
+      - TASK_REQUEST
+      - TASK_PROGRESS
+      - TASK_RESULT
+      - DOC_DELTA
+      - DOC_CHECK
+      - APPROVAL_REQUIRED
+      - APPROVAL_GRANTED
+      - APPROVAL_REJECTED
+      - LANDMARK_REQUIRED
+      - LANDMARK_CONFIRMED
+      - SHARED_LOCK_CHANGE_REQUEST
+      - LIVE_TEST_REQUEST
+      - LIVE_TEST_RESULT
+      - TERM_CLARIFICATION_REQUIRED
+      - DOCUMENTATION_CONFLICT
+      - BLOCKED
+      - INVALID_MESSAGE
+      - GIT_PREFLIGHT_REQUEST
+      - GIT_PREFLIGHT_RESULT
+      - INTEGRATION_REQUEST
+      - INTEGRATION_RESULT
+      - APPLICATION_CONTRACT_REVIEW
+      - APPLICATION_CONTRACT_RESULT
+      - TASK_COMPLETE
+
+  message_id:
+    type: string
+    pattern: "^MSG-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Globally unique message identifier.
+
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Identifier of the task this message is associated with.
+
+  sender:
+    type: string
+    description: Identity or role of the message sender (e.g., aoz-manager, aoz-doc-agent, aoz-worker-gather, aoz-git-manager).
+
+  recipient:
+    type: string
+    description: Identity or role of the intended recipient agent or user.
+
+  status:
+    type: string
+    description: Current operational status associated with the message payload.
+    enum:
+      - PENDING
+      - IN_PROGRESS
+      - PASS
+      - FAIL
+      - BLOCKED
+      - APPROVED
+      - REJECTED
+      - NOT_APPLICABLE
+      - INFO
+
+  summary:
+    type: string
+    minLength: 5
+    description: Concise human-readable summary of the message contents.
+
+  blocking:
+    type: boolean
+    description: Whether this message indicates a condition that halts progress until resolved.
+
+  requested_action:
+    type: string
+    minLength: 3
+    description: Specific action or decision requested from the recipient.
+
+  evidence:
+    type: [array, object, "null"]
+    description: Supporting factual evidence (e.g., test counts, commit hashes, diff metrics, screenshot paths).
+
+  context:
+    type: [object, "null"]
+    description: Structured context inputs or references (e.g., context pack pointers, affected symbols).
+
+  metadata:
+    type: [object, "null"]
+    description: Optional arbitrary metadata for tracing, timing, or debugging.
+
+  payload:
+    type: [object, "null"]
+    description: Structured data payload specific to the message_type.
