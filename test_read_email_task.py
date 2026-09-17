@@ -171,7 +171,7 @@ def test_no_badge_no_click():
 
 
 # ============================================================
-# Test 8: Business - MAIL_BADGE=True -> click once -> MAIL_SCREEN -> Slice 2
+# Test 8: Business - MAIL_BADGE=True -> click once -> MAIL_SCREEN -> Slice 2+3
 # ============================================================
 def test_badge_click_mail_screen():
     adapter = MockAdapter()
@@ -179,9 +179,10 @@ def test_badge_click_mail_screen():
     task = ReadEmailTask(adapter, config)
 
     badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
-    mail_screen_screenshot = cv2.imread("new_parterns/screen_mail_screen_01.png")
+    mail_screen_screenshot = cv2.imread("new_parterns/screen_mail_reward_available_01.png")
     sel_mode_screenshot = cv2.imread("new_parterns/screen_mail_selection_mode_01.png")
     all_selected_screenshot = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    congrats_screenshot = cv2.imread("new_parterns/screen_mail_congratulations_01.png")
 
     call_count = [0]
 
@@ -189,19 +190,21 @@ def test_badge_click_mail_screen():
         call_count[0] += 1
         if call_count[0] <= 1:
             return badge_screenshot  # Entry: MAIN_CITY with badge
-        elif call_count[0] <= 3:
-            return mail_screen_screenshot  # After mail click -> MAIL_SCREEN
-        elif call_count[0] <= 5:
-            return sel_mode_screenshot  # After "..." click -> MAIL_SELECTION_MODE
+        elif call_count[0] <= 4:
+            return mail_screen_screenshot  # MAIL_SCREEN poll + reward gate + Slice 2 base
+        elif call_count[0] <= 6:
+            return sel_mode_screenshot  # SELECTION_MODE poll + Slice 2b base
+        elif call_count[0] <= 8:
+            return all_selected_screenshot  # ALL_SELECTED poll + Slice 3 base
         else:
-            return all_selected_screenshot  # After Select All -> MAIL_ALL_SELECTED
+            return congrats_screenshot  # CONGRATULATIONS poll
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
         result = task.run()
 
-    assert result == ReadEmailResult.MAIL_ALL_SELECTED_REACHED, f"Expected MAIL_ALL_SELECTED_REACHED, got {result}"
-    assert len(adapter.click_log) == 3, f"Expected 3 clicks (mail + ... + Select All), got {len(adapter.click_log)}"
-    print("Test 8 PASS: MAIL_BADGE=True -> full flow -> MAIL_ALL_SELECTED_REACHED")
+    assert result == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED, f"Expected CONGRATULATIONS_REWARD_REACHED, got {result}"
+    assert len(adapter.click_log) == 4, f"Expected 4 clicks (mail + ... + Select All + RACA), got {len(adapter.click_log)}"
+    print("Test 8 PASS: MAIL_BADGE=True -> full flow -> CONGRATULATIONS_REWARD_REACHED")
 
 
 # ============================================================
@@ -232,7 +235,7 @@ def test_badge_click_no_mail_screen():
 
 
 # ============================================================
-# Test 10: Entry state from World Map + badge -> full Slice 2 flow
+# Test 10: Entry state from World Map + badge -> full Slice 2+3 flow
 # ============================================================
 def test_world_map_entry_badge():
     adapter = MockAdapter()
@@ -240,9 +243,10 @@ def test_world_map_entry_badge():
     task = ReadEmailTask(adapter, config)
 
     badge_screenshot = cv2.imread("new_parterns/screen_world_map_mail_badge_01.png")
-    mail_screen_screenshot = cv2.imread("new_parterns/screen_mail_screen_01.png")
+    mail_screen_screenshot = cv2.imread("new_parterns/screen_mail_reward_available_01.png")
     sel_mode_screenshot = cv2.imread("new_parterns/screen_mail_selection_mode_01.png")
     all_selected_screenshot = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    congrats_screenshot = cv2.imread("new_parterns/screen_mail_congratulations_01.png")
 
     call_count = [0]
 
@@ -250,19 +254,21 @@ def test_world_map_entry_badge():
         call_count[0] += 1
         if call_count[0] <= 1:
             return badge_screenshot  # Entry: WORLD_MAP_READY with badge
-        elif call_count[0] <= 3:
-            return mail_screen_screenshot  # After mail click -> MAIL_SCREEN
-        elif call_count[0] <= 5:
-            return sel_mode_screenshot  # After "..." click -> MAIL_SELECTION_MODE
+        elif call_count[0] <= 4:
+            return mail_screen_screenshot  # MAIL_SCREEN poll + reward gate + Slice 2 base
+        elif call_count[0] <= 6:
+            return sel_mode_screenshot  # SELECTION_MODE poll + Slice 2b base
+        elif call_count[0] <= 8:
+            return all_selected_screenshot  # ALL_SELECTED poll + Slice 3 base
         else:
-            return all_selected_screenshot  # After Select All -> MAIL_ALL_SELECTED
+            return congrats_screenshot  # CONGRATULATIONS poll
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
         result = task.run()
 
-    assert result == ReadEmailResult.MAIL_ALL_SELECTED_REACHED, f"Expected MAIL_ALL_SELECTED_REACHED, got {result}"
-    assert len(adapter.click_log) == 3
-    print("Test 10 PASS: World Map entry -> badge -> full flow -> MAIL_ALL_SELECTED_REACHED")
+    assert result == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED, f"Expected CONGRATULATIONS_REWARD_REACHED, got {result}"
+    assert len(adapter.click_log) == 4
+    print("Test 10 PASS: World Map entry -> badge -> full flow -> CONGRATULATIONS_REWARD_REACHED")
 
 
 # ============================================================
@@ -490,7 +496,7 @@ def test_select_all_click_outside_middle():
 
 
 # ============================================================
-# Test 19: Slice 2 transition mock - full flow
+# Test 19: Slice 2+3 transition mock - full flow
 # ============================================================
 def test_slice2_full_flow():
     adapter = MockAdapter()
@@ -498,9 +504,10 @@ def test_slice2_full_flow():
     task = ReadEmailTask(adapter, config)
 
     badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
-    mail_screen = cv2.imread("new_parterns/screen_mail_screen_01.png")
+    mail_screen = cv2.imread("new_parterns/screen_mail_reward_available_01.png")
     sel_mode = cv2.imread("new_parterns/screen_mail_selection_mode_01.png")
     all_selected = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    congrats = cv2.imread("new_parterns/screen_mail_congratulations_01.png")
 
     call_count = [0]
 
@@ -508,19 +515,21 @@ def test_slice2_full_flow():
         call_count[0] += 1
         if call_count[0] <= 1:
             return badge_screenshot  # Entry: MAIN_CITY with badge
-        elif call_count[0] <= 3:
-            return mail_screen  # After mail click -> MAIL_SCREEN
-        elif call_count[0] <= 5:
-            return sel_mode  # After "..." click -> MAIL_SELECTION_MODE
+        elif call_count[0] <= 4:
+            return mail_screen  # MAIL_SCREEN poll + reward gate + Slice 2 base
+        elif call_count[0] <= 6:
+            return sel_mode  # SELECTION_MODE poll + Slice 2b base
+        elif call_count[0] <= 8:
+            return all_selected  # ALL_SELECTED poll + Slice 3 base
         else:
-            return all_selected  # After Select All -> MAIL_ALL_SELECTED
+            return congrats  # CONGRATULATIONS poll
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
         result = task.run()
 
-    assert result == ReadEmailResult.MAIL_ALL_SELECTED_REACHED, f"Expected MAIL_ALL_SELECTED_REACHED, got {result}"
-    assert len(adapter.click_log) == 3, f"Expected 3 clicks (... + Select All + mail), got {len(adapter.click_log)}"
-    print("Test 19 PASS: Slice 2 full flow -> MAIL_ALL_SELECTED_REACHED")
+    assert result == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED, f"Expected CONGRATULATIONS_REWARD_REACHED, got {result}"
+    assert len(adapter.click_log) == 4, f"Expected 4 clicks (... + Select All + mail + ReadAllClaimAll), got {len(adapter.click_log)}"
+    print("Test 19 PASS: Slice 2+3 full flow -> CONGRATULATIONS_REWARD_REACHED")
 
 
 # ============================================================
@@ -532,7 +541,7 @@ def test_selection_mode_not_detected():
     task = ReadEmailTask(adapter, config)
 
     badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
-    mail_screen = cv2.imread("new_parterns/screen_mail_screen_01.png")
+    mail_screen = cv2.imread("new_parterns/screen_mail_reward_available_01.png")
 
     call_count = [0]
 
@@ -540,6 +549,8 @@ def test_selection_mode_not_detected():
         call_count[0] += 1
         if call_count[0] <= 1:
             return badge_screenshot  # Entry
+        elif call_count[0] <= 3:
+            return mail_screen  # After mail click -> MAIL_SCREEN (with reward)
         return mail_screen  # Always mail screen (never selection mode)
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
@@ -560,7 +571,7 @@ def test_all_selected_not_detected():
     task = ReadEmailTask(adapter, config)
 
     badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
-    mail_screen = cv2.imread("new_parterns/screen_mail_screen_01.png")
+    mail_screen = cv2.imread("new_parterns/screen_mail_reward_available_01.png")
     sel_mode = cv2.imread("new_parterns/screen_mail_selection_mode_01.png")
 
     call_count = [0]
@@ -569,8 +580,8 @@ def test_all_selected_not_detected():
         call_count[0] += 1
         if call_count[0] <= 1:
             return badge_screenshot  # Entry
-        elif call_count[0] <= 3:
-            return mail_screen  # After mail click -> MAIL_SCREEN
+        elif call_count[0] <= 4:
+            return mail_screen  # MAIL_SCREEN poll + reward gate + Slice 2 base (dots click)
         return sel_mode  # Always selection mode (never all selected)
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
@@ -580,6 +591,563 @@ def test_all_selected_not_detected():
     # 3 clicks: mail + "..." + Select All
     assert len(adapter.click_log) == 3, f"Expected 3 clicks, got {len(adapter.click_log)}"
     print("Test 21 PASS: All selected not detected -> STOP")
+
+
+# ============================================================
+# Test 22: CONGRATULATIONS_REWARD positive
+# ============================================================
+def test_congratulations_reward_positive():
+    pattern, ref_box = _load_frame("mail_congratulations_reward")
+    screenshot = cv2.imread("new_parterns/screen_mail_congratulations_01.png")
+    score = _match(screenshot, pattern, ref_box)
+    detected = score <= THRESHOLD
+    assert detected, f"CONGRATULATIONS_REWARD should be detected, score={score:.6f}"
+    print("Test 22 PASS: CONGRATULATIONS_REWARD positive score=%.6f" % score)
+
+
+# ============================================================
+# Test 23: CONGRATULATIONS_REWARD negative on all selected
+# ============================================================
+def test_congratulations_reward_negative_all_selected():
+    pattern, ref_box = _load_frame("mail_congratulations_reward")
+    screenshot = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    score = _match(screenshot, pattern, ref_box)
+    detected = score <= THRESHOLD
+    assert not detected, f"CONGRATULATIONS_REWARD should NOT be detected on all selected, score={score:.6f}"
+    print("Test 23 PASS: CONGRATULATIONS_REWARD negative all selected score=%.6f" % score)
+
+
+# ============================================================
+# Test 24: CONGRATULATIONS_REWARD negative on selection mode
+# ============================================================
+def test_congratulations_reward_negative_selection_mode():
+    pattern, ref_box = _load_frame("mail_congratulations_reward")
+    screenshot = cv2.imread("new_parterns/screen_mail_selection_mode_01.png")
+    score = _match(screenshot, pattern, ref_box)
+    detected = score <= THRESHOLD
+    assert not detected, f"CONGRATULATIONS_REWARD should NOT be detected on selection mode, score={score:.6f}"
+    print("Test 24 PASS: CONGRATULATIONS_REWARD negative selection mode score=%.6f" % score)
+
+
+# ============================================================
+# Test 25: CONGRATULATIONS_REWARD negative on mail screen
+# ============================================================
+def test_congratulations_reward_negative_mail_screen():
+    pattern, ref_box = _load_frame("mail_congratulations_reward")
+    screenshot = cv2.imread("new_parterns/screen_mail_screen_01.png")
+    score = _match(screenshot, pattern, ref_box)
+    detected = score <= THRESHOLD
+    assert not detected, f"CONGRATULATIONS_REWARD should NOT be detected on mail screen, score={score:.6f}"
+    print("Test 25 PASS: CONGRATULATIONS_REWARD negative mail screen score=%.6f" % score)
+
+
+# ============================================================
+# Test 26: Read All + Claim All target locate
+# ============================================================
+def test_read_all_claim_all_locate():
+    pattern, ref_box = _load_frame("mail_read_all_claim_all")
+    screenshot = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    score = _match(screenshot, pattern, ref_box)
+    detected = score <= THRESHOLD
+    assert detected, f"Read All + Claim All should be detected, score={score:.6f}"
+    print("Test 26 PASS: Read All + Claim All locate score=%.6f" % score)
+
+
+# ============================================================
+# Test 27: Read All + Claim All click inside middle button
+# ============================================================
+def test_read_all_claim_all_click_inside_button():
+    pattern, ref_box = _load_frame("mail_read_all_claim_all")
+    screenshot = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    h, w = screenshot.shape[:2]
+    x1 = int(ref_box[0][0] * w)
+    y1 = int(ref_box[0][1] * h)
+    x2 = int(ref_box[1][0] * w)
+    y2 = int(ref_box[1][1] * h)
+    region = screenshot[y1:y2, x1:x2]
+    result = cv2.matchTemplate(region, pattern, cv2.TM_SQDIFF_NORMED)
+    _, _, ml, _ = cv2.minMaxLoc(result)
+    click_x = x1 + ml[0] + pattern.shape[1] // 2
+    click_y = y1 + ml[1] + pattern.shape[0] // 2
+    # Middle button actual region: x=189-208, y=624-644
+    inside_button = 189 <= click_x <= 208 and 624 <= click_y <= 644
+    assert inside_button, f"Click ({click_x},{click_y}) outside actual middle button (189-208, 624-644)"
+    print("Test 27 PASS: Read All + Claim All click (%d,%d) inside button" % (click_x, click_y))
+
+
+# ============================================================
+# Test 28: Read All + Claim All click outside Select All
+# ============================================================
+def test_read_all_claim_all_click_outside_select_all():
+    pattern, ref_box = _load_frame("mail_read_all_claim_all")
+    screenshot = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    h, w = screenshot.shape[:2]
+    x1 = int(ref_box[0][0] * w)
+    y1 = int(ref_box[0][1] * h)
+    x2 = int(ref_box[1][0] * w)
+    y2 = int(ref_box[1][1] * h)
+    region = screenshot[y1:y2, x1:x2]
+    result = cv2.matchTemplate(region, pattern, cv2.TM_SQDIFF_NORMED)
+    _, _, ml, _ = cv2.minMaxLoc(result)
+    click_x = x1 + ml[0] + pattern.shape[1] // 2
+    click_y = y1 + ml[1] + pattern.shape[0] // 2
+    # Select All actual region: x=112-130, y=624-644
+    outside_select_all = click_x < 112 or click_x > 130
+    assert outside_select_all, f"Click ({click_x},{click_y}) inside Select All button (112-130)"
+    print("Test 28 PASS: Read All + Claim All click (%d,%d) outside Select All" % (click_x, click_y))
+
+
+# ============================================================
+# Test 29: MAIL_ALL_SELECTED=False -> no Read All + Claim All click
+# ============================================================
+def test_no_all_selected_no_raca_click():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0, poll_interval=0.2)
+    task = ReadEmailTask(adapter, config)
+
+    # Simulate: MAIL_SCREEN -> click "..." -> MAIL_SELECTION_MODE -> click Select All -> timeout (no MAIL_ALL_SELECTED)
+    badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+    mail_screen = cv2.imread("new_parterns/screen_mail_reward_available_01.png")
+    sel_mode = cv2.imread("new_parterns/screen_mail_selection_mode_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return badge_screenshot
+        elif call_count[0] <= 4:
+            return mail_screen  # MAIL_SCREEN poll + reward gate + Slice 2 base (dots click)
+        return sel_mode  # Never reaches MAIL_ALL_SELECTED
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        result = task.run()
+
+    assert result == ReadEmailResult.ALL_SELECTED_NOT_DETECTED, f"Expected ALL_SELECTED_NOT_DETECTED, got {result}"
+    # Should have 3 clicks: mail + "..." + Select All, but NO Read All + Claim All
+    assert len(adapter.click_log) == 3, f"Expected 3 clicks (no RACA), got {len(adapter.click_log)}"
+    print("Test 29 PASS: MAIL_ALL_SELECTED=False -> no Read All + Claim All click")
+
+
+# ============================================================
+# Test 30: Slice 3 full flow
+# ============================================================
+def test_slice3_full_flow():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=2.0)
+    task = ReadEmailTask(adapter, config)
+
+    all_selected = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    congrats = cv2.imread("new_parterns/screen_mail_congratulations_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return all_selected  # Verify MAIL_ALL_SELECTED
+        else:
+            return congrats  # After Read All + Claim All -> CONGRATULATIONS
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        # Manually set state to skip Slice 1+2
+        task.last_result = ReadEmailResult.MAIL_ALL_SELECTED_REACHED
+        screenshot = all_selected
+        # Verify clean base
+        all_sel_ok, _ = task._detect_mail_all_selected(screenshot)
+        cong_already, _ = task._detect_congratulations_reward(screenshot)
+        assert all_sel_ok, "MAIL_ALL_SELECTED should be True"
+        assert not cong_already, "CONGRATULATIONS_REWARD should be False before click"
+
+        # Click Read All + Claim All
+        raca_ok = task._click_read_all_claim_all(screenshot)
+        assert raca_ok, "Read All + Claim All click should succeed"
+        assert len(adapter.click_log) == 1, f"Expected 1 click, got {len(adapter.click_log)}"
+
+        # Wait for CONGRATULATIONS_REWARD
+        cong_detected, cong_score = task._wait_for_state(
+            task._detect_congratulations_reward, config.transition_timeout
+        )
+        assert cong_detected, "CONGRATULATIONS_REWARD should be detected"
+    print("Test 30 PASS: Slice 3 flow -> Read All + Claim All -> CONGRATULATIONS_REWARD")
+
+
+# ============================================================
+# Test 31: Congratulations not detected -> STOP (no retry)
+# ============================================================
+def test_congratulations_not_detected_no_retry():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0, poll_interval=0.2)
+    task = ReadEmailTask(adapter, config)
+
+    all_selected = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        return all_selected  # Always all selected, never congratulations
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        # Manually execute Slice 3
+        screenshot = all_selected
+        raca_ok = task._click_read_all_claim_all(screenshot)
+        assert raca_ok, "Read All + Claim All click should succeed"
+
+        cong_detected, _ = task._wait_for_state(
+            task._detect_congratulations_reward, config.transition_timeout
+        )
+        assert not cong_detected, "CONGRATULATIONS_REWARD should NOT be detected"
+
+    # Read All + Claim All click count should be exactly 1 (no retry)
+    assert len(adapter.click_log) == 1, f"Expected 1 click (no retry), got {len(adapter.click_log)}"
+    print("Test 31 PASS: Congratulations not detected -> STOP, no retry")
+
+
+# ============================================================
+# Test 32: No ESC action in Slice 3
+# ============================================================
+def test_no_esc_in_slice3():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0, poll_interval=0.2)
+    task = ReadEmailTask(adapter, config)
+
+    all_selected = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    congrats = cv2.imread("new_parterns/screen_mail_congratulations_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return all_selected
+        return congrats
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        screenshot = all_selected
+        raca_ok = task._click_read_all_claim_all(screenshot)
+        cong_detected, _ = task._wait_for_state(
+            task._detect_congratulations_reward, config.transition_timeout
+        )
+
+    # No ESC key should have been sent
+    assert len(adapter.key_log) == 0, f"Expected 0 key presses, got {len(adapter.key_log)}: {adapter.key_log}"
+    print("Test 32 PASS: No ESC action in Slice 3")
+
+
+# ============================================================
+# Test 33: REWARD_MAIL_AVAILABLE positive
+# ============================================================
+def test_reward_mail_available_positive():
+    pattern, ref_box = _load_frame("mail_reward_gift")
+    screenshot = cv2.imread("new_parterns/screen_mail_reward_available_01.png")
+    score = _match(screenshot, pattern, ref_box)
+    detected = score <= THRESHOLD
+    assert detected, f"REWARD_MAIL_AVAILABLE should be detected, score={score:.6f}"
+    print("Test 33 PASS: REWARD_MAIL_AVAILABLE positive score=%.6f" % score)
+
+
+# ============================================================
+# Test 34: REWARD_MAIL_AVAILABLE negative (no reward)
+# ============================================================
+def test_reward_mail_available_negative_no_reward():
+    pattern, ref_box = _load_frame("mail_reward_gift")
+    screenshot = cv2.imread("new_parterns/screen_mail_no_reward_01.png")
+    score = _match(screenshot, pattern, ref_box)
+    detected = score <= THRESHOLD
+    assert not detected, f"REWARD_MAIL_AVAILABLE should NOT be detected on no-reward, score={score:.6f}"
+    print("Test 34 PASS: REWARD_MAIL_AVAILABLE negative no-reward score=%.6f" % score)
+
+
+# ============================================================
+# Test 35: REWARD_MAIL_AVAILABLE negative (mail screen)
+# ============================================================
+def test_reward_mail_available_negative_mail_screen():
+    pattern, ref_box = _load_frame("mail_reward_gift")
+    screenshot = cv2.imread("new_parterns/screen_mail_screen_01.png")
+    score = _match(screenshot, pattern, ref_box)
+    detected = score <= THRESHOLD
+    assert not detected, f"REWARD_MAIL_AVAILABLE should NOT be detected on mail screen, score={score:.6f}"
+    print("Test 35 PASS: REWARD_MAIL_AVAILABLE negative mail screen score=%.6f" % score)
+
+
+# ============================================================
+# Test 36: No reward -> dots click count = 0
+# ============================================================
+def test_no_reward_no_dots_click():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0, poll_interval=0.2)
+    task = ReadEmailTask(adapter, config)
+
+    badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+    no_reward_screenshot = cv2.imread("new_parterns/screen_mail_no_reward_01.png")
+    world_map = cv2.imread("new_parterns/screen_world_map_mail_badge_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return badge_screenshot
+        elif call_count[0] <= 3:
+            return no_reward_screenshot
+        else:
+            return world_map
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        result = task.run()
+
+    assert result == ReadEmailResult.NO_REWARD_MAIL, f"Expected NO_REWARD_MAIL, got {result}"
+    # Only 1 click (Mail), no dots click
+    dots_clicks = sum(1 for x in adapter.click_log if x != adapter.click_log[0])
+    assert len(adapter.click_log) == 1, f"Expected 1 click (Mail only), got {len(adapter.click_log)}"
+    print("Test 36 PASS: No reward -> dots click count = 0")
+
+
+# ============================================================
+# Test 37: No reward -> Select All click count = 0
+# ============================================================
+def test_no_reward_no_select_all_click():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0, poll_interval=0.2)
+    task = ReadEmailTask(adapter, config)
+
+    badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+    no_reward_screenshot = cv2.imread("new_parterns/screen_mail_no_reward_01.png")
+    world_map = cv2.imread("new_parterns/screen_world_map_mail_badge_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return badge_screenshot
+        elif call_count[0] <= 3:
+            return no_reward_screenshot
+        else:
+            return world_map
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        result = task.run()
+
+    assert result == ReadEmailResult.NO_REWARD_MAIL, f"Expected NO_REWARD_MAIL, got {result}"
+    assert len(adapter.click_log) == 1, f"Expected 1 click (Mail only), got {len(adapter.click_log)}"
+    print("Test 37 PASS: No reward -> Select All click count = 0")
+
+
+# ============================================================
+# Test 38: No reward -> Read All + Claim All click count = 0
+# ============================================================
+def test_no_reward_no_raca_click():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0, poll_interval=0.2)
+    task = ReadEmailTask(adapter, config)
+
+    badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+    no_reward_screenshot = cv2.imread("new_parterns/screen_mail_no_reward_01.png")
+    world_map = cv2.imread("new_parterns/screen_world_map_mail_badge_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return badge_screenshot
+        elif call_count[0] <= 3:
+            return no_reward_screenshot
+        else:
+            return world_map
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        result = task.run()
+
+    assert result == ReadEmailResult.NO_REWARD_MAIL, f"Expected NO_REWARD_MAIL, got {result}"
+    assert len(adapter.click_log) == 1, f"Expected 1 click (Mail only), got {len(adapter.click_log)}"
+    print("Test 38 PASS: No reward -> RACA click count = 0")
+
+
+# ============================================================
+# Test 39: No reward -> ESC count = exactly 1
+# ============================================================
+def test_no_reward_esc_once():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0, poll_interval=0.2)
+    task = ReadEmailTask(adapter, config)
+
+    badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+    no_reward_screenshot = cv2.imread("new_parterns/screen_mail_no_reward_01.png")
+    world_map = cv2.imread("new_parterns/screen_world_map_mail_badge_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return badge_screenshot
+        elif call_count[0] <= 3:
+            return no_reward_screenshot
+        else:
+            return world_map
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        result = task.run()
+
+    assert result == ReadEmailResult.NO_REWARD_MAIL, f"Expected NO_REWARD_MAIL, got {result}"
+    assert len(adapter.key_log) == 1, f"Expected 1 ESC, got {len(adapter.key_log)}"
+    assert adapter.key_log[0] == "{ESC}", f"Expected ESC, got {adapter.key_log[0]}"
+    print("Test 39 PASS: No reward -> ESC count = 1")
+
+
+# ============================================================
+# Test 40: No reward -> neutral exit (MAIN_CITY)
+# ============================================================
+def test_no_reward_neutral_exit_main_city():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0, poll_interval=0.2)
+    task = ReadEmailTask(adapter, config)
+
+    badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+    no_reward_screenshot = cv2.imread("new_parterns/screen_mail_no_reward_01.png")
+    main_city = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return badge_screenshot
+        elif call_count[0] <= 3:
+            return no_reward_screenshot
+        else:
+            return main_city
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        result = task.run()
+
+    assert result == ReadEmailResult.NO_REWARD_MAIL, f"Expected NO_REWARD_MAIL, got {result}"
+    print("Test 40 PASS: No reward -> neutral exit MAIN_CITY -> NO_REWARD_MAIL")
+
+
+# ============================================================
+# Test 41: No reward -> neutral exit (WORLD_MAP_READY)
+# ============================================================
+def test_no_reward_neutral_exit_world_map():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0, poll_interval=0.2)
+    task = ReadEmailTask(adapter, config)
+
+    badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+    no_reward_screenshot = cv2.imread("new_parterns/screen_mail_no_reward_01.png")
+    world_map = cv2.imread("new_parterns/screen_world_map_mail_badge_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return badge_screenshot
+        elif call_count[0] <= 3:
+            return no_reward_screenshot
+        else:
+            return world_map
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        result = task.run()
+
+    assert result == ReadEmailResult.NO_REWARD_MAIL, f"Expected NO_REWARD_MAIL, got {result}"
+    print("Test 41 PASS: No reward -> neutral exit WORLD_MAP_READY -> NO_REWARD_MAIL")
+
+
+# ============================================================
+# Test 42: REWARD_MAIL_AVAILABLE=True -> dots path allowed
+# ============================================================
+def test_reward_available_dots_path_allowed():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=2.0)
+    task = ReadEmailTask(adapter, config)
+
+    badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+    reward_screenshot = cv2.imread("new_parterns/screen_mail_reward_available_01.png")
+    sel_mode = cv2.imread("new_parterns/screen_mail_selection_mode_01.png")
+    all_selected = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    congrats = cv2.imread("new_parterns/screen_mail_congratulations_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return badge_screenshot
+        elif call_count[0] <= 4:
+            return reward_screenshot
+        elif call_count[0] <= 6:
+            return sel_mode
+        elif call_count[0] <= 8:
+            return all_selected
+        else:
+            return congrats
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        result = task.run()
+
+    assert result == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED, f"Expected CONGRATULATIONS_REWARD_REACHED, got {result}"
+    # Should have 4 clicks: Mail + dots + Select All + RACA
+    assert len(adapter.click_log) == 4, f"Expected 4 clicks, got {len(adapter.click_log)}"
+    print("Test 42 PASS: REWARD_MAIL_AVAILABLE=True -> dots path allowed")
+
+
+# ============================================================
+# Test 43: Slice 2 flow with reward gate regression
+# ============================================================
+def test_slice2_with_reward_gate_regression():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=2.0)
+    task = ReadEmailTask(adapter, config)
+
+    badge_screenshot = cv2.imread("new_parterns/screen_main_city_mail_badge_01.png")
+    reward_screenshot = cv2.imread("new_parterns/screen_mail_reward_available_01.png")
+    sel_mode = cv2.imread("new_parterns/screen_mail_selection_mode_01.png")
+    all_selected = cv2.imread("new_parterns/screen_mail_all_selected_01.png")
+    congrats = cv2.imread("new_parterns/screen_mail_congratulations_01.png")
+
+    call_count = [0]
+
+    def mock_capture():
+        call_count[0] += 1
+        if call_count[0] <= 1:
+            return badge_screenshot
+        elif call_count[0] <= 4:
+            return reward_screenshot
+        elif call_count[0] <= 6:
+            return sel_mode
+        elif call_count[0] <= 8:
+            return all_selected
+        else:
+            return congrats
+
+    with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
+        result = task.run()
+
+    assert result == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED, f"Expected CONGRATULATIONS_REWARD_REACHED, got {result}"
+    print("Test 43 PASS: Slice 2+3 with reward gate regression")
+
+
+# ============================================================
+# Test 44: NO_UNREAD_MAIL still zero Mail click (regression)
+# ============================================================
+def test_no_unread_mail_zero_click_regression():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+
+    no_badge_screenshot = cv2.imread("new_parterns/screen_main_city_no_mail_badge_01.png")
+
+    with patch.object(task, "_capture_screenshot", side_effect=lambda: no_badge_screenshot):
+        result = task.run()
+
+    assert result == ReadEmailResult.NO_UNREAD_MAIL, f"Expected NO_UNREAD_MAIL, got {result}"
+    assert len(adapter.click_log) == 0, f"Expected 0 clicks, got {len(adapter.click_log)}"
+    print("Test 44 PASS: NO_UNREAD_MAIL regression -> zero Mail click")
 
 
 # ============================================================
@@ -611,6 +1179,29 @@ if __name__ == "__main__":
         test_slice2_full_flow,
         test_selection_mode_not_detected,
         test_all_selected_not_detected,
+        test_congratulations_reward_positive,
+        test_congratulations_reward_negative_all_selected,
+        test_congratulations_reward_negative_selection_mode,
+        test_congratulations_reward_negative_mail_screen,
+        test_read_all_claim_all_locate,
+        test_read_all_claim_all_click_inside_button,
+        test_read_all_claim_all_click_outside_select_all,
+        test_no_all_selected_no_raca_click,
+        test_slice3_full_flow,
+        test_congratulations_not_detected_no_retry,
+        test_no_esc_in_slice3,
+        test_reward_mail_available_positive,
+        test_reward_mail_available_negative_no_reward,
+        test_reward_mail_available_negative_mail_screen,
+        test_no_reward_no_dots_click,
+        test_no_reward_no_select_all_click,
+        test_no_reward_no_raca_click,
+        test_no_reward_esc_once,
+        test_no_reward_neutral_exit_main_city,
+        test_no_reward_neutral_exit_world_map,
+        test_reward_available_dots_path_allowed,
+        test_slice2_with_reward_gate_regression,
+        test_no_unread_mail_zero_click_regression,
     ]
 
     passed = 0
