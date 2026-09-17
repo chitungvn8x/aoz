@@ -3,7 +3,10 @@ QuestTask Slice 3 - Controlled Live Validation.
 
 Entry requirement: QUEST_DAILY must be visible.
 If not present, PAUSE and wait for human to navigate manually.
-Do NOT click Claim. Do NOT implement Claim loop. Do NOT use ">" fallback.
+
+Production Growth behavior is invoked directly via QuestTask._run_slice3_growth_quest().
+The live utility instruments the adapter AND detector to record evidence
+but does NOT duplicate the Claim/Gift loop.
 
 Usage:
     python live_validation_slice3.py
@@ -16,13 +19,237 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from quest_task import QuestDetector, QuestTask, QuestConfig, QuestResult
+
+
+# ============================================================
+# Forbidden key exception (fail-closed)
+# ============================================================
+
+class ForbiddenKeyError(Exception):
+    """Raised when a forbidden key action is attempted during Growth."""
+    pass
+
+
+# ============================================================
+# InstrumentedQuestDetector
+# ============================================================
+
+class InstrumentedQuestDetector:
+    """Wraps the real QuestDetector. Records all detector events with
+    capture sequence and result. Production branching still executes
+    inside quest_task.py — this wrapper only observes."""
+
+    def __init__(self, real_detector):
+        self._real = real_detector
+        self.detector_events = []
+        self._capture_seq_ref = [0]
+        self._event_idx = 0
+
+    def set_capture_seq_ref(self, capture_seq_list):
+        """Shared mutable reference to current capture sequence."""
+        self._capture_seq_ref = capture_seq_list
+
+    def _record(self, method_name, args, result):
+        event = {
+            "idx": self._event_idx,
+            "capture_seq": self._capture_seq_ref[0],
+            "method": method_name,
+            "result": result,
+        }
+        self.detector_events.append(event)
+        self._event_idx += 1
+        return result
+
+    def detect_quest_daily(self, screenshot):
+        result = self._real.detect_quest_daily(screenshot)
+        self._record("detect_quest_daily", (screenshot,), result)
+        return result
+
+    def detect_growth_tab_action(self, screenshot):
+        result = self._real.detect_growth_tab_action(screenshot)
+        self._record("detect_growth_tab_action", (screenshot,), result)
+        return result
+
+    def detect_quest_growth(self, screenshot):
+        result = self._real.detect_quest_growth(screenshot)
+        self._record("detect_quest_growth", (screenshot,), result)
+        return result
+
+    def detect_growth_claim_action(self, screenshot):
+        result = self._real.detect_growth_claim_action(screenshot)
+        self._record("detect_growth_claim_action", (screenshot,), result)
+        return result
+
+    def detect_growth_group_has_reward(self, screenshot):
+        result = self._real.detect_growth_group_has_reward(screenshot)
+        self._record("detect_growth_group_has_reward", (screenshot,), result)
+        return result
+
+    def detect_mc_quest_reward(self, screenshot):
+        result = self._real.detect_mc_quest_reward(screenshot)
+        self._record("detect_mc_quest_reward", (screenshot,), result)
+        return result
+
+    def detect_quest_button(self, screenshot):
+        result = self._real.detect_quest_button(screenshot)
+        self._record("detect_quest_button", (screenshot,), result)
+        return result
+
+    def analyze_daily_chests(self, screenshot):
+        result = self._real.analyze_daily_chests(screenshot)
+        self._record("analyze_daily_chests", (screenshot,), result)
+        return result
+
+    def detect_quest_reward_popup(self, screenshot):
+        result = self._real.detect_quest_reward_popup(screenshot)
+        self._record("detect_quest_reward_popup", (screenshot,), result)
+        return result
+
+
+# ============================================================
+# InstrumentedAdapter
+# ============================================================
+
+class InstrumentedAdapter:
+    """Wraps a real adapter. Delegates allowed clicks exactly once.
+    Associates each click with detector evidence (no coordinate bands).
+    Blocks forbidden key actions (fail-closed)."""
+
+    def __init__(self, real_adapter, instrumented_detector):
+        self._real = real_adapter
+        self._detector = instrumented_detector
+        self.click_log = []
+        self.key_log = []
+        self.capture_log = []
+        self._capture_seq = 0
+        self._capture_seq_list = [0]
+        self._safety_violations = []
+
+    def capture_game_area(self):
+        self._capture_seq += 1
+        self._capture_seq_list[0] = self._capture_seq
+        self._detector.set_capture_seq_ref(self._capture_seq_list)
+        img = self._real.capture_game_area()
+        self.capture_log.append(self._capture_seq)
+        return img
+
+    def click(self, x, y):
+        x, y = int(x), int(y)
+        detector_event = self._find_matching_event(x, y)
+
+        if detector_event is None:
+            self._safety_violations.append({
+                "type": "UNCLASSIFIED_CLICK",
+                "x": x, "y": y,
+                "capture_seq": self._capture_seq_list[0],
+            })
+            return
+
+        action_type = self._classify_from_detector(detector_event)
+
+        record = {
+            "action_type": action_type,
+            "detector_event_idx": detector_event["idx"],
+            "detector_capture_seq": detector_event["capture_seq"],
+            "detector_method": detector_event["method"],
+            "x": x, "y": y,
+            "capture_seq": self._capture_seq_list[0],
+            "delegated": False,
+        }
+
+        self._real.click(x, y)
+        record["delegated"] = True
+        self.click_log.append(record)
+
+    def _find_matching_event(self, x, y):
+        """Find most recent unconsumed detector event whose center matches (x, y)."""
+        for event in reversed(self._detector.detector_events):
+            if event.get("_consumed"):
+                continue
+            result = event["result"]
+            method = event["method"]
+
+            if method == "detect_growth_tab_action":
+                detected, score, box = result
+                if detected and box is not None:
+                    cx = (box[0] + box[2]) // 2
+                    cy = (box[1] + box[3]) // 2
+                    if abs(cx - x) <= 2 and abs(cy - y) <= 2:
+                        event["_consumed"] = True
+                        return event
+
+            elif method == "detect_growth_claim_action":
+                detected, score, boxes = result
+                if detected and boxes:
+                    for box in boxes:
+                        cx = (box[0] + box[2]) // 2
+                        cy = (box[1] + box[3]) // 2
+                        if abs(cx - x) <= 2 and abs(cy - y) <= 2:
+                            event["_consumed"] = True
+                            return event
+
+            elif method == "detect_growth_group_has_reward":
+                matches = result
+                if matches:
+                    for m in matches:
+                        if m.center:
+                            cx, cy = int(m.center[0]), int(m.center[1])
+                            if abs(cx - x) <= 2 and abs(cy - y) <= 2:
+                                event["_consumed"] = True
+                                return event
+
+        return None
+
+    def _classify_from_detector(self, event):
+        method = event["method"]
+        if method == "detect_growth_tab_action":
+            return "TAB"
+        elif method == "detect_growth_claim_action":
+            return "CLAIM"
+        elif method == "detect_growth_group_has_reward":
+            return "GIFT"
+        return "UNKNOWN"
+
+    def send_key(self, key):
+        self.key_log.append(key)
+        self._safety_violations.append({
+            "type": "FORBIDDEN_KEY",
+            "key": key,
+            "capture_seq": self._capture_seq_list[0],
+        })
+        raise ForbiddenKeyError(
+            "Forbidden key action '%s' during Growth validation" % key)
+
+    def has_safety_violations(self):
+        return len(self._safety_violations) > 0
+
+    def get_safety_violations(self):
+        return list(self._safety_violations)
+
+    def connect(self):
+        self._real.connect()
+
+    def disconnect(self):
+        self._real.disconnect()
+
+
+# ============================================================
+# Monkey-patch mechanism
+# ============================================================
+
+def _patch_task_detector(task, instrumented_detector):
+    """Patch the QuestTask instance's detector with the instrumented wrapper.
+    Patches the instance attribute directly, avoiding class-level monkey-patching
+    that would cause infinite recursion via self._real calls."""
+    task.detector = instrumented_detector
+
+
+# ============================================================
+# Human Entry Wait (preserved exactly)
+# ============================================================
 
 def _capture_and_detect(adapter, detector):
-    """Capture a fresh screenshot and detect QUEST_DAILY.
-
-    Returns:
-        (screenshot_bgr, detected, score)
-    """
     screenshot_bgr = adapter.capture_game_area()
     screenshot_bgr = cv2.cvtColor(screenshot_bgr, cv2.COLOR_RGB2BGR)
     detected, score = detector.detect_quest_daily(screenshot_bgr)
@@ -30,12 +257,6 @@ def _capture_and_detect(adapter, detector):
 
 
 def _wait_for_quest_daily(adapter, detector):
-    """Wait for human to navigate to QUEST_DAILY.
-
-    Returns:
-        (screenshot_bgr, manual_entry_wait_used, manual_rechecks, aborted)
-        aborted=True means user entered Q/q.
-    """
     screenshot_bgr, detected, score = _capture_and_detect(adapter, detector)
 
     if detected:
@@ -80,169 +301,124 @@ def _wait_for_quest_daily(adapter, detector):
             print()
 
 
+# ============================================================
+# Core production invocation with instrumentation
+# ============================================================
+
 def run_slice3_live(adapter, detector, screenshot_bgr, report):
-    """Execute the Slice 3 controlled live flow.
+    """Execute Slice 3 controlled live flow via production code.
 
-    Pre-condition: screenshot_bgr is a valid QUEST_DAILY screenshot.
-    No emulator interaction except the 3 allowed clicks (tab, gift, claim=0).
+    Instruments adapter AND detector. Production branching executes
+    inside quest_task.py — no duplicate Growth algorithm.
     """
-    # ============================================================
-    # STEP 2: Detect GROWTH_TAB_ACTION
-    # ============================================================
-    print("[Step 2] Detecting GROWTH_TAB_ACTION...")
-    tab_detected, tab_score, tab_box = detector.detect_growth_tab_action(screenshot_bgr)
-    report["growth_tab_detected"] = tab_detected
-    report["growth_tab_score"] = tab_score
-    report["growth_tab_box"] = tab_box
+    print("[Step 2] Constructing instrumented adapter + detector...")
 
-    if tab_detected and tab_box:
-        tab_center = ((tab_box[0] + tab_box[2]) // 2, (tab_box[1] + tab_box[3]) // 2)
-        report["growth_tab_center"] = tab_center
-        print("  GROWTH_TAB_ACTION detected: %s" % tab_detected)
-        print("  Score: %.4f" % tab_score)
-        print("  Box: (%d, %d) to (%d, %d)" % (tab_box[0], tab_box[1], tab_box[2], tab_box[3]))
-        print("  Center: (%d, %d)" % tab_center)
+    instrumented_detector = InstrumentedQuestDetector(detector)
+    instrumented_adapter = InstrumentedAdapter(adapter, instrumented_detector)
+
+    config = QuestConfig(screenshot_dir=None)
+    task = QuestTask(instrumented_adapter, config)
+    _patch_task_detector(task, instrumented_detector)
+
+    print("[Step 3] Calling production _run_slice3_growth_quest()...")
+    print()
+
+    result = task._run_slice3_growth_quest()
+
+    print()
+    print("[Step 4] Production returned: %s" % result.value)
+
+    report["terminal_result"] = result.value
+    report["production_result"] = result
+
+    claim_clicks = sum(1 for c in instrumented_adapter.click_log
+                       if c["action_type"] == "CLAIM")
+    gift_clicks = sum(1 for c in instrumented_adapter.click_log
+                      if c["action_type"] == "GIFT")
+    tab_clicks = sum(1 for c in instrumented_adapter.click_log
+                     if c["action_type"] == "TAB")
+
+    report["claim_clicks"] = claim_clicks
+    report["gift_clicks"] = gift_clicks
+    report["tab_clicks"] = tab_clicks
+    report["esc_count"] = len(instrumented_adapter.key_log)
+    report["total_clicks"] = len(instrumented_adapter.click_log)
+    report["captures"] = len(instrumented_adapter.capture_log)
+    report["click_log"] = instrumented_adapter.click_log
+    report["key_log"] = list(instrumented_adapter.key_log)
+    report["capture_log"] = list(instrumented_adapter.capture_log)
+    report["detector_events"] = instrumented_detector.detector_events
+    report["safety_violations"] = instrumented_adapter.get_safety_violations()
+    report["all_delegated"] = all(
+        c.get("delegated", False) for c in instrumented_adapter.click_log)
+    report["all_detector_backed"] = all(
+        c.get("action_type") != "UNCLASSIFIED_CLICK"
+        for c in instrumented_adapter.click_log)
+
+    has_violations = instrumented_adapter.has_safety_violations()
+    result_ok = result == QuestResult.GROWTH_COMPLETE
+
+    if has_violations:
+        report["exit_code"] = 2
+    elif not result_ok:
+        report["exit_code"] = 1
     else:
-        print("  GROWTH_TAB_ACTION detected: %s" % tab_detected)
-        print("  STOP: Growth tab not detected.")
-        report["terminal_result"] = "FAIL_GROWTH_TAB_NOT_DETECTED"
-        return report, 1
+        report["exit_code"] = 0
 
-    # Click Growth tab EXACTLY ONCE
-    print("  Clicking Growth tab ONCE at (%d, %d)..." % tab_center)
-    adapter.click(tab_center[0], tab_center[1])
-    report["growth_tab_clicks"] = 1
-    time.sleep(2)
+    return report, report["exit_code"]
 
-    # Capture fresh screenshot
-    screenshot_bgr = adapter.capture_game_area()
-    screenshot_bgr = cv2.cvtColor(screenshot_bgr, cv2.COLOR_RGB2BGR)
-    os.makedirs("debug/quest_live", exist_ok=True)
-    cv2.imwrite("debug/quest_live/slice3_02_after_tab_click.png", screenshot_bgr)
-    print()
 
-    # ============================================================
-    # STEP 3: Verify QUEST_GROWTH
-    # ============================================================
-    print("[Step 3] Verifying QUEST_GROWTH after tab click...")
-    growth_detected, growth_score = detector.detect_quest_growth(screenshot_bgr)
-    report["quest_growth_after_tab"] = growth_detected
-    report["quest_growth_score_after_tab"] = growth_score
-
-    print("  QUEST_GROWTH detected: %s (score=%.4f)" % (growth_detected, growth_score))
-
-    if not growth_detected:
-        print("  STOP: QUEST_GROWTH not detected after tab click.")
-        report["terminal_result"] = "FAIL_QUEST_GROWTH_NOT_DETECTED"
-        return report, 1
-
-    print("  QUEST_GROWTH verified")
-    print()
-
-    # ============================================================
-    # STEP 4: Detect gift icons (GROWTH_GROUP_HAS_REWARD)
-    # ============================================================
-    print("[Step 4] Detecting GROWTH_GROUP_HAS_REWARD (gift icons)...")
-    gift_matches = detector.detect_growth_group_has_reward(screenshot_bgr)
-    report["gift_matches_count"] = len(gift_matches)
-
-    if not gift_matches:
-        print("  No gift icons detected. STOP.")
-        report["terminal_result"] = "FAIL_NO_GIFT_ICONS"
-        return report, 1
-
-    print("  Found %d gift icon(s):" % len(gift_matches))
-    for i, match in enumerate(gift_matches):
-        print("    Gift %d: score=%.4f, box=%s, center=%s" % (
-            i, match.score, match.box, match.center))
-        report["gift_%d_score" % i] = match.score
-        report["gift_%d_box" % i] = str(match.box)
-        report["gift_%d_center" % i] = str(match.center)
-
-    # Select first gift icon (top-to-bottom)
-    selected_gift = gift_matches[0]
-    report["selected_gift_score"] = selected_gift.score
-    report["selected_gift_box"] = str(selected_gift.box)
-    report["selected_gift_center"] = str(selected_gift.center)
-
-    if not selected_gift.center:
-        print("  Selected gift has no center. STOP.")
-        report["terminal_result"] = "FAIL_GIFT_NO_CENTER"
-        return report, 1
-
-    gift_center = (int(selected_gift.center[0]), int(selected_gift.center[1]))
-    print("  Selected gift: score=%.4f, center=%s" % (selected_gift.score, gift_center))
-
-    # Click gift icon EXACTLY ONCE
-    print("  Clicking gift icon ONCE at (%d, %d)..." % gift_center)
-    adapter.click(gift_center[0], gift_center[1])
-    report["gift_clicks"] = 1
-    time.sleep(2)
-
-    # Capture fresh screenshot
-    screenshot_bgr = adapter.capture_game_area()
-    screenshot_bgr = cv2.cvtColor(screenshot_bgr, cv2.COLOR_RGB2BGR)
-    cv2.imwrite("debug/quest_live/slice3_03_after_gift_click.png", screenshot_bgr)
-    print()
-
-    # ============================================================
-    # STEP 5: Verify QUEST_GROWTH remains
-    # ============================================================
-    print("[Step 5] Verifying QUEST_GROWTH after gift click...")
-    growth_still, growth_still_score = detector.detect_quest_growth(screenshot_bgr)
-    report["quest_growth_after_gift"] = growth_still
-    report["quest_growth_score_after_gift"] = growth_still_score
-
-    print("  QUEST_GROWTH detected: %s (score=%.4f)" % (growth_still, growth_still_score))
-
-    if not growth_still:
-        print("  STOP: QUEST_GROWTH not detected after gift click.")
-        report["terminal_result"] = "FAIL_QUEST_GROWTH_LOST_AFTER_GIFT"
-        return report, 1
-
-    print("  QUEST_GROWTH verified after gift click")
-    print()
-
-    # ============================================================
-    # STEP 6: Detect GROWTH_CLAIM_ACTION (DO NOT CLICK CLAIM)
-    # ============================================================
-    print("[Step 6] Detecting GROWTH_CLAIM_ACTION (Claim button)...")
-    claim_detected, claim_score, claim_boxes = detector.detect_growth_claim_action(screenshot_bgr)
-    report["claim_detected"] = claim_detected
-    report["claim_score"] = claim_score
-    report["claim_boxes"] = [str(b) for b in claim_boxes] if claim_boxes else []
-
-    print("  GROWTH_CLAIM_ACTION detected: %s" % claim_detected)
-    if claim_detected:
-        print("  Claim score: %.4f" % claim_score)
-        print("  Claim boxes: %d button(s)" % len(claim_boxes))
-        for i, box in enumerate(claim_boxes):
-            print("    Claim %d: %s" % (i, box))
-
-    if not claim_detected:
-        print("  WARNING: GROWTH_CLAIM_ACTION not detected")
-        report["terminal_result"] = "FAIL_CLAIM_NOT_DETECTED"
-        return report, 1
-
-    print()
-    print("  DO NOT CLICK CLAIM - Slice 3 stops here")
-    report["terminal_result"] = "SLICE3_GROWTH_CLAIM_DETECTED"
-    report["claim_clicks"] = 0
-
-    return report, 0
-
+# ============================================================
+# Main
+# ============================================================
 
 def main():
     print("=" * 60)
     print("QUEST TASK SLICE 3 - CONTROLLED LIVE VALIDATION")
     print("=" * 60)
     print()
+    print("Required entry: QUEST_DAILY")
+    print()
+    print("Preconditions:")
+    print("  - emulator connected")
+    print("  - render size expected by project")
+    print("  - game manually positioned at QUEST_DAILY OR HUMAN ENTRY WAIT available")
+    print("  - Growth rewards exist if testing Claim/Gift execution")
+    print("  - production HEAD/behavior matches cd1b7a6 or reviewed successor")
+    print("  - no unrelated automated controller running against same emulator")
+    print()
+    print("Allowed actions after entry verification:")
+    print("  - Growth tab click (via production detector)")
+    print("  - detected Claim clicks (via production detector)")
+    print("  - detected Gift clicks (via production detector)")
+    print("  - fresh screenshots")
+    print()
+    print("Forbidden:")
+    print("  - Quest button click")
+    print("  - Daily chest click")
+    print("  - ESC during Growth")
+    print("  - blind retry")
+    print("  - \">\" fallback")
+    print("  - automatic navigation")
+    print("  - coordinate approximation")
+    print("  - arbitrary recovery")
+    print("  - code/pattern modification during live execution")
+    print()
+    print("Stop conditions:")
+    print("  - GROWTH_COMPLETE")
+    print("  - GROWTH_EXPAND_FAILED")
+    print("  - GROWTH_STATE_LOST")
+    print("  - GROWTH_LOOP_EXCEEDED")
+    print("  - BLOCKED_BY_USER")
+    print("  - any unexpected exception")
+    print()
+    print("Recovery: FAIL CLOSED. No automatic recovery.")
+    print()
 
     report = {}
     adapter = None
 
     try:
-        # Connect to emulator
         print("[Step 0] Connecting to emulator...")
         from ldplayer_adapter import LDPlayerAdapter
         adapter = LDPlayerAdapter()
@@ -252,9 +428,6 @@ def main():
 
         detector = QuestDetector()
 
-        # ============================================================
-        # STEP 1: Capture screenshot and confirm QUEST_DAILY
-        # ============================================================
         print("[Step 1] Capturing screenshot and confirming QUEST_DAILY...")
 
         screenshot_bgr, manual_entry_wait_used, manual_rechecks, aborted = \
@@ -265,8 +438,9 @@ def main():
             report["manual_entry_wait_used"] = manual_entry_wait_used
             report["manual_rechecks"] = manual_rechecks
             report["terminal_result"] = "BLOCKED_BY_USER"
+            report["exit_code"] = 1
             _print_report(report)
-            return 0
+            return 1
 
         os.makedirs("debug/quest_live", exist_ok=True)
         cv2.imwrite("debug/quest_live/slice3_01_entry.png", screenshot_bgr)
@@ -279,22 +453,20 @@ def main():
         print("  Entry state confirmed: QUEST_DAILY")
         print()
 
-        # ============================================================
-        # Execute Slice 3 controlled flow
-        # ============================================================
         report["esc_count"] = 0
         report["daily_chest_clicks"] = 0
         report["quest_button_clicks"] = 0
 
-        report, return_code = run_slice3_live(adapter, detector, screenshot_bgr, report)
+        report, exit_code = run_slice3_live(adapter, detector, screenshot_bgr, report)
         _print_report(report)
-        return return_code
+        return exit_code
 
     except Exception as e:
         print("ERROR: %s" % str(e))
         import traceback
         traceback.print_exc()
         report["terminal_result"] = "ERROR: %s" % str(e)
+        report["exit_code"] = 1
         _print_report(report)
         return 1
 
@@ -312,36 +484,29 @@ def _print_report(report):
     print("LIVE VALIDATION REPORT - SLICE 3")
     print("=" * 60)
     print()
-    print("1.  Entry QUEST_DAILY detected:  %s" % report.get("entry_quest_daily", "N/A"))
-    print("2.  Initial entry state:         %s" % (
-        "PASS" if report.get("entry_quest_daily") else "NOT_READY"))
-    print("3.  Manual entry wait used:      %s" % report.get("manual_entry_wait_used", "N/A"))
-    print("4.  Manual rechecks:             %s" % report.get("manual_rechecks", "N/A"))
-    print("5.  Final verified entry:        QUEST_DAILY=%s" % report.get("entry_quest_daily", "N/A"))
+    print(f"1.  Entry QUEST_DAILY detected:  {report.get('entry_quest_daily', 'N/A')}")
+    entry_ok = report.get('entry_quest_daily')
+    print(f"2.  Initial entry state:         {'PASS' if entry_ok else 'NOT_READY'}")
+    print(f"3.  Manual entry wait used:      {report.get('manual_entry_wait_used', 'N/A')}")
+    print(f"4.  Manual rechecks:             {report.get('manual_rechecks', 'N/A')}")
+    print(f"5.  Final verified entry:        QUEST_DAILY={report.get('entry_quest_daily', 'N/A')}")
     print("6.  Auto navigation attempts:    0")
-    print("7.  GROWTH_TAB_ACTION detected:  %s" % report.get("growth_tab_detected", "N/A"))
-    print("8.  Growth tab score:            %s" % report.get("growth_tab_score", "N/A"))
-    print("9.  Growth tab box:              %s" % report.get("growth_tab_box", "N/A"))
-    print("10. Growth tab center:           %s" % report.get("growth_tab_center", "N/A"))
-    print("11. Growth tab click count:      %s" % report.get("growth_tab_clicks", "N/A"))
-    print("12. QUEST_GROWTH after tab:      %s" % report.get("quest_growth_after_tab", "N/A"))
-    print("13. Gift matches count:          %s" % report.get("gift_matches_count", "N/A"))
-    print("14. Selected gift score/box/ctr: %s / %s / %s" % (
-        report.get("selected_gift_score", "N/A"),
-        report.get("selected_gift_box", "N/A"),
-        report.get("selected_gift_center", "N/A")))
-    print("15. Gift click count:            %s" % report.get("gift_clicks", "N/A"))
-    print("16. QUEST_GROWTH after gift:     %s" % report.get("quest_growth_after_gift", "N/A"))
-    print("17. GROWTH_CLAIM_ACTION detected:%s" % report.get("claim_detected", "N/A"))
-    print("18. Claim score:                 %s" % report.get("claim_score", "N/A"))
-    print("19. Claim boxes:                 %s" % report.get("claim_boxes", "N/A"))
-    print("20. Claim click count:           %s" % report.get("claim_clicks", "N/A"))
-    print("21. ESC count:                   %s" % report.get("esc_count", "N/A"))
-    print("22. Daily chest click count:     %s" % report.get("daily_chest_clicks", "N/A"))
-    print("23. Quest button click count:    %s" % report.get("quest_button_clicks", "N/A"))
-    print("24. Retry count:                 0")
-    print("25. Loop count:                  0")
-    print("26. Terminal result/state:        %s" % report.get("terminal_result", "N/A"))
+    print(f"7.  Production result:           {report.get('terminal_result', 'N/A')}")
+    print(f"8.  Claim click count:           {report.get('claim_clicks', 'N/A')}")
+    print(f"9.  Gift click count:            {report.get('gift_clicks', 'N/A')}")
+    print(f"10. Growth tab click count:      {report.get('tab_clicks', 'N/A')}")
+    print(f"11. ESC count:                   {report.get('esc_count', 'N/A')}")
+    print(f"12. Total clicks:                {report.get('total_clicks', 'N/A')}")
+    print(f"13. Screenshot captures:         {report.get('captures', 'N/A')}")
+    print(f"14. All clicks delegated:        {report.get('all_delegated', 'N/A')}")
+    print(f"15. All clicks detector-backed:  {report.get('all_detector_backed', 'N/A')}")
+    print(f"16. Safety violations:           {report.get('safety_violations', 'N/A')}")
+    print(f"17. Quest button click count:    {report.get('quest_button_clicks', 'N/A')}")
+    print(f"18. Daily chest click count:     {report.get('daily_chest_clicks', 'N/A')}")
+    print("19. Blind retry count:           0")
+    print("20. \">\" fallback count:          0")
+    print(f"21. Terminal result/state:        {report.get('terminal_result', 'N/A')}")
+    print(f"22. Exit code:                   {report.get('exit_code', 'N/A')}")
     print()
 
 
