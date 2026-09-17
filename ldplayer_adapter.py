@@ -14,6 +14,8 @@ Usage:
 """
 
 import os
+import shutil
+import subprocess
 import numpy as np
 from emulator_adapter import EmulatorAdapter
 
@@ -51,6 +53,248 @@ class LDPlayerAdapter(EmulatorAdapter):
         self._render_hwnd = None  # Child window "RenderWindow" (540x960)
         self._render_offset_x = 0  # RenderWindow left offset from window
         self._render_offset_y = 0  # RenderWindow top offset from window
+        self._ldconsole_path = None  # Resolved lazily by _resolve_ldconsole_path()
+
+    def _resolve_ldconsole_path(self) -> str:
+        """Resolve ldconsole.exe path.
+
+        Resolution order:
+        1. LDPLAYER_CONSOLE environment variable, if supplied and valid
+        2. Executable beside adapter (ldconsole.exe, dnconsole.exe)
+        3. shutil.which("ldconsole.exe")
+        4. shutil.which("dnconsole.exe")
+        5. FileNotFoundError if none found
+
+        Returns:
+            Absolute path to ldconsole.exe
+
+        Raises:
+            FileNotFoundError: if ldconsole.exe cannot be found
+        """
+        if self._ldconsole_path and os.path.isfile(self._ldconsole_path):
+            return self._ldconsole_path
+
+        adapter_dir = os.path.dirname(os.path.abspath(__file__))
+
+        # 1. Environment variable
+        env_path = os.environ.get("LDPLAYER_CONSOLE")
+        if env_path and os.path.isfile(env_path):
+            self._ldconsole_path = env_path
+            return self._ldconsole_path
+
+        # 2. Executable beside adapter
+        for name in ("ldconsole.exe", "dnconsole.exe"):
+            candidate = os.path.join(adapter_dir, name)
+            if os.path.isfile(candidate):
+                self._ldconsole_path = candidate
+                return self._ldconsole_path
+
+        # 3-4. PATH search
+        for name in ("ldconsole.exe", "dnconsole.exe"):
+            found = shutil.which(name)
+            if found:
+                self._ldconsole_path = found
+                return self._ldconsole_path
+
+        raise FileNotFoundError(
+            "Cannot find ldconsole.exe. "
+            "Set LDPLAYER_CONSOLE env var to the full path, "
+            "or ensure ldconsole.exe is on PATH."
+        )
+
+    def _resolve_instance_index(self) -> int:
+        """Resolve the LDPlayer instance index matching this adapter's HWND.
+
+        Uses ldconsole list2 to enumerate instances, then matches the
+        top-level window handle (HWND) numerically against self._hwnd.
+
+        list2 schema:
+            index,title,top_hwnd,bind_hwnd,running,pid,vbox_pid,[width,height,dpi]
+
+        Only parts[2] (top-level HWND) is used for matching.
+
+        Returns:
+            Instance index as native Python int
+
+        Raises:
+            RuntimeError: if not connected, list2 fails, or no unique match
+        """
+        if not self._hwnd:
+            raise RuntimeError(
+                "Cannot resolve instance index: adapter not connected (no HWND)."
+            )
+
+        ldconsole = self._resolve_ldconsole_path()
+
+        try:
+            result = subprocess.run(
+                [ldconsole, "list2"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                shell=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("ldconsole list2 timed out after 10s")
+        except OSError as e:
+            raise RuntimeError(f"Failed to execute ldconsole list2: {e}")
+
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"ldconsole list2 failed with return code {result.returncode}: "
+                f"{result.stderr.strip()}"
+            )
+
+        output = result.stdout.strip()
+        if not output:
+            raise RuntimeError("ldconsole list2 returned empty output")
+
+        target_hwnd = int(self._hwnd)
+        matched_index = None
+        match_count = 0
+
+        for line in output.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+
+            parts = line.split(",")
+            # Need at least: index, title, top_hwnd (3 fields)
+            if len(parts) < 3:
+                continue
+
+            try:
+                row_index = int(parts[0])
+            except ValueError:
+                continue
+
+            # parts[2] = top-level window handle (the ONLY field to match)
+            try:
+                row_top_hwnd = int(parts[2])
+            except ValueError:
+                continue
+
+            if row_top_hwnd == target_hwnd:
+                matched_index = row_index
+                match_count += 1
+
+        if match_count == 0:
+            raise RuntimeError(
+                f"No LDPlayer instance found with HWND={target_hwnd}. "
+                f"ldconsole list2 output:\n{output}"
+            )
+
+        if match_count > 1:
+            raise RuntimeError(
+                f"Multiple LDPlayer instances matched HWND={target_hwnd}. "
+                f"match_count={match_count}"
+            )
+
+        return int(matched_index)
+
+    def _run_android_shell(self, command: str) -> str:
+        """Execute an Android shell command via ldconsole adb.
+
+        Args:
+            command: The full shell command string (e.g. "input swipe 20 618 20 618 1800")
+
+        Returns:
+            stdout output as string
+
+        Raises:
+            RuntimeError: if resolution fails, adb fails, or non-zero return
+        """
+        index = self._resolve_instance_index()
+        ldconsole = self._resolve_ldconsole_path()
+
+        args = [
+            ldconsole,
+            "adb",
+            "--index", str(index),
+            "--command", f"shell {command}",
+        ]
+
+        try:
+            result = subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                shell=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                f"Android shell command timed out after 30s: {command}"
+            )
+        except OSError as e:
+            raise RuntimeError(
+                f"Failed to execute ldconsole adb: {e}"
+            )
+
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Android shell command failed (rc={result.returncode}): {command}\n"
+                f"stderr: {result.stderr.strip()}"
+            )
+
+        return result.stdout.strip()
+
+    def android_long_press(self, x: int, y: int, duration_ms: int = 1800) -> None:
+        """Perform a long press at Android coordinates via ADB.
+
+        Issues: input swipe x y x y duration_ms
+        Same start/end produces a long press.
+
+        Args:
+            x: Android x coordinate
+            y: Android y coordinate
+            duration_ms: Duration in milliseconds (must be positive)
+        """
+        x = int(x)
+        y = int(y)
+        duration_ms = int(duration_ms)
+
+        if duration_ms <= 0:
+            raise ValueError(f"duration_ms must be positive, got {duration_ms}")
+
+        self._run_android_shell(f"input swipe {x} {y} {x} {y} {duration_ms}")
+
+    def android_input_text(self, text: str) -> None:
+        """Send text input via ADB.
+
+        Issues: input text <text>
+
+        Safe for numeric and simple alphanumeric input.
+        Spaces are escaped for shell safety.
+
+        Args:
+            text: Text to input (e.g. "8", "18", "hello")
+        """
+        if not text:
+            raise ValueError("text must not be empty")
+
+        # Sanitize: only allow alphanumeric, dots, hyphens, underscores, spaces
+        import re
+        if not re.match(r'^[a-zA-Z0-9._\- ]+$', text):
+            raise ValueError(
+                f"text contains disallowed characters: {text!r}. "
+                f"Only alphanumeric, dot, hyphen, underscore, space allowed."
+            )
+
+        # Escape spaces for shell
+        escaped = text.replace(" ", "\\ ")
+        self._run_android_shell(f"input text {escaped}")
+
+    def android_keyevent(self, keycode) -> None:
+        """Send a keyevent via ADB.
+
+        Issues: input keyevent <keycode>
+
+        Args:
+            keycode: Android keycode (int or string, e.g. 66 for KEYCODE_ENTER)
+        """
+        keycode = int(keycode)
+        self._run_android_shell(f"input keyevent {keycode}")
 
     def connect(self) -> None:
         import ctypes
