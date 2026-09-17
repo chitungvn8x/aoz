@@ -189,17 +189,19 @@ class ReadEmailTask:
             if detected:
                 return ReadEmailGameState.MAIL_SCREEN
 
+        # MAIN_CITY (checked before WORLD_MAP_READY because on clean
+        # MAIN_CITY screenshots both MAIN_CITY and WORLD_MAP_READY
+        # detectors return True; MAIN_CITY-first resolves correctly)
+        if self.main_city_frame:
+            detected, _ = self.main_city_frame.detect(screenshot)
+            if detected:
+                return ReadEmailGameState.MAIN_CITY
+
         # WORLD_MAP_READY
         if self.world_map_frame:
             detected, _ = self.world_map_frame.detect(screenshot)
             if detected:
                 return ReadEmailGameState.WORLD_MAP_READY
-
-        # MAIN_CITY
-        if self.main_city_frame:
-            detected, _ = self.main_city_frame.detect(screenshot)
-            if detected:
-                return ReadEmailGameState.MAIN_CITY
 
         return ReadEmailGameState.UNKNOWN
 

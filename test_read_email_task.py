@@ -1151,6 +1151,140 @@ def test_no_unread_mail_zero_click_regression():
 
 
 # ============================================================
+# Test 45: Resolver MAIL_SCREEN=True overrides both neutral
+# ============================================================
+def test_resolver_mail_screen_overrides_both():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+
+    # Mock all detectors to return True
+    task.frames["mail_screen"].detect = lambda s: (True, 0.0)
+    task.main_city_frame.detect = lambda s: (True, 0.0)
+    task.world_map_frame.detect = lambda s: (True, 0.0)
+
+    fake = np.zeros((652, 400, 3), dtype=np.uint8)
+    result = task._detect_game_state(fake)
+    assert result == ReadEmailGameState.MAIL_SCREEN, f"Expected MAIL_SCREEN, got {result}"
+    print("Test 45 PASS: MAIL_SCREEN=True overrides both neutral detectors")
+
+
+# ============================================================
+# Test 46: Resolver MAIN_CITY=True, WORLD_MAP_READY=True -> MAIN_CITY
+# ============================================================
+def test_resolver_main_city_wins_over_world_map():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+
+    # MAIL_SCREEN=False, both neutral True
+    task.frames["mail_screen"].detect = lambda s: (False, 1.0)
+    task.main_city_frame.detect = lambda s: (True, 0.0)
+    task.world_map_frame.detect = lambda s: (True, 0.0)
+
+    fake = np.zeros((652, 400, 3), dtype=np.uint8)
+    result = task._detect_game_state(fake)
+    assert result == ReadEmailGameState.MAIN_CITY, f"Expected MAIN_CITY, got {result}"
+    print("Test 46 PASS: MAIN_CITY wins when both MAIN_CITY and WORLD_MAP_READY True")
+
+
+# ============================================================
+# Test 47: Resolver WORLD_MAP_READY only
+# ============================================================
+def test_resolver_world_map_only():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+
+    task.frames["mail_screen"].detect = lambda s: (False, 1.0)
+    task.main_city_frame.detect = lambda s: (False, 1.0)
+    task.world_map_frame.detect = lambda s: (True, 0.0)
+
+    fake = np.zeros((652, 400, 3), dtype=np.uint8)
+    result = task._detect_game_state(fake)
+    assert result == ReadEmailGameState.WORLD_MAP_READY, f"Expected WORLD_MAP_READY, got {result}"
+    print("Test 47 PASS: WORLD_MAP_READY returned when only WORLD_MAP_READY True")
+
+
+# ============================================================
+# Test 48: Resolver all False -> UNKNOWN
+# ============================================================
+def test_resolver_all_false_unknown():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+
+    task.frames["mail_screen"].detect = lambda s: (False, 1.0)
+    task.main_city_frame.detect = lambda s: (False, 1.0)
+    task.world_map_frame.detect = lambda s: (False, 1.0)
+
+    fake = np.zeros((652, 400, 3), dtype=np.uint8)
+    result = task._detect_game_state(fake)
+    assert result == ReadEmailGameState.UNKNOWN, f"Expected UNKNOWN, got {result}"
+    print("Test 48 PASS: UNKNOWN when all detectors False")
+
+
+# ============================================================
+# Test 49: Offline diagnostic_main_transition_01_entry -> MAIN_CITY
+# ============================================================
+def test_resolver_diag_main_entry():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+
+    screenshot = cv2.imread("diagnostic_main_transition_01_entry.png")
+    assert screenshot is not None, "diagnostic_main_transition_01_entry.png not found"
+    result = task._detect_game_state(screenshot)
+    assert result == ReadEmailGameState.MAIN_CITY, f"Expected MAIN_CITY, got {result}"
+    print("Test 49 PASS: diagnostic_main_transition_01_entry -> MAIN_CITY")
+
+
+# ============================================================
+# Test 50: Offline diagnostic_main_transition_03_exit -> MAIN_CITY
+# ============================================================
+def test_resolver_diag_main_exit():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+
+    screenshot = cv2.imread("diagnostic_main_transition_03_exit.png")
+    assert screenshot is not None, "diagnostic_main_transition_03_exit.png not found"
+    result = task._detect_game_state(screenshot)
+    assert result == ReadEmailGameState.MAIN_CITY, f"Expected MAIN_CITY, got {result}"
+    print("Test 50 PASS: diagnostic_main_transition_03_exit -> MAIN_CITY")
+
+
+# ============================================================
+# Test 51: Offline diagnostic_state_transition_01_entry -> WORLD_MAP_READY
+# ============================================================
+def test_resolver_diag_world_entry():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+
+    screenshot = cv2.imread("diagnostic_state_transition_01_entry.png")
+    assert screenshot is not None, "diagnostic_state_transition_01_entry.png not found"
+    result = task._detect_game_state(screenshot)
+    assert result == ReadEmailGameState.WORLD_MAP_READY, f"Expected WORLD_MAP_READY, got {result}"
+    print("Test 51 PASS: diagnostic_state_transition_01_entry -> WORLD_MAP_READY")
+
+
+# ============================================================
+# Test 52: Offline diagnostic_state_transition_03_exit -> WORLD_MAP_READY
+# ============================================================
+def test_resolver_diag_world_exit():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+
+    screenshot = cv2.imread("diagnostic_state_transition_03_exit.png")
+    assert screenshot is not None, "diagnostic_state_transition_03_exit.png not found"
+    result = task._detect_game_state(screenshot)
+    assert result == ReadEmailGameState.WORLD_MAP_READY, f"Expected WORLD_MAP_READY, got {result}"
+    print("Test 52 PASS: diagnostic_state_transition_03_exit -> WORLD_MAP_READY")
+
+
+# ============================================================
 # Run all tests
 # ============================================================
 if __name__ == "__main__":
@@ -1202,6 +1336,14 @@ if __name__ == "__main__":
         test_reward_available_dots_path_allowed,
         test_slice2_with_reward_gate_regression,
         test_no_unread_mail_zero_click_regression,
+        test_resolver_mail_screen_overrides_both,
+        test_resolver_main_city_wins_over_world_map,
+        test_resolver_world_map_only,
+        test_resolver_all_false_unknown,
+        test_resolver_diag_main_entry,
+        test_resolver_diag_main_exit,
+        test_resolver_diag_world_entry,
+        test_resolver_diag_world_exit,
     ]
 
     passed = 0
