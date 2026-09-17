@@ -1,0 +1,92 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZTaskEventSchema
+description: Authoritative schema for real-time telemetry events emitted by application tasks to external supervisors, runners, or GUIs.
+version: 1.0.0
+
+type: object
+required:
+  - event_id
+  - task_id
+  - execution_id
+  - timestamp
+  - event_type
+  - state
+  - message
+  - progress
+  - metadata
+
+properties:
+  event_id:
+    type: string
+    pattern: "^EVT-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Globally unique identifier for this event instance.
+
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Identifier of the task emitting the event.
+
+  execution_id:
+    type: string
+    pattern: "^EXEC-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Identifier of the execution run emitting the event.
+
+  timestamp:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp when the event was emitted.
+
+  event_type:
+    type: string
+    description: Categorization of the application-observable event.
+    enum:
+      - STATE_CHANGED
+      - PROGRESS_UPDATED
+      - WARNING
+      - ERROR
+      - COMPLETED
+
+  state:
+    type: string
+    description: Current lifecycle state of the task at the moment of emission.
+    enum:
+      - CREATED
+      - INITIALIZED
+      - READY
+      - RUNNING
+      - PAUSED
+      - STOPPING
+      - STOPPED
+      - COMPLETED
+      - FAILED
+      - CANCELLED
+
+  message:
+    type: string
+    description: Human-readable narrative or description accompanying the event.
+
+  progress:
+    type: object
+    description: Quantitative progress telemetry for UI progress indicators.
+    required:
+      - percentage
+    properties:
+      percentage:
+        type: number
+        minimum: 0
+        maximum: 100
+        description: Current task completion percentage (0.0 to 100.0).
+      current_step:
+        type: [integer, "null"]
+        minimum: 0
+      total_steps:
+        type: [integer, "null"]
+        minimum: 0
+      rate:
+        type: [number, "null"]
+        description: Units per second or processing velocity.
+
+  metadata:
+    type: object
+    description: Context-specific telemetry or diagnostics (e.g. error payload, target coordinates, cycle counts).
+    additionalProperties: true

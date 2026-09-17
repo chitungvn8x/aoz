@@ -1,0 +1,110 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZTaskLifecycleSchema
+description: Authoritative schema and transition rules for AOZ application task lifecycle states.
+version: 1.0.0
+
+definitions:
+  lifecycle_state:
+    type: string
+    description: Formal lifecycle state of an application-facing task.
+    enum:
+      - CREATED
+      - INITIALIZED
+      - READY
+      - RUNNING
+      - PAUSED
+      - STOPPING
+      - STOPPED
+      - COMPLETED
+      - FAILED
+      - CANCELLED
+
+  allowed_transitions:
+    type: object
+    description: Authoritative map of legal state transitions. Arbitrary transitions are strictly prohibited.
+    properties:
+      CREATED:
+        type: array
+        items: { enum: [INITIALIZED] }
+      INITIALIZED:
+        type: array
+        items: { enum: [READY, FAILED] }
+      READY:
+        type: array
+        items: { enum: [RUNNING, CANCELLED] }
+      RUNNING:
+        type: array
+        items: { enum: [PAUSED, STOPPING, COMPLETED, FAILED, CANCELLED] }
+      PAUSED:
+        type: array
+        items: { enum: [RUNNING, STOPPING, CANCELLED] }
+      STOPPING:
+        type: array
+        items: { enum: [STOPPED, FAILED] }
+      STOPPED:
+        type: array
+        items: { enum: [INITIALIZED, READY] }
+      COMPLETED:
+        type: array
+        items: { enum: [INITIALIZED, READY] }
+      FAILED:
+        type: array
+        items: { enum: [INITIALIZED, READY] }
+      CANCELLED:
+        type: array
+        items: { enum: [INITIALIZED, READY] }
+
+type: object
+required:
+  - task_id
+  - current_state
+  - history
+properties:
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Task identifier whose lifecycle is governed by this schema.
+
+  current_state:
+    $ref: "#/definitions/lifecycle_state"
+
+  previous_state:
+    type: [string, "null"]
+    enum:
+      - CREATED
+      - INITIALIZED
+      - READY
+      - RUNNING
+      - PAUSED
+      - STOPPING
+      - STOPPED
+      - COMPLETED
+      - FAILED
+      - CANCELLED
+      - null
+
+  history:
+    type: array
+    description: Audit trail of lifecycle transitions executed by the task.
+    items:
+      type: object
+      required:
+        - from_state
+        - to_state
+        - timestamp
+        - trigger
+      properties:
+        from_state:
+          $ref: "#/definitions/lifecycle_state"
+        to_state:
+          $ref: "#/definitions/lifecycle_state"
+        timestamp:
+          type: string
+          format: date-time
+          description: ISO 8601 UTC timestamp of the transition.
+        trigger:
+          type: string
+          description: Command, event, or condition triggering the transition (e.g., CMD_START, CMD_PAUSE, EVT_FINISHED).
+        reason:
+          type: [string, "null"]
+          description: Context or rationale for the transition.
