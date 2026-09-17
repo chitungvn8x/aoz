@@ -1,0 +1,229 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZGitPreflightSchema
+description: Authoritative schema for repository, worktree, and quality gate preflight evaluations conducted by aoz-git-manager before integration.
+version: 1.0.0
+
+type: object
+required:
+  - request_id
+  - task_id
+  - timestamp
+  - source
+  - target
+  - checks
+  - quality_gates
+  - result
+
+properties:
+  schema:
+    type: string
+    description: Schema identifier or version tag.
+    default: "git-preflight.schema.yaml"
+
+  request_id:
+    type: string
+    pattern: "^PRE-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Unique preflight evaluation request identifier.
+
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Task identifier associated with this preflight check.
+
+  timestamp:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp of preflight evaluation.
+
+  source:
+    type: object
+    description: Source branch and worktree context undergoing integration.
+    required:
+      - worktree
+      - branch
+      - head
+    properties:
+      worktree:
+        type: string
+        description: Absolute or relative directory path to source worktree.
+      branch:
+        type: string
+        description: Source Git branch name (e.g., feature/task-component).
+      head:
+        type: string
+        pattern: "^[0-9a-f]{7,40}$"
+        description: Commit SHA currently at the HEAD of source branch.
+
+  target:
+    type: object
+    description: Target integration branch and worktree context (typically integration/aoz).
+    required:
+      - worktree
+      - branch
+      - head
+    properties:
+      worktree:
+        type: string
+        description: Absolute or relative directory path to target worktree.
+      branch:
+        type: string
+        description: Target Git branch name (e.g., integration/aoz).
+      head:
+        type: string
+        pattern: "^[0-9a-f]{7,40}$"
+        description: Commit SHA currently at the HEAD of target branch.
+
+  checks:
+    type: object
+    description: Granular repository inspection checks executed by Git Manager.
+    required:
+      - source_exists
+      - source_branch_matches
+      - source_head_matches_expected
+      - source_status
+      - target_exists
+      - target_branch_matches
+      - target_status
+      - merge_base
+      - ahead_count
+      - behind_count
+      - shared_lock_check
+      - scope_check
+      - conflict_risk
+      - required_commits_present
+    properties:
+      source_exists:
+        type: boolean
+        description: True if source worktree directory exists and is a valid git repository.
+      source_branch_matches:
+        type: boolean
+        description: True if active branch in source worktree matches requested branch.
+      source_head_matches_expected:
+        type: boolean
+        description: True if source HEAD commit SHA matches expected commit.
+      source_status:
+        type: string
+        description: Working tree status of source worktree (e.g., CLEAN, DIRTY, UNTRACKED_FILES).
+        enum:
+          - CLEAN
+          - DIRTY
+          - UNTRACKED_FILES
+          - UNKNOWN
+      target_exists:
+        type: boolean
+        description: True if target worktree directory exists and is a valid git repository.
+      target_branch_matches:
+        type: boolean
+        description: True if active branch in target worktree matches requested target branch.
+      target_status:
+        type: string
+        description: Working tree status of target worktree.
+        enum:
+          - CLEAN
+          - DIRTY
+          - UNTRACKED_FILES
+          - UNKNOWN
+      merge_base:
+        type: string
+        description: Common ancestor commit SHA between source and target branches.
+      ahead_count:
+        type: integer
+        minimum: 0
+        description: Number of commits source branch is ahead of merge-base.
+      behind_count:
+        type: integer
+        minimum: 0
+        description: Number of commits source branch is behind target branch.
+      shared_lock_check:
+        type: string
+        description: Status of shared-lock verification for files modified in source.
+        enum:
+          - PASS
+          - FAIL
+          - BLOCKED
+          - NOT_APPLICABLE
+      scope_check:
+        type: string
+        description: Status of file modification scope verification against task ownership.
+        enum:
+          - PASS
+          - FAIL
+          - BLOCKED
+      conflict_risk:
+        type: string
+        description: Assessment of conflict likelihood or dry-run merge result.
+        enum:
+          - NONE
+          - LOW
+          - HIGH
+          - CONFLICT_DETECTED
+          - UNKNOWN
+      required_commits_present:
+        type: boolean
+        description: True if all expected task commits are present in source history.
+
+  quality_gates:
+    type: object
+    description: Verification status of upstream quality gates before Git integration.
+    required:
+      - implementation
+      - tests
+      - docs
+      - application
+      - approval
+      - regression_preconditions
+    properties:
+      implementation:
+        type: string
+        enum: [PASS, FAIL, WAITING, NOT_APPLICABLE]
+        description: Worker implementation status (TASK_RESULT).
+      tests:
+        type: string
+        enum: [PASS, FAIL, WAITING, NOT_APPLICABLE]
+        description: Offline unit/integration test suite execution status.
+      docs:
+        type: string
+        enum: [PASS, FAIL, WAITING, NOT_APPLICABLE]
+        description: Documentation gate status (DOC_CHECK by aoz-doc-agent).
+      application:
+        type: string
+        enum: [PASS, FAIL, WAITING, NOT_APPLICABLE]
+        description: Application contract gate status (APPLICATION_CONTRACT_RESULT).
+      approval:
+        type: string
+        enum: [PASS, FAIL, WAITING, NOT_APPLICABLE]
+        description: Status of required L1/L2 approval records.
+      regression_preconditions:
+        type: string
+        enum: [PASS, FAIL, WAITING, NOT_APPLICABLE]
+        description: Verification that test harnesses and regression environments are ready.
+
+  result:
+    type: object
+    description: Overall preflight verdict and diagnostic details.
+    required:
+      - status
+      - blockers
+      - warnings
+      - evidence
+    properties:
+      status:
+        type: string
+        enum:
+          - PASS
+          - FAIL
+          - BLOCKED
+        description: Overall verdict of preflight inspection.
+      blockers:
+        type: array
+        items:
+          type: string
+        description: List of blocking issues preventing integration.
+      warnings:
+        type: array
+        items:
+          type: string
+        description: Non-blocking diagnostic warnings or notices.
+      evidence:
+        type: [array, object]
+        description: Supporting command output, diff stats, or commit logs backing the verdict.

@@ -1,0 +1,179 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZIntegrationRequestSchema
+description: Authoritative schema for integration authorization requests dispatched by AOZ Manager to aoz-git-manager. An integration request provides authorization context and verified quality gate evidence; it does NOT constitute proof that execution is safe. Git Manager independently validates repository reality before planning or executing any mutation.
+version: 1.0.0
+
+type: object
+required:
+  - request_id
+  - task_id
+  - requested_by
+  - requested_at
+  - source
+  - target
+  - scope
+  - quality_gates
+  - integration
+  - constraints
+  - evidence
+
+properties:
+  request_id:
+    type: string
+    pattern: "^INTREQ-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Unique identifier for this integration request.
+
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Authoritative Task identifier in orchestration registry.
+
+  requested_by:
+    type: string
+    description: Orchestrator dispatching the request (typically aoz-manager).
+
+  requested_at:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp of the request.
+
+  source:
+    type: object
+    description: Verified source branch context containing completed task work.
+    required:
+      - worktree
+      - branch
+      - expected_head
+    properties:
+      worktree:
+        type: string
+        description: Directory path or identifier of source feature worktree.
+      branch:
+        type: string
+        description: Name of source branch to integrate (e.g., feature/task-component).
+      expected_head:
+        type: string
+        pattern: "^[0-9a-f]{7,40}$"
+        description: Expected commit SHA of source branch HEAD.
+
+  target:
+    type: object
+    description: Target repository branch context receiving the integration.
+    required:
+      - worktree
+      - branch
+      - expected_head
+    properties:
+      worktree:
+        type: string
+        description: Directory path or identifier of target worktree (typically AOZ_INTEGRATION).
+      branch:
+        type: string
+        description: Name of target branch (typically integration/aoz).
+      expected_head:
+        type: string
+        pattern: "^[0-9a-f]{7,40}$"
+        description: Expected commit SHA of target branch HEAD prior to merge.
+
+  scope:
+    type: object
+    description: Bounded file path scope authorized for this integration.
+    required:
+      - allowed_paths
+      - forbidden_paths
+      - shared_locked_paths
+    properties:
+      allowed_paths:
+        type: array
+        items:
+          type: string
+        description: List of path prefixes or globs authorized for modification by this task.
+      forbidden_paths:
+        type: array
+        items:
+          type: string
+        description: List of path prefixes or globs strictly forbidden from modification.
+      shared_locked_paths:
+        type: array
+        items:
+          type: string
+        description: Shared-locked components modified in this task that require explicit approval references.
+
+  quality_gates:
+    type: object
+    description: Upstream quality gate certifications recorded prior to requesting integration.
+    required:
+      - implementation
+      - tests
+      - docs
+      - application
+      - approvals
+    properties:
+      implementation:
+        type: string
+        enum: [PASS]
+        description: Worker TASK_RESULT status (must be PASS).
+      tests:
+        type: string
+        enum: [PASS]
+        description: Offline unit/feature test suite status (must be PASS).
+      docs:
+        type: string
+        enum: [PASS]
+        description: Documentation quality check by aoz-doc-agent (must be PASS).
+      application:
+        type: string
+        enum: [PASS, NOT_APPLICABLE]
+        description: Programmatic contract review by aoz-application-integration-agent.
+      approvals:
+        type: array
+        items:
+          type: string
+        description: List of referenced approval IDs authorizing L2 items or shared locks.
+
+  integration:
+    type: object
+    description: Integration execution parameters and post-merge instructions.
+    required:
+      - strategy
+      - expected_commits
+      - commit_message
+      - post_merge_regression
+    properties:
+      strategy:
+        type: string
+        description: Non-destructive integration strategy requested.
+        enum:
+          - MERGE
+          - FAST_FORWARD
+      expected_commits:
+        type: array
+        items:
+          type: string
+        description: List of commit SHAs expected to be integrated from source branch.
+      commit_message:
+        type: string
+        minLength: 10
+        description: Standardized merge commit message.
+      post_merge_regression:
+        type: object
+        description: Post-merge regression test command and target configuration.
+        required:
+          - command
+          - timeout_seconds
+        properties:
+          command:
+            type: string
+            description: Test command to execute in target worktree after integration.
+          timeout_seconds:
+            type: integer
+            minimum: 1
+            default: 300
+
+  constraints:
+    type: [array, object, "null"]
+    description: Additional operational guardrails, timeouts, or worktree restrictions.
+
+  evidence:
+    type: [array, object, "null"]
+    description: Supporting audit evidence (e.g. test summaries, doc review links).
