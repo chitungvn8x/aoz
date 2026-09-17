@@ -552,25 +552,204 @@ class MonsterLiveTester:
             return self.test_4_full_slice1()
         elif test_num == 5:
             return self.test_entry_diagnostic()
+        elif test_num == 9:
+            return self.test_level_longpress_diagnostic()
         else:
             print(f"ERROR: Unknown test {test_num}")
             return False
+
+    def test_level_longpress_diagnostic(self):
+        """TEST 9: Production level setter validation via MonsterTask._set_level().
+
+        Calls the actual production _set_level() which uses:
+            click level_input -> android_long_press -> android_input_text -> android_keyevent
+
+        Does NOT maintain a separate ADB implementation.
+        """
+        import cv2
+        import numpy as np
+
+        DIAG_DIR = os.path.abspath("debug/monster_longpress_level_diagnostic")
+        os.makedirs(DIAG_DIR, exist_ok=True)
+
+        W, H = 400, 652
+
+        if self.level is None:
+            print("ERROR: --level argument is required for TEST 9")
+            return False
+
+        print("TEST 9: PRODUCTION LEVEL SETTER (Android ADB)")
+        print("=" * 60)
+        print()
+
+        # --- Load frames ---
+        self._frames = {}
+        for name in ["world_map_ready", "resource_search"]:
+            try:
+                self._frames[name] = GatherFrame(name)
+            except FileNotFoundError:
+                pass
+        try:
+            self._frames["monster_search_base"] = GatherFrame(
+                "monster_search_base", pattern_dir="patterns/Monster"
+            )
+        except FileNotFoundError:
+            pass
+
+        msb_frame = self._frames.get("monster_search_base")
+        if msb_frame is None:
+            print("  FAIL: monster_search_base frame not loaded")
+            return False
+
+        def detect_and_log(screenshot, label):
+            state, score = self.detect_state(screenshot)
+            msb_loaded = "monster_search_base" in self._frames
+            msb_raw = None
+            if msb_loaded:
+                _, msb_raw = self._frames["monster_search_base"].detect(screenshot)
+            print("  [%s] state=%s  MSB=%.4f" % (
+                label, state.value, msb_raw or 1.0))
+            return state, score, msb_raw or 1.0
+
+        def save_verified(screenshot, name):
+            path = os.path.join(DIAG_DIR, "%s.png" % name)
+            if screenshot is None:
+                print("    FAIL: frame is None")
+                return False
+            if not screenshot.flags["C_CONTIGUOUS"]:
+                screenshot = np.ascontiguousarray(screenshot)
+            if screenshot.dtype != np.uint8:
+                screenshot = screenshot.astype(np.uint8)
+            ok = cv2.imwrite(path, screenshot)
+            print("  [%s] %s" % ("OK" if ok else "FAIL", path))
+            return ok
+
+        # ============================================================
+        # HUMAN ENTRY WAIT: Verify MONSTER_SEARCH_BASE precondition
+        # ============================================================
+        print("PRECONDITION: MONSTER_SEARCH_BASE")
+        print("  Required entry state: MONSTER_SEARCH_BASE")
+        print()
+
+        screenshot = self.capture()
+        state, score, msb = detect_and_log(screenshot, "initial")
+        save_verified(screenshot, "diag_01_before_set_level")
+
+        if state != MonsterGameState.MONSTER_SEARCH_BASE:
+            print()
+            print("  ============================================")
+            print("  HUMAN ENTRY WAIT")
+            print("  ============================================")
+            print("  Required entry state: MONSTER_SEARCH_BASE")
+            print("  Current state: %s" % state.value)
+            print()
+            print("  Please navigate to MONSTER_SEARCH_BASE.")
+            print("  Then press ENTER to continue, or Q to abort.")
+            print("  ============================================")
+            print()
+
+            while True:
+                user_input = input("  ENTER=retry / Q=abort: ").strip().lower()
+                if user_input == 'q':
+                    print("  ABORTED by user")
+                    return False
+                if user_input != '':
+                    print("  Press ENTER to recheck, or Q to abort.")
+                    continue
+                screenshot = self.capture()
+                state, score, msb = detect_and_log(screenshot, "retry")
+                if state == MonsterGameState.MONSTER_SEARCH_BASE:
+                    print("  OK: MONSTER_SEARCH_BASE detected")
+                    break
+                print("  Still not MONSTER_SEARCH_BASE. Try again or Q to abort.")
+
+        print("  OK: At MONSTER_SEARCH_BASE")
+        print()
+
+        # ============================================================
+        # STEP 1: Create MonsterTask and call production _set_level()
+        # ============================================================
+        print("STEP 1: Call production MonsterTask._set_level(%d)" % self.level)
+        config = MonsterConfig(
+            configured_level=self.level,
+            screenshot_dir=DIAG_DIR,
+        )
+        task = MonsterTask(self.adapter, config)
+        # Inherit frames from tester
+        task.frames = dict(self._frames)
+
+        if self.dry_run:
+            print("  DRY RUN: Would call task._set_level(%d)" % self.level)
+            return True
+
+        result = task._set_level(self.level)
+        print("  _set_level returned: %s" % result)
+        print("  current_level: %d" % task.current_level)
+        print()
+
+        # ============================================================
+        # STEP 2: Capture and verify
+        # ============================================================
+        print("STEP 2: Verify final state")
+        time.sleep(0.5)
+        screenshot = self.capture()
+        state_after, score_after, msb_after = detect_and_log(screenshot, "after_set_level")
+        save_verified(screenshot, "diag_02_after_set_level")
+
+        # ============================================================
+        # FINAL REPORT
+        # ============================================================
+        print()
+        print("=" * 60)
+        print("=== TEST 9 REPORT ===")
+        print("=" * 60)
+        print()
+        print("PRODUCTION PATH:")
+        print("  MonsterTask._set_level(%d)" % self.level)
+        print("  -> click level_input (frame-derived)")
+        print("  -> android_long_press(20, 618, 1800)")
+        print("  -> android_input_text('%d')" % self.level)
+        print("  -> android_keyevent(66)")
+        print("  -> verify MONSTER_SEARCH_BASE")
+        print("  -> update current_level")
+        print()
+        print("RESULTS:")
+        print("  _set_level result: %s" % result)
+        print("  current_level: %d" % task.current_level)
+        print("  State after: %s (MSB=%.4f)" % (state_after.value, msb_after))
+        print()
+        print("SCREENSHOTS:")
+        print("  %s/diag_01_before_set_level.png" % DIAG_DIR)
+        print("  %s/diag_02_after_set_level.png" % DIAG_DIR)
+        print()
+
+        if result and state_after == MonsterGameState.MONSTER_SEARCH_BASE:
+            print("=== TEST 9 RESULT: PASS ===")
+            return True
+        else:
+            print("=== TEST 9 RESULT: FAIL ===")
+            if not result:
+                print("  _set_level returned False")
+            if state_after != MonsterGameState.MONSTER_SEARCH_BASE:
+                print("  State after: %s (expected MONSTER_SEARCH_BASE)" % state_after.value)
+            return False
+
 
 
 def main():
     parser = argparse.ArgumentParser(
         description="Monster Live Transitions Test (Slice 1)"
     )
-    parser.add_argument("--test", type=int, required=True, choices=[1, 2, 3, 4, 5],
-                        help="Test number to run (1-5, 5=entry diagnostic)")
+    parser.add_argument("--test", type=int, required=True, choices=[1, 2, 3, 4, 5, 9],
+                        help="Test number to run (1-5 or 9; 9=production level setter)")
     parser.add_argument("--level", type=int, default=None,
-                        help="Monster level for tests 2 and 4")
+                        help="Monster level for tests 2, 4, and 9")
     parser.add_argument("--dry-run", action="store_true",
                         help="Print coordinate mapping without sending input")
     args = parser.parse_args()
 
-    if args.level is None and args.test in (2, 4):
-        print("ERROR: --level argument is required for tests 2 and 4")
+    if args.level is None and args.test in (2, 4, 9):
+        print("ERROR: --level argument is required for tests 2, 4, and 9")
         sys.exit(1)
 
     tester = MonsterLiveTester(dry_run=args.dry_run, level=args.level)

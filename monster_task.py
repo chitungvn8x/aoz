@@ -262,36 +262,56 @@ class MonsterTask:
         return False, score
 
     def _set_level(self, level):
-        """Set monster level via direct input."""
+        """Set monster level via Android ADB input.
+
+        Uses Monster-specific level_input box from monster_search_base frame
+        for the click target, then Android long-press / input text / ENTER.
+
+        Sequence:
+            1. Click level_input (frame-derived center)
+            2. adapter.android_long_press(20, 618, 1800)
+            3. adapter.android_input_text(str(level))
+            4. adapter.android_keyevent(66)
+            5. Verify return to MONSTER_SEARCH_BASE
+            6. Update current_level
+        """
         screenshot = self._capture_screenshot()
         h, w = screenshot.shape[:2]
 
-        # Click on the level input field
-        # Level bar is typically at the bottom of the search panel
-        if "resource_search" in self.frames:
-            frame = self.frames["resource_search"]
-            if "level_bar" in frame.boxes:
-                box = frame.boxes["level_bar"]
-                cx = int((box[0][0] + box[1][0]) / 2 * w)
-                cy = int((box[0][1] + box[1][1]) / 2 * h)
-                self.adapter.click(cx, cy)
-                time.sleep(0.5)
+        frame = self.frames.get("monster_search_base")
+        if not frame or "level_input" not in frame.boxes:
+            return False
 
-                # Select all and type new level using adapter methods
-                self.adapter.press_key_combo("ctrl", "a")
-                time.sleep(0.2)
+        box = frame.boxes["level_input"]
+        cx = int((box[0][0] + box[1][0]) / 2 * w)
+        cy = int((box[0][1] + box[1][1]) / 2 * h)
 
-                # Type the level digits
-                self.adapter.type_text(str(level))
-                time.sleep(0.2)
+        # 1. Click level_input field (frame-derived, not hard-coded)
+        self.adapter.click(cx, cy)
+        time.sleep(0.5)
 
-                # Click OK or press Enter
-                self.adapter.send_key("{ENTER}")
-                time.sleep(0.5)
+        # 2. Long-press to select existing numeric value
+        self.adapter.android_long_press(20, 618, 1800)
+        time.sleep(0.5)
 
-                self.current_level = level
-                return True
-        return False
+        # 3. Input configured level
+        self.adapter.android_input_text(str(level))
+        time.sleep(0.5)
+
+        # 4. ENTER to confirm
+        self.adapter.android_keyevent(66)
+        time.sleep(1.0)
+
+        # 5. Verify return to MONSTER_SEARCH_BASE
+        verify_screenshot = self._capture_screenshot()
+        state, _ = self._detect_state(verify_screenshot)
+        if state != MonsterGameState.MONSTER_SEARCH_BASE:
+            print(f"[MonsterTask] Level input did not return to MONSTER_SEARCH_BASE: {state.value}")
+            return False
+
+        # 6. Update current_level only after verified return
+        self.current_level = level
+        return True
 
     def _click_go(self):
         """Click Go button."""
