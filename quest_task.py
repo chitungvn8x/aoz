@@ -35,6 +35,16 @@ from typing import Optional, Tuple, List
 
 from aooutils.Navigator import Frame
 
+# Emergency infinite-loop safety guard.
+# This is NOT a business reward limit.
+# Normal Growth completion is determined ONLY by:
+#   Claim count == 0 AND gift count == 0
+# Current known legitimate workload ceiling:
+#   Construction Quest: ~18 claims, Armaments Quest: ~14, Other: ~10
+#   Total ~42 claims + group transitions.
+# 200 is a conservative technical ceiling well above legitimate workload.
+GROWTH_LOOP_MAX = 200
+
 
 class QuestResult(Enum):
     """Terminal results for the Quest task (Slices 1-3)."""
@@ -46,6 +56,10 @@ class QuestResult(Enum):
     QUEST_NOT_OPENED = "QUEST_NOT_OPENED"
     UNKNOWN_STATE = "UNKNOWN_STATE"
     SLICE3_GROWTH_CLAIM_DETECTED = "SLICE3_GROWTH_CLAIM_DETECTED"
+    GROWTH_COMPLETE = "GROWTH_COMPLETE"
+    GROWTH_LOOP_EXCEEDED = "GROWTH_LOOP_EXCEEDED"
+    GROWTH_EXPAND_FAILED = "GROWTH_EXPAND_FAILED"
+    GROWTH_STATE_LOST = "GROWTH_STATE_LOST"
 
 
 class QuestGameState(Enum):
@@ -895,32 +909,30 @@ class QuestTask:
                 print("[QuestTask] QUEST_DAILY not visible after chest click")
                 return False, False
 
-    def _run_slice3_growth_quest(self) -> bool:
+    def _run_slice3_growth_quest(self) -> QuestResult:
         """
-        Slice 3: Navigate from QUEST_DAILY to Growth Quest and detect Claim button.
+        Slice 3: Growth Quest processing with claim loop.
 
         Flow:
         1. Verify QUEST_DAILY
         2. Detect GROWTH_TAB_ACTION
-        3. Click Growth Quest tab
+        3. Click Growth Quest tab exactly once
         4. Verify QUEST_GROWTH
-        5. Detect gift icons (GROWTH_GROUP_HAS_REWARD)
-        6. Click first gift icon
-        7. Verify QUEST_GROWTH remains
-        8. Detect GROWTH_CLAIM_ACTION
-        9. STOP (do not click Claim)
+        5. Phase A: Process current expanded group (claim all visible rewards)
+        6. Phase B: If group finished, check for next gift, expand, repeat
+        7. Loop guard prevents infinite clicking
 
         Returns:
-            True if Slice 3 transition successful, False otherwise
+            QuestResult terminal state
         """
-        print("[QuestTask] Starting Slice 3: Growth Quest transition")
+        print("[QuestTask] Starting Slice 3: Growth Quest processing")
 
         # Step 1: Verify QUEST_DAILY
         screenshot = self._capture_screenshot()
         quest_daily_detected, score = self.detector.detect_quest_daily(screenshot)
         if not quest_daily_detected:
             print("[QuestTask] Entry state is not QUEST_DAILY")
-            return False
+            return QuestResult.TRANSITION_FAILED
         print(f"[QuestTask] QUEST_DAILY verified (score={score:.4f})")
 
         # Step 2: Detect GROWTH_TAB_ACTION
@@ -928,7 +940,7 @@ class QuestTask:
         tab_detected, tab_score, tab_box = self.detector.detect_growth_tab_action(screenshot)
         if not tab_detected or tab_box is None:
             print("[QuestTask] GROWTH_TAB_ACTION not detected")
-            return False
+            return QuestResult.TRANSITION_FAILED
 
         tab_center = ((tab_box[0] + tab_box[2]) // 2, (tab_box[1] + tab_box[3]) // 2)
         print(f"[QuestTask] GROWTH_TAB_ACTION detected (score={tab_score:.4f}, box={tab_box})")
@@ -944,56 +956,84 @@ class QuestTask:
         growth_detected, growth_score = self.detector.detect_quest_growth(screenshot)
         if not growth_detected:
             print("[QuestTask] QUEST_GROWTH not detected after tab click")
-            return False
+            return QuestResult.TRANSITION_FAILED
         print(f"[QuestTask] QUEST_GROWTH verified (score={growth_score:.4f})")
 
-        # Step 5: Detect gift icons
-        print("[QuestTask] Detecting GROWTH_GROUP_HAS_REWARD (gift icons)...")
-        gift_matches = self.detector.detect_growth_group_has_reward(screenshot)
-        if not gift_matches:
-            print("[QuestTask] No gift icons detected - no visible Growth reward group")
-            return False
+        # Step 5: Growth claim loop
+        # The game auto-expands the first group, so we enter Phase A directly.
+        claim_click_count = 0
+        gift_click_count = 0
+        loop_iterations = 0
 
-        print(f"[QuestTask] Found {len(gift_matches)} gift icon(s)")
-        for i, match in enumerate(gift_matches):
-            print(f"  Gift {i}: score={match.score:.4f}, box={match.box}, center={match.center}")
+        while loop_iterations < GROWTH_LOOP_MAX:
+            loop_iterations += 1
 
-        # Step 6: Select first gift icon (deterministic: top-to-bottom)
-        selected_gift = gift_matches[0]
-        if not selected_gift.center:
-            print("[QuestTask] Selected gift icon has no center")
-            return False
+            # Phase A: Process current expanded group
+            # Fresh detect Claim buttons
+            claim_detected, claim_score, claim_boxes = self.detector.detect_growth_claim_action(screenshot)
 
-        print(f"[QuestTask] Selected gift icon: box={selected_gift.box}, center={selected_gift.center}")
+            if claim_detected and len(claim_boxes) > 0:
+                # Select topmost Claim (first in list, already sorted top-to-bottom)
+                claim_box = claim_boxes[0]
+                claim_center = ((claim_box[0] + claim_box[2]) // 2, (claim_box[1] + claim_box[3]) // 2)
+                print(f"[QuestTask] Claim detected: {len(claim_boxes)} button(s), clicking topmost at {claim_center}")
 
-        # Step 7: Click gift icon (ONE click only)
-        print("[QuestTask] Clicking gift icon to expand group...")
-        self.adapter.click(selected_gift.center[0], selected_gift.center[1])
-        time.sleep(2)
+                # Click Claim exactly once
+                self.adapter.click(claim_center[0], claim_center[1])
+                claim_click_count += 1
+                time.sleep(1)
 
-        # Step 8: Verify QUEST_GROWTH remains
-        screenshot = self._capture_screenshot()
-        growth_still, growth_still_score = self.detector.detect_quest_growth(screenshot)
-        if not growth_still:
-            print("[QuestTask] QUEST_GROWTH not detected after gift click")
-            return False
-        print(f"[QuestTask] QUEST_GROWTH still verified (score={growth_still_score:.4f})")
+                # Fresh screenshot and verify QUEST_GROWTH
+                screenshot = self._capture_screenshot()
+                growth_still, _ = self.detector.detect_quest_growth(screenshot)
+                if not growth_still:
+                    print("[QuestTask] QUEST_GROWTH lost after Claim click")
+                    return QuestResult.GROWTH_STATE_LOST
 
-        # Step 9: Detect GROWTH_CLAIM_ACTION
-        print("[QuestTask] Detecting GROWTH_CLAIM_ACTION (Claim button)...")
-        claim_detected, claim_score, claim_boxes = self.detector.detect_growth_claim_action(screenshot)
+                # Continue loop to re-detect Claims (lower ones shift up)
+                continue
 
-        if not claim_detected:
-            print("[QuestTask] GROWTH_CLAIM_ACTION not detected after group expansion")
-            return False
+            # Phase B: No Claim detected — check if current group is finished
+            # Fresh detect gift icons
+            gift_matches = self.detector.detect_growth_group_has_reward(screenshot)
 
-        print(f"[QuestTask] GROWTH_CLAIM_ACTION detected: {len(claim_boxes)} Claim button(s)")
-        for i, box in enumerate(claim_boxes):
-            print(f"  Claim {i}: box={box}")
+            if not gift_matches:
+                # No more rewards — Growth processing complete
+                print(f"[QuestTask] Growth processing COMPLETE after {claim_click_count} Claims, {gift_click_count} gift clicks")
+                return QuestResult.GROWTH_COMPLETE
 
-        print("[QuestTask] Slice 3 transition SUCCESS")
-        print("[QuestTask] DO NOT CLICK CLAIM - Slice 3 stops here")
-        return True
+            # Click first/topmost remaining gift to expand next group
+            selected_gift = gift_matches[0]
+            if not selected_gift.center:
+                print("[QuestTask] Selected gift icon has no center")
+                return QuestResult.GROWTH_EXPAND_FAILED
+
+            print(f"[QuestTask] Clicking gift icon to expand next group: center={selected_gift.center}")
+            self.adapter.click(selected_gift.center[0], selected_gift.center[1])
+            gift_click_count += 1
+            time.sleep(2)
+
+            # Fresh screenshot and verify QUEST_GROWTH
+            screenshot = self._capture_screenshot()
+            growth_still, _ = self.detector.detect_quest_growth(screenshot)
+            if not growth_still:
+                print("[QuestTask] QUEST_GROWTH lost after gift click")
+                return QuestResult.GROWTH_STATE_LOST
+
+            # Re-detect Claim buttons after expansion
+            claim_detected_after, _, claim_boxes_after = self.detector.detect_growth_claim_action(screenshot)
+            if not claim_detected_after or len(claim_boxes_after) == 0:
+                # No Claim after gift expansion — FAIL CLOSED
+                # Gift click = attempt to expand next group; Claim must appear
+                print("[QuestTask] No Claim after gift expansion — FAIL CLOSED")
+                return QuestResult.GROWTH_EXPAND_FAILED
+
+            # Continue loop to claim the newly expanded group
+            print(f"[QuestTask] Claim detected after expansion: {len(claim_boxes_after)} button(s)")
+
+        # Loop guard exceeded
+        print(f"[QuestTask] Growth loop guard exceeded ({GROWTH_LOOP_MAX} iterations)")
+        return QuestResult.GROWTH_LOOP_EXCEEDED
 
     def run(self) -> Tuple[QuestResult, Optional[DailyChestTarget]]:
         print("[QuestTask] Starting Quest task (Slices 1-3)")
@@ -1058,12 +1098,15 @@ class QuestTask:
 
         print("[QuestTask] Slice 2 complete, QUEST_DAILY restored")
 
-        # Slice 3: Growth Quest transition
-        slice3_success = self._run_slice3_growth_quest()
+        # Slice 3: Growth Quest processing
+        slice3_result = self._run_slice3_growth_quest()
 
-        if not slice3_success:
-            print("[QuestTask] Slice 3 failed")
-            return QuestResult.TRANSITION_FAILED, chest_target
-
-        print("[QuestTask] Slice 3 complete: GROWTH_CLAIM_ACTION detected")
-        return QuestResult.SLICE3_GROWTH_CLAIM_DETECTED, chest_target
+        if slice3_result == QuestResult.GROWTH_COMPLETE:
+            print("[QuestTask] Slice 3 complete: Growth processing finished")
+            return QuestResult.GROWTH_COMPLETE, chest_target
+        elif slice3_result == QuestResult.SLICE3_GROWTH_CLAIM_DETECTED:
+            print("[QuestTask] Slice 3 complete: GROWTH_CLAIM_ACTION detected")
+            return QuestResult.SLICE3_GROWTH_CLAIM_DETECTED, chest_target
+        else:
+            print(f"[QuestTask] Slice 3 failed: {slice3_result.value}")
+            return slice3_result, chest_target
