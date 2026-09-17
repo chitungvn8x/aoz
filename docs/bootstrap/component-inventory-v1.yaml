@@ -1,0 +1,192 @@
+schema: AOZ_COMPONENT_INVENTORY_BOOTSTRAP_V1
+version: 1.0.0
+status: DRAFT_BOOTSTRAP
+agent: aoz-doc-agent
+date: "2026-09-17"
+description: >
+  Draft Component Inventory for AOZ Automation repository.
+  Catalogs all shared modules, adapters, detectors, utilities, and configuration files,
+  including their consumers, observed responsibilities, architectural risks, and possible ownership.
+
+components:
+  - component: LDPlayerAdapter
+    files:
+      - ldplayer_adapter.py
+      - emulator_config.json
+    consumers:
+      - gather_task.py
+      - monster_task.py
+      - read_email_task.py
+      - aooutils/Navigator.py
+      - test_gather_live_transitions.py
+      - test_monster_live_transitions.py
+      - test_read_email_live.py
+      - test_read_email_live_slice2.py
+      - capture_no_troops_template.py
+      - phase1_test.py
+    observed_responsibilities: >
+      Low-level bridge to LDPlayer 9 Android emulator via Win32 ctypes. Discovers LDPlayer main window
+      and child 'RenderWindow' (540x960 Android canvas); captures exact game area without title bar using
+      PrintWindow; performs coordinate translations (game_to_screen, screen_to_game); dispatches mouse
+      clicks, scroll wheel events, and key events (ESC, ENTER, text typing, Ctrl+A key combos); provides
+      LDPlayerWindowWrapper compatibility layer.
+    shared_risk: HIGH
+    tests:
+      - phase1_test.py
+      - test_gather_live_transitions.py
+      - test_monster_live_transitions.py
+      - test_read_email_live.py
+    possible_owner: Infrastructure / Platform Core
+
+  - component: EmulatorAdapterInterface
+    files:
+      - emulator_adapter.py
+    consumers:
+      - ldplayer_adapter.py (subclasses EmulatorAdapter)
+      - phase1_test.py
+      - main.py (planned decoupling)
+    observed_responsibilities: >
+      Defines abstract EmulatorAdapter interface (connect, capture, click, scroll, send_key, focus,
+      get_window_rect, get_screenshot_size) and concrete BlueStacksAdapter based on pywinauto.
+      Decouples automation business logic from specific emulator technology.
+    shared_risk: HIGH
+    tests:
+      - phase1_test.py
+    possible_owner: Infrastructure / Platform Core
+
+  - component: GatherFrame
+    files:
+      - gather_task.py (lines 71-171)
+    consumers:
+      - gather_task.py
+      - monster_task.py
+      - read_email_task.py
+      - test_gather_task.py
+      - test_monster_task.py
+      - test_read_email_task.py
+      - test_gather_live_transitions.py
+      - test_read_email_live_slice2.py
+    observed_responsibilities: >
+      Standard visual frame loader and detector. Loads PNG template image and pickle bounding boxes;
+      extracts reference pattern ROI; performs template matching (cv2.matchTemplate, TM_SQDIFF_NORMED);
+      computes center point of named bounding boxes and invokes adapter.click().
+    shared_risk: HIGH
+    tests:
+      - test_gather_task.py
+      - test_monster_task.py
+      - test_read_email_task.py
+    possible_owner: >
+      Shared Visual / Detection Framework (currently misplaced inside gather_task.py;
+      violates module isolation and creates unwanted coupling between tasks).
+
+  - component: SharedWorldMapAndCityTemplates
+    files:
+      - patterns/Gather/frame_world_map_ready.png
+      - patterns/Gather/frame_world_map_ready.pickle
+      - patterns/Gather/frame_world_map_castle.png
+      - patterns/Gather/frame_world_map_castle.pickle
+      - patterns/Gather/frame_main_city_map_menu.png
+      - patterns/Gather/frame_main_city_map_menu.pickle
+      - patterns/Gather/frame_resource_search.png
+      - patterns/Gather/frame_resource_search.pickle
+    consumers:
+      - gather_task.py
+      - monster_task.py
+      - read_email_task.py
+    observed_responsibilities: >
+      Provides visual templates and normalized bounding box coordinates for shared world navigation
+      (WORLD_MAP_READY radar and castle), city detection (main_city_map_menu), and search panel
+      (resource_search).
+    shared_risk: HIGH
+    tests:
+      - test_gather_task.py
+      - test_monster_task.py
+      - test_read_email_task.py
+    possible_owner: >
+      Shared Visual Assets / Navigation Core (currently stored under patterns/Gather/,
+      creating an artificial dependency of MonsterTask and ReadEmailTask on Gather assets).
+
+  - component: Navigator
+    files:
+      - aooutils/Navigator.py
+      - patterns/Navigator/* (18 template and pickle files)
+    consumers:
+      - main.py (legacy entry point)
+      - navigator_flow_test.py
+      - template_test.py
+    observed_responsibilities: >
+      State graph navigation between top-level UI screens (main_city, my_info, ranking_globe,
+      ranking_nation, event_menu). Implements back-arrow recovery loop (clicking 24, 17 until
+      Main City is detected) and forward navigation by clicking pre-calibrated bounding boxes.
+    shared_risk: HIGH
+    tests:
+      - navigator_flow_test.py
+      - template_test.py
+    possible_owner: Navigation / Automation Core
+
+  - component: LegacyUtils
+    files:
+      - utils.py
+    consumers:
+      - main.py
+      - processRankingPage.py
+      - processAllianceMembersPage.py
+      - nation_ranking_processing.py
+      - aooutils/Navigator.py
+      - aooutils/ocr.py
+      - aooutils/image.py
+    observed_responsibilities: >
+      Monolithic legacy utility library. Provides bounding box coordinate math (get_box_absolute,
+      get_box, is_in_box, get_box_center), template matching (template_match, find_max_pattern),
+      skeleton matching (skeleton_match), text image preprocessing, and pywinauto input wrappers.
+    shared_risk: HIGH
+    tests:
+      - test_main_debug.py
+      - template_test.py
+    possible_owner: Legacy Scraper / Shared Utilities
+
+  - component: OCRSuite
+    files:
+      - aooutils/ocr.py
+    consumers:
+      - processRankingPage.py
+      - processAllianceMembersPage.py
+      - main.py
+    observed_responsibilities: >
+      Domain-specific OCR readers wrapping EasyOCR: ReaderLargeNumbers (battle power, scores, kills),
+      ReaderSmallNumbers (city levels), ReaderText (commander and alliance names), ReaderRank
+      (ranking positions with medal color classification), ReaderAllianceName (parenthesis separation),
+      ReaderMeritProgression, and ReaderLuxuriousness.
+    shared_risk: MEDIUM
+    tests:
+      - Implicitly tested via ranking scraper runs
+    possible_owner: Data Scraper / OCR Engine
+
+  - component: ImageProcessingHelpers
+    files:
+      - aooutils/image.py
+    consumers:
+      - aooutils/ocr.py
+      - aooutils/Navigator.py
+    observed_responsibilities: >
+      Low-level image manipulation: pattern matching (find_max_pattern, find_leftest_pattern),
+      image trimming, grayscale conversion, rescaling, and padding.
+    shared_risk: MEDIUM
+    tests:
+      - Implicitly tested via Navigator and OCR suites
+    possible_owner: Shared Utilities / Vision Core
+
+  - component: ConfigurationStore
+    files:
+      - conf.json
+      - emulator_config.json
+    consumers:
+      - ldplayer_adapter.py
+      - main.py
+      - pocGUI.py
+    observed_responsibilities: >
+      Stores environment and game settings: emulator process name, window title regex, and target
+      nation number.
+    shared_risk: LOW
+    tests: None
+    possible_owner: Infrastructure / Configuration Management

@@ -1,0 +1,177 @@
+schema: AOZ_TERMINOLOGY_ALIAS_REGISTRY_V1
+
+description: >
+  Maps legacy, colloquial, code-level, and alternate terminology to canonical AOZ concepts.
+  Alias presence records historical or syntactic association and does not confirm semantic equivalence.
+  Per Phase 2C authoritative review, RESOURCE_BASE is classified as a documentation-only alias.
+
+aliases:
+  RESOURCE_BASE:
+    alias: RESOURCE_BASE
+    canonical_target: RESOURCE_SEARCH_BASE
+    semantic_relation: DOCUMENTATION_ONLY_TERM
+    context_or_scope: "Historical documentation, draft policies, and legacy notes."
+    evidence: >
+      Systematic ripgrep confirms the literal token RESOURCE_BASE appears zero times in any Python source file
+      across all worktrees. The active, universal code symbol is GameState.RESOURCE_SEARCH_BASE (gather_task.py:40).
+    notes: >
+      Informal documentation shorthand for the world map resource search panel.
+      It is not an independent domain entity or base. Must not be used in code or canonical state machines.
+
+  MAIN_CITY:
+    alias: MAIN_CITY
+    canonical_target: MAIN_CITY_UI
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Task state machines, UI navigation, and operational logs."
+    evidence: >
+      gather_task.py:25 (GameState.MAIN_CITY); read_email_task.py:31 (ReadEmailGameState.MAIN_CITY);
+      AOZ_QUEST/quest_task.py:67 (QuestGameState.MAIN_CITY); patterns/Gather/frame_main_city_map_menu.png.
+    notes: >
+      Refers strictly to the inner home city UI screen view. Distinct from the database account record PLAYER_CITY.
+
+  city:
+    alias: city
+    canonical_target: PLAYER_CITY
+    semantic_relation: CONTEXTUAL_OVERLOAD
+    context_or_scope: "Legacy ranking scraper, SQLite database schema, and alliance member processing."
+    evidence: >
+      insert_rankings_to_db.py:62-85; processAllianceMembersPage.py:59; nation_ranking_processing.py:40.
+    notes: >
+      Represents an individual player account stronghold profile record (level, BP, kills, merit, alliance).
+      Must not be conflated with the operational UI screen MAIN_CITY_UI.
+
+  main_city:
+    alias: main_city
+    canonical_target: MAIN_CITY_UI
+    semantic_relation: CODE_SYMBOL
+    context_or_scope: "aooutils/Navigator.py screen transition graph."
+    evidence: "aooutils/Navigator.py:35 (Frame('main_city', 'event_menu'))."
+    notes: "Legacy lowercase screen key in Navigator transition dictionary."
+
+  world_map:
+    alias: world_map
+    canonical_target: WORLD_MAP_READY
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Automation logs, inline comments, and task documentation."
+    evidence: "gather_task.py:363; monster_task.py:151; read_email_task.py:192."
+    notes: "Colloquial term for the global wilderness map screen."
+
+  resource_search:
+    alias: resource_search
+    canonical_target: RESOURCE_SEARCH_BASE
+    semantic_relation: CODE_SYMBOL
+    context_or_scope: "Visual pattern filenames and helper methods."
+    evidence: "patterns/Gather/frame_resource_search.png; gather_task.py:614."
+    notes: "Underlying visual frame and dialog name for the world map resource search panel."
+
+  email:
+    alias: email
+    canonical_target: IN_GAME_MAIL
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Module and class naming in ReadEmailTask."
+    evidence: "read_email_task.py:1 (class ReadEmailTask)."
+    notes: "Code class name uses 'Email', while in-game HUD and pattern assets use 'mail'."
+
+  mail:
+    alias: mail
+    canonical_target: IN_GAME_MAIL
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "In-game HUD toolbar, pattern filenames, and internal state symbols."
+    evidence: "read_email_task.py:32 (ReadEmailGameState.MAIL_SCREEN); patterns/ReadEmailTask/frame_mail_screen.png."
+    notes: "Direct representation of the in-game mailbox interface."
+
+  gather_formation:
+    alias: gather_formation
+    canonical_target: FORMATION
+    semantic_relation: CODE_SYMBOL
+    context_or_scope: "GatherTask state machine enum."
+    evidence: "gather_task.py:44 (GameState.GATHER_FORMATION)."
+    notes: "Task-specific March formation state for resource dispatch."
+
+  all_queues_busy:
+    alias: all_queues_busy
+    canonical_target: QUEUE_FULL
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Operational logs and error reporting."
+    evidence: "gather_task.py:890-910."
+    notes: "Colloquial phrasing for the Queue Full modal condition."
+
+  no_troops:
+    alias: no_troops
+    canonical_target: NO_TROOPS_AVAILABLE
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Inline comments and unit test fixtures."
+    evidence: "gather_task.py:45; capture_no_troops_template.py:92."
+    notes: "Condition on formation screen showing Recruit button instead of troops."
+
+  human_entry_wait:
+    alias: human_entry_wait
+    canonical_target: HUMAN_ENTRY_WAIT
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Live test policy documentation and test scripts."
+    evidence: ".agents/policies/live-test-policy.md:42-66; test_gather_live_transitions.py:1486."
+    notes: "Passive diagnostic pause protocol allowing manual game client positioning."
+
+  WAITING_USER_ENTRY:
+    alias: WAITING_USER_ENTRY
+    canonical_target: HUMAN_ENTRY_WAIT
+    semantic_relation: CODE_SYMBOL
+    context_or_scope: "Task state policy schema definition."
+    evidence: ".agents/policies/task-state-policy.md:83-97."
+    notes: "Structured state token representing human entry wait."
+
+  SC:
+    alias: SC
+    canonical_target: STRONGEST_COMMANDER
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Player community shorthand and ranking extraction notes."
+    evidence: "main.py:309; Readme.md:124."
+    notes: "Common abbreviation for Strongest Commander tournament."
+
+  void_event:
+    alias: void_event
+    canonical_target: STRONGEST_COMMANDER
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Statistical analysis module for cross-nation warfare."
+    evidence: "void_stats.py:1-120."
+    notes: "Refers specifically to the Void / Kill Event phase of Strongest Commander."
+
+  BP:
+    alias: BP
+    canonical_target: BATTLE_POWER
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Database schemas, OCR readers, and ranking logs."
+    evidence: "insert_rankings_to_db.py:70; processAllianceMembersPage.py:522."
+    notes: "Universal game abbreviation for Battle Power combat strength."
+
+  commander_merit:
+    alias: commander_merit
+    canonical_target: MERIT
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "OCR reader class and ranking processing."
+    evidence: "aooutils/ocr.py:278; main.py:182."
+    notes: "PVP combat casualty score extracted from player profile."
+
+  luxuriousness:
+    alias: luxuriousness
+    canonical_target: LUXURIOUSNESS
+    semantic_relation: CODE_SYMBOL
+    context_or_scope: "OCR reader and profile extraction helper."
+    evidence: "aooutils/ocr.py:448; patterns/Luxuriousness_Large.png."
+    notes: "City cosmetic development score read from player profile."
+
+  guild:
+    alias: guild
+    canonical_target: ALLIANCE
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Generic MMO terminology used colloquially."
+    evidence: "processAllianceMembersPage.py:1."
+    notes: "In-game player association is formally named Alliance."
+
+  server:
+    alias: server
+    canonical_target: NATION
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Emulator configuration and player discussion."
+    evidence: "conf.json; main.py:431."
+    notes: "In-game realm instance is formally named Nation or World."

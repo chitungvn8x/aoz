@@ -1,0 +1,942 @@
+schema: AOZ_STATE_ACTION_INVENTORY_BOOTSTRAP_V1
+version: 1.0.0
+status: DRAFT_BOOTSTRAP
+agent: aoz-doc-agent
+date: "2026-09-17"
+description: >
+  Draft State, Action, and Landmark inventory for AOZ Automation repository.
+  Covers states, state transitions, actions, and visual landmark candidates.
+  Per policy, no landmark is marked USER_CONFIRMED.
+
+states:
+  - candidate_state: MAIN_CITY
+    source_files_and_symbols:
+      - file: aooutils/Navigator.py
+        symbol: frame_main_city
+      - file: gather_task.py
+        symbol: GameState.MAIN_CITY
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.MAIN_CITY
+      - file: monster_task.py
+        symbol: MonsterGameState.MAIN_CITY
+    observed_detection_method: >
+      In Navigator: template match event_menu box in patterns/Navigator/frame_main_city.png
+      or check not has_back_arrow. In GatherTask and ReadEmailTask: template match
+      patterns/Gather/frame_main_city_map_menu.png (bottom-left map button).
+    observed_predecessors:
+      - WORLD_MAP_READY (via castle button)
+      - Any sub-screen with back arrow (via back-arrow loop in Navigator)
+    observed_next_states:
+      - WORLD_MAP_READY (click map button)
+      - MY_INFO (click avatar)
+      - EVENT_MENU (click event icon)
+      - MAIL_SCREEN (click mail icon when badge present)
+    related_task: GatherTask, ReadEmailTask, MonsterTask, Navigator
+    supporting_tests:
+      - test_gather_task.py
+      - test_read_email_task.py
+      - navigator_flow_test.py
+      - template_test.py
+    related_visual_assets:
+      - patterns/Navigator/frame_main_city.png
+      - patterns/Navigator/frame_main_city.pickle
+      - patterns/Gather/frame_main_city_map_menu.png
+      - patterns/Gather/frame_main_city_map_menu.pickle
+      - new_parterns/screen_main_city_mail_badge_01.png
+      - new_parterns/screen_main_city_no_mail_badge_01.png
+    ambiguities: >
+      Two conflicting template matching landmarks exist across modules (event_menu in Navigator
+      vs map_menu in Gather/Email). Also, in MonsterTask, MAIN_CITY is declared in enum but no
+      detector is loaded.
+
+  - candidate_state: WORLD_MAP_READY
+    source_files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.WORLD_MAP_READY
+      - file: monster_task.py
+        symbol: MonsterGameState.WORLD_MAP_READY
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.WORLD_MAP_READY
+    observed_detection_method: >
+      In GatherTask and MonsterTask: composite detection requiring BOTH green radar
+      (patterns/Gather/frame_world_map_ready.png) AND castle (patterns/Gather/frame_world_map_castle.png).
+      In ReadEmailTask: radar alone, but disambiguated by checking MAIN_CITY first.
+    observed_predecessors:
+      - MAIN_CITY (click map button)
+      - RESOURCE_SEARCH_BASE (ESC)
+      - QUEUE_FULL (ESC / corner click)
+      - GATHER_FORMATION (Set Out dispatch or ESC recovery on no troops)
+      - MAIL_SCREEN (ESC)
+    observed_next_states:
+      - RESOURCE_SEARCH_BASE (click green radar)
+      - MAIL_SCREEN (click mail icon)
+      - MAIN_CITY (click castle button)
+    related_task: GatherTask, MonsterTask, ReadEmailTask
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+      - test_read_email_task.py
+    related_visual_assets:
+      - patterns/Gather/frame_world_map_ready.png
+      - patterns/Gather/frame_world_map_ready.pickle
+      - patterns/Gather/frame_world_map_castle.png
+      - patterns/Gather/frame_world_map_castle.pickle
+      - new_parterns/screen_world_map_ready_01.png
+      - new_parterns/screen_world_map_mail_badge_01.png
+    ambiguities: >
+      ReadEmailTask does not use composite detection (castle landmark is omitted), relying
+      instead on detection order.
+
+  - candidate_state: RESOURCE_SEARCH_BASE
+    source_files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_SEARCH_BASE
+      - file: monster_task.py
+        symbol: MonsterGameState.RESOURCE_SEARCH_BASE
+    observed_detection_method: >
+      Template match patterns/Gather/frame_resource_search.png with normalized threshold <= 0.15.
+    observed_predecessors:
+      - WORLD_MAP_READY (click green radar)
+    observed_next_states:
+      - RESOURCE_ACTION_MENU (Go click when target found)
+      - RESOURCE_SEARCH_FAILED (Go click when target not found)
+      - MONSTER_SEARCH_BASE (click Monster Report tab)
+      - WORLD_MAP_READY (ESC)
+    related_task: GatherTask, MonsterTask
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+    related_visual_assets:
+      - patterns/Gather/frame_resource_search.png
+      - patterns/Gather/frame_resource_search.pickle
+      - new_parterns/screen_resource_search_01.png
+    ambiguities: >
+      Requires clean-base guard (waiting for previous Search Failed overlay to clear) before Go click.
+
+  - candidate_state: RESOURCE_SEARCH_FAILED
+    source_files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_SEARCH_FAILED
+    observed_detection_method: >
+      Template match patterns/Gather/frame_resource_search_failed.png.
+    observed_predecessors:
+      - RESOURCE_SEARCH_BASE (after Go click)
+    observed_next_states:
+      - RESOURCE_SEARCH_BASE (after clicking level decrease and waiting for clean base)
+    related_task: GatherTask
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    related_visual_assets:
+      - patterns/Gather/frame_resource_search_failed.png
+      - patterns/Gather/frame_resource_search_failed.pickle
+      - new_parterns/screen_resource_search_failed_01.png
+      - new_parterns/screen_resource_search_failed_02.png
+    ambiguities: >
+      Overlay banner is transient; polling must track best score over a window to detect.
+
+  - candidate_state: RESOURCE_ACTION_MENU
+    source_files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_ACTION_MENU
+    observed_detection_method: >
+      Template match patterns/Gather/frame_resource_action_menu.png (or frame_action_menu_gather.png).
+    observed_predecessors:
+      - RESOURCE_SEARCH_BASE (after Go click when tile found)
+    observed_next_states:
+      - GATHER_FORMATION (after double Gather click)
+      - QUEUE_FULL (if march queue limit reached)
+      - NO_TROOPS_AVAILABLE (if troops depleted)
+    related_task: GatherTask
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    related_visual_assets:
+      - patterns/Gather/frame_resource_action_menu.png
+      - patterns/Gather/frame_action_menu_gather.png
+      - new_parterns/screen_resource_action_menu_01.png
+    ambiguities: >
+      Requires double-click routine with verification between clicks to ensure formation screen opens.
+
+  - candidate_state: GATHER_FORMATION
+    source_files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.GATHER_FORMATION
+    observed_detection_method: >
+      Template match patterns/Gather/frame_gather_formation.png.
+    observed_predecessors:
+      - RESOURCE_ACTION_MENU (after Gather clicks)
+    observed_next_states:
+      - WORLD_MAP_READY (after clicking Set Out)
+      - NO_TROOPS_AVAILABLE (if Recruit landmark detected)
+    related_task: GatherTask
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    related_visual_assets:
+      - patterns/Gather/frame_gather_formation.png
+      - patterns/Gather/frame_gather_formation.pickle
+      - new_parterns/screen_gather_formation_01.png
+    ambiguities: >
+      Can co-occur with NO_TROOPS_AVAILABLE where Recruit button is present instead of sliders.
+
+  - candidate_state: QUEUE_FULL
+    source_files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.QUEUE_FULL
+    observed_detection_method: >
+      Template match patterns/Gather/frame_queue_full.png.
+    observed_predecessors:
+      - RESOURCE_ACTION_MENU
+      - RESOURCE_SEARCH_BASE
+    observed_next_states:
+      - WORLD_MAP_READY (after ESC recovery or corner click fallback)
+    related_task: GatherTask
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    related_visual_assets:
+      - patterns/Gather/frame_queue_full.png
+      - patterns/Gather/frame_queue_full.pickle
+      - new_parterns/screen_queue_full_01.png
+    ambiguities: None
+
+  - candidate_state: NO_TROOPS_AVAILABLE
+    source_files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.NO_TROOPS_AVAILABLE
+    observed_detection_method: >
+      Template match patterns/Gather/frame_no_troops_available.png (Recruit button landmark).
+    observed_predecessors:
+      - GATHER_FORMATION
+      - RESOURCE_ACTION_MENU
+    observed_next_states:
+      - WORLD_MAP_READY (after ESC recovery or corner click fallback)
+    related_task: GatherTask
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - capture_no_troops_template.py
+    related_visual_assets:
+      - patterns/Gather/frame_no_troops_available.png
+      - patterns/Gather/frame_no_troops_available.pickle
+      - new_parterns/screen_no_troops_available_01.png
+      - new_parterns/screen_no_troops_available_02.png
+    ambiguities: >
+      Must NOT click Recruit or Set Out; immediately recovers to WORLD_MAP_READY via ESC.
+
+  - candidate_state: MONSTER_SEARCH_BASE
+    source_files_and_symbols:
+      - file: monster_task.py
+        symbol: MonsterGameState.MONSTER_SEARCH_BASE
+    observed_detection_method: >
+      Template match patterns/Monster/frame_monster_search_base.png (Auto-Kill landmark).
+    observed_predecessors:
+      - RESOURCE_SEARCH_BASE (after selecting Monster Report)
+    observed_next_states:
+      - MONSTER_SEARCH_FOUND (after Go click)
+      - MONSTER_SEARCH_BASE (retry after decreasing level)
+    related_task: MonsterTask
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_live_transitions.py
+    related_visual_assets:
+      - patterns/Monster/frame_monster_search_base.png
+      - patterns/Monster/frame_monster_search_base.pickle
+      - new_parterns/screen_monster_search_base_01.png
+    ambiguities: >
+      Reuses bounding box definitions from patterns/Gather/frame_resource_search.pickle.
+
+  - candidate_state: MONSTER_SEARCH_FOUND
+    source_files_and_symbols:
+      - file: monster_task.py
+        symbol: MonsterGameState.MONSTER_SEARCH_FOUND
+    observed_detection_method: >
+      Template match patterns/Monster/frame_monster_search_found.png (yellow indicator pointer/arrow).
+    observed_predecessors:
+      - MONSTER_SEARCH_BASE (after Go click)
+    observed_next_states:
+      - Terminal in Slice 1 (future slice: MONSTER_ACTION_MENU)
+    related_task: MonsterTask
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_live_transitions.py
+    related_visual_assets:
+      - patterns/Monster/frame_monster_search_found.png
+      - patterns/Monster/frame_monster_search_found.pickle
+      - new_parterns/screen_monster_search_found_01.png
+      - new_parterns/screen_monster_search_found_02.png
+    ambiguities: None
+
+  - candidate_state: MONSTER_ACTION_MENU
+    source_files_and_symbols:
+      - file: test_monster_task.py
+        symbol: test_monster_search_found_negative:monster_action_menu
+    observed_detection_method: >
+      Template match against new_parterns/screen_monster_action_menu_01.png (candidate asset).
+    observed_predecessors:
+      - MONSTER_SEARCH_FOUND
+    observed_next_states:
+      - MONSTER_FORMATION / Attack
+    related_task: MonsterTask (future slice)
+    supporting_tests:
+      - test_monster_task.py (negative test)
+    related_visual_assets:
+      - new_parterns/screen_monster_action_menu_01.png
+    ambiguities: >
+      Candidate state only; not yet in MonsterGameState enum in production code.
+
+  - candidate_state: MAIL_SCREEN
+    source_files_and_symbols:
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.MAIL_SCREEN
+    observed_detection_method: >
+      Template match patterns/ReadEmailTask/frame_mail_screen.png (landmark 'System').
+    observed_predecessors:
+      - MAIN_CITY (click mail icon)
+      - WORLD_MAP_READY (click mail icon)
+    observed_next_states:
+      - MAIL_SELECTION_MODE (click options dots '...')
+      - MAIN_CITY / WORLD_MAP_READY (ESC when no rewards present)
+    related_task: ReadEmailTask
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live.py
+      - test_read_email_live_slice2.py
+    related_visual_assets:
+      - patterns/ReadEmailTask/frame_mail_screen.png
+      - patterns/ReadEmailTask/frame_mail_screen.pickle
+      - new_parterns/screen_mail_screen_01.png
+    ambiguities: None
+
+  - candidate_state: MAIL_SELECTION_MODE
+    source_files_and_symbols:
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.MAIL_SELECTION_MODE
+    observed_detection_method: >
+      Template match patterns/ReadEmailTask/frame_mail_selection_mode.png (bottom action bar).
+    observed_predecessors:
+      - MAIL_SCREEN (click '...')
+    observed_next_states:
+      - MAIL_ALL_SELECTED (click Select All)
+    related_task: ReadEmailTask
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live_slice2.py
+    related_visual_assets:
+      - patterns/ReadEmailTask/frame_mail_selection_mode.png
+      - patterns/ReadEmailTask/frame_mail_selection_mode.pickle
+      - new_parterns/screen_mail_selection_mode_01.png
+    ambiguities: None
+
+  - candidate_state: MAIL_ALL_SELECTED
+    source_files_and_symbols:
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.MAIL_ALL_SELECTED
+    observed_detection_method: >
+      HSV green checkmark pixel analysis (green_ratio > threshold in checkmark ROI).
+    observed_predecessors:
+      - MAIL_SELECTION_MODE (click Select All)
+    observed_next_states:
+      - CONGRATULATIONS_REWARD (click Read All + Claim All)
+    related_task: ReadEmailTask
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live_slice2.py
+    related_visual_assets:
+      - patterns/ReadEmailTask/frame_mail_green_check.png
+      - patterns/ReadEmailTask/frame_mail_green_check.pickle
+      - new_parterns/screen_mail_all_selected_01.png
+    ambiguities: >
+      Uses color histogram analysis rather than template matching due to gift box false positives.
+
+  - candidate_state: CONGRATULATIONS_REWARD
+    source_files_and_symbols:
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.CONGRATULATIONS_REWARD
+    observed_detection_method: >
+      Template match patterns/ReadEmailTask/frame_mail_congratulations_reward.png.
+    observed_predecessors:
+      - MAIL_ALL_SELECTED (click Read All + Claim All)
+    observed_next_states:
+      - MAIL_SCREEN (modal exit / ESC - unimplemented)
+    related_task: ReadEmailTask
+    supporting_tests:
+      - test_read_email_task.py
+    related_visual_assets:
+      - patterns/ReadEmailTask/frame_mail_congratulations_reward.png
+      - patterns/ReadEmailTask/frame_mail_congratulations_reward.pickle
+      - new_parterns/screen_mail_congratulations_01.png
+    ambiguities: >
+      Exit/closure logic not yet implemented in Slice 3.
+
+  - candidate_state: MY_INFO
+    source_files_and_symbols:
+      - file: aooutils/Navigator.py
+        symbol: frame_my_info
+    observed_detection_method: >
+      Template match patterns/Navigator/frame_my_info.png using ranking ref_box.
+    observed_predecessors:
+      - MAIN_CITY (click my_info avatar)
+    observed_next_states:
+      - RANKING_GLOBE (click ranking button)
+      - MAIN_CITY (back arrow)
+    related_task: Navigator, Legacy Scraper
+    supporting_tests:
+      - navigator_flow_test.py
+      - template_test.py
+    related_visual_assets:
+      - patterns/Navigator/frame_my_info.png
+      - patterns/Navigator/frame_my_info.pickle
+      - new_parterns/screenshot_my_info.png
+    ambiguities: None
+
+  - candidate_state: RANKING_GLOBE
+    source_files_and_symbols:
+      - file: aooutils/Navigator.py
+        symbol: frame_ranking_globe
+    observed_detection_method: >
+      Template match patterns/Navigator/frame_ranking_globe.png using globe_ranking ref_box.
+    observed_predecessors:
+      - MY_INFO (click ranking)
+    observed_next_states:
+      - RANKING_NATION (click nation_ranking)
+      - MY_INFO / MAIN_CITY (back arrow)
+    related_task: Navigator, Legacy Scraper
+    supporting_tests:
+      - navigator_flow_test.py
+      - template_test.py
+    related_visual_assets:
+      - patterns/Navigator/frame_ranking_globe.png
+      - patterns/Navigator/frame_ranking_globe.pickle
+      - new_parterns/game_ranking_globe.png
+    ambiguities: >
+      Template reported partial match failures on varying live screenshots in TEMPLATE_TEST_REPORT.md.
+
+  - candidate_state: RANKING_NATION
+    source_files_and_symbols:
+      - file: aooutils/Navigator.py
+        symbol: frame_ranking_nation
+    observed_detection_method: >
+      Template match patterns/Navigator/frame_ranking_nation.png using nation_ranking ref_box.
+    observed_predecessors:
+      - RANKING_GLOBE (click nation_ranking)
+    observed_next_states:
+      - Ranking category tabs (Commander Power, Kill, Alliance Power, etc.)
+    related_task: Navigator, Legacy Scraper
+    supporting_tests:
+      - FRAME_RANKING_NATION_UPDATE.md
+    related_visual_assets:
+      - patterns/Navigator/frame_ranking_nation.png
+      - patterns/Navigator/frame_ranking_nation.pickle
+      - new_parterns/screen_ranking_nation_01.png
+    ambiguities: None
+
+  - candidate_state: EVENT_MENU
+    source_files_and_symbols:
+      - file: aooutils/Navigator.py
+        symbol: frame_event_menu
+    observed_detection_method: >
+      Template match patterns/Navigator/frame_event_menu.png.
+    observed_predecessors:
+      - MAIN_CITY (click event_menu)
+    observed_next_states:
+      - MAIN_CITY (back arrow / ESC)
+    related_task: Navigator
+    supporting_tests: None
+    related_visual_assets:
+      - patterns/Navigator/frame_event_menu.png
+      - patterns/Navigator/frame_event_menu.pickle
+      - new_parterns/frame_event_menu.png
+    ambiguities: >
+      Template remains in 536x927 resolution; not yet updated to 540x960.
+
+actions:
+  - candidate_action: OPEN_WORLD_MAP
+    implementation_symbol: gather_task.GatherTask._ensure_world_map
+    valid_source_state_if_supported: MAIN_CITY
+    expected_result_if_supported: WORLD_MAP_READY
+    interaction_type: Click
+    task_owner: GatherTask
+    shared_dependencies: ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    ambiguities: Uses hardcoded coordinate click (50, 620) in gather_task.py:589.
+
+  - candidate_action: OPEN_RESOURCE_SEARCH
+    implementation_symbol: gather_task.GatherTask._open_resource_search
+    valid_source_state_if_supported: WORLD_MAP_READY
+    expected_result_if_supported: RESOURCE_SEARCH_BASE
+    interaction_type: Click
+    task_owner: GatherTask (reused by MonsterTask)
+    shared_dependencies:
+      - patterns/Gather/frame_world_map_ready.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+    ambiguities: None
+
+  - candidate_action: SELECT_RESOURCE_TYPE
+    implementation_symbol: gather_task.GatherTask._select_resource_type
+    valid_source_state_if_supported: RESOURCE_SEARCH_BASE
+    expected_result_if_supported: Selected resource tab highlighted
+    interaction_type: Click
+    task_owner: GatherTask
+    shared_dependencies:
+      - patterns/Gather/frame_resource_search.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    ambiguities: None
+
+  - candidate_action: RESET_RESOURCE_LEVEL
+    implementation_symbol: gather_task.GatherTask._reset_level_to_max
+    valid_source_state_if_supported: RESOURCE_SEARCH_BASE
+    expected_result_if_supported: Search level set to 6
+    interaction_type: Repeated Clicks (up to 5x on level_increase)
+    task_owner: GatherTask
+    shared_dependencies:
+      - patterns/Gather/frame_resource_search.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    ambiguities: Uses repeated relative clicks instead of direct text input.
+
+  - candidate_action: SEARCH_GO
+    implementation_symbol: gather_task.GatherTask._click_go
+    valid_source_state_if_supported: RESOURCE_SEARCH_BASE / MONSTER_SEARCH_BASE
+    expected_result_if_supported: RESOURCE_ACTION_MENU, RESOURCE_SEARCH_FAILED, or MONSTER_SEARCH_FOUND
+    interaction_type: Click
+    task_owner: GatherTask / MonsterTask
+    shared_dependencies:
+      - patterns/Gather/frame_resource_search.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+    ambiguities: Clean-base guard required before clicking Go.
+
+  - candidate_action: DECREASE_SEARCH_LEVEL
+    implementation_symbol: gather_task.GatherTask._click_level_decrease
+    valid_source_state_if_supported: RESOURCE_SEARCH_BASE / MONSTER_SEARCH_BASE
+    expected_result_if_supported: Target search level decremented by 1
+    interaction_type: Click
+    task_owner: GatherTask / MonsterTask
+    shared_dependencies:
+      - patterns/Gather/frame_resource_search.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+    ambiguities: None
+
+  - candidate_action: GATHER_RESOURCE_CLICK
+    implementation_symbol: gather_task.GatherTask._click_gather
+    valid_source_state_if_supported: RESOURCE_ACTION_MENU
+    expected_result_if_supported: GATHER_FORMATION or QUEUE_FULL
+    interaction_type: Double Click (click gather, verify action menu, click gather again)
+    task_owner: GatherTask
+    shared_dependencies:
+      - patterns/Gather/frame_resource_action_menu.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    ambiguities: Double click is required because first click focuses the tile.
+
+  - candidate_action: DISPATCH_MARCH_SET_OUT
+    implementation_symbol: gather_task.GatherTask._click_set_out
+    valid_source_state_if_supported: GATHER_FORMATION
+    expected_result_if_supported: WORLD_MAP_READY
+    interaction_type: Click
+    task_owner: GatherTask
+    shared_dependencies:
+      - patterns/Gather/frame_gather_formation.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    ambiguities: Must be preceded by NO_TROOPS_AVAILABLE check.
+
+  - candidate_action: RECOVER_QUEUE_FULL
+    implementation_symbol: gather_task.GatherTask._handle_queue_full
+    valid_source_state_if_supported: QUEUE_FULL
+    expected_result_if_supported: WORLD_MAP_READY
+    interaction_type: Key ESC, fallback Click (10, 10)
+    task_owner: GatherTask
+    shared_dependencies: ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    ambiguities: None
+
+  - candidate_action: RECOVER_NO_TROOPS
+    implementation_symbol: gather_task.GatherTask._handle_no_troops
+    valid_source_state_if_supported: NO_TROOPS_AVAILABLE
+    expected_result_if_supported: WORLD_MAP_READY
+    interaction_type: Key ESC, fallback Click (10, 10)
+    task_owner: GatherTask
+    shared_dependencies: ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    ambiguities: None
+
+  - candidate_action: SELECT_MONSTER_REPORT
+    implementation_symbol: monster_task.MonsterTask._select_monster_report
+    valid_source_state_if_supported: RESOURCE_SEARCH_BASE
+    expected_result_if_supported: MONSTER_SEARCH_BASE
+    interaction_type: Click
+    task_owner: MonsterTask
+    shared_dependencies: ldplayer_adapter.LDPlayerAdapter
+    supporting_tests: test_monster_task.py
+    ambiguities: Uses hardcoded pixel coordinate (200, 100) in monster_task.py:249.
+
+  - candidate_action: INPUT_MONSTER_LEVEL
+    implementation_symbol: monster_task.MonsterTask._set_level
+    valid_source_state_if_supported: MONSTER_SEARCH_BASE
+    expected_result_if_supported: Desired level entered in search bar
+    interaction_type: Click, Keyboard (ctrl+a, type text, Enter)
+    task_owner: MonsterTask
+    shared_dependencies:
+      - patterns/Gather/frame_resource_search.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests: test_monster_task.py
+    ambiguities: Reuses bounding boxes from Gather patterns.
+
+  - candidate_action: OPEN_MAIL_SCREEN
+    implementation_symbol: read_email_task.ReadEmailTask._click_mail
+    valid_source_state_if_supported: MAIN_CITY / WORLD_MAP_READY
+    expected_result_if_supported: MAIL_SCREEN
+    interaction_type: Click
+    task_owner: ReadEmailTask
+    shared_dependencies:
+      - patterns/ReadEmailTask/frame_mail_icon.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live.py
+    ambiguities: None
+
+  - candidate_action: ENTER_MAIL_SELECTION_MODE
+    implementation_symbol: read_email_task.ReadEmailTask._click_dots
+    valid_source_state_if_supported: MAIL_SCREEN
+    expected_result_if_supported: MAIL_SELECTION_MODE
+    interaction_type: Click
+    task_owner: ReadEmailTask
+    shared_dependencies:
+      - patterns/ReadEmailTask/frame_mail_dots_button.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live_slice2.py
+    ambiguities: None
+
+  - candidate_action: SELECT_ALL_MAILS
+    implementation_symbol: read_email_task.ReadEmailTask._click_select_all
+    valid_source_state_if_supported: MAIL_SELECTION_MODE
+    expected_result_if_supported: MAIL_ALL_SELECTED
+    interaction_type: Click
+    task_owner: ReadEmailTask
+    shared_dependencies:
+      - patterns/ReadEmailTask/frame_mail_select_all.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live_slice2.py
+    ambiguities: None
+
+  - candidate_action: CLAIM_ALL_REWARDS
+    implementation_symbol: read_email_task.ReadEmailTask._click_read_all_claim_all
+    valid_source_state_if_supported: MAIL_ALL_SELECTED
+    expected_result_if_supported: CONGRATULATIONS_REWARD
+    interaction_type: Click
+    task_owner: ReadEmailTask
+    shared_dependencies:
+      - patterns/ReadEmailTask/frame_mail_read_all_claim_all.pickle
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests: test_read_email_task.py
+    ambiguities: Modal closure following reward claiming is not yet implemented.
+
+  - candidate_action: NAVIGATE_BACK_TO_MAIN_CITY
+    implementation_symbol: aooutils.Navigator.Navigator.go_to_main_city
+    valid_source_state_if_supported: Any non-Main City screen with back arrow
+    expected_result_if_supported: main_city
+    interaction_type: Repeated Clicks on (24, 17)
+    task_owner: Navigator
+    shared_dependencies:
+      - patterns/Navigator/back_arrow_pattern.png
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests: navigator_flow_test.py
+    ambiguities: Hardcoded click coordinate (24, 17) in Navigator.py:52.
+
+landmarks:
+  - asset_path: patterns/Gather/frame_world_map_ready.png
+    code_references:
+      - gather_task.py:206
+      - monster_task.py:86
+      - read_email_task.py:169
+    task: GatherTask, MonsterTask, ReadEmailTask
+    apparent_target_state: WORLD_MAP_READY
+    observed_purpose: Detects green radar / search icon on world map
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Gather/frame_world_map_castle.png
+    code_references:
+      - gather_task.py:228
+      - monster_task.py:110
+    task: GatherTask, MonsterTask
+    apparent_target_state: WORLD_MAP_READY
+    observed_purpose: Detects player castle on world map; composite element to reject Main City false positives
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Gather/frame_main_city_map_menu.png
+    code_references:
+      - gather_task.py:221
+      - read_email_task.py:163
+    task: GatherTask, ReadEmailTask
+    apparent_target_state: MAIN_CITY
+    observed_purpose: Detects bottom-left map menu button on Main City screen
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Gather/frame_resource_search.png
+    code_references:
+      - gather_task.py:207
+      - monster_task.py:86
+    task: GatherTask, MonsterTask
+    apparent_target_state: RESOURCE_SEARCH_BASE
+    observed_purpose: Detects resource search panel; contains bounding boxes for resources and level
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Gather/frame_resource_search_failed.png
+    code_references:
+      - gather_task.py:209
+    task: GatherTask
+    apparent_target_state: RESOURCE_SEARCH_FAILED
+    observed_purpose: Detects notification banner when search level yields no results
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Gather/frame_resource_action_menu.png
+    code_references:
+      - gather_task.py:208
+    task: GatherTask
+    apparent_target_state: RESOURCE_ACTION_MENU
+    observed_purpose: Detects circular action menu on world map tile with Gather button
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Gather/frame_queue_full.png
+    code_references:
+      - gather_task.py:210
+    task: GatherTask
+    apparent_target_state: QUEUE_FULL
+    observed_purpose: Detects queue full modal notification
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Gather/frame_gather_formation.png
+    code_references:
+      - gather_task.py:211
+    task: GatherTask
+    apparent_target_state: GATHER_FORMATION
+    observed_purpose: Detects gather formation screen; box set_out used to dispatch march
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Gather/frame_no_troops_available.png
+    code_references:
+      - gather_task.py:235
+      - capture_no_troops_template.py:92
+    task: GatherTask
+    apparent_target_state: NO_TROOPS_AVAILABLE
+    observed_purpose: Detects Recruit button on formation screen, signaling no troops available
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Monster/frame_monster_search_base.png
+    code_references:
+      - monster_task.py:95
+    task: MonsterTask
+    apparent_target_state: MONSTER_SEARCH_BASE
+    observed_purpose: Detects monster search panel via Auto-Kill landmark
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Monster/frame_monster_search_found.png
+    code_references:
+      - monster_task.py:102
+    task: MonsterTask
+    apparent_target_state: MONSTER_SEARCH_FOUND
+    observed_purpose: Detects yellow pointer/arrow on world map indicating monster found
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_badge.png
+    code_references:
+      - read_email_task.py:123
+    task: ReadEmailTask
+    apparent_target_state: MAIN_CITY / WORLD_MAP_READY
+    observed_purpose: Detects red unread notification badge on mail icon
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_icon.png
+    code_references:
+      - read_email_task.py:123
+    task: ReadEmailTask
+    apparent_target_state: MAIN_CITY / WORLD_MAP_READY
+    observed_purpose: Locates mail icon for click action
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_screen.png
+    code_references:
+      - read_email_task.py:123
+    task: ReadEmailTask
+    apparent_target_state: MAIL_SCREEN
+    observed_purpose: Detects in-game mailbox screen via 'System' landmark
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_reward_gift.png
+    code_references:
+      - read_email_task.py:155
+    task: ReadEmailTask
+    apparent_target_state: MAIL_SCREEN
+    observed_purpose: Detects gift icon in mail row for reward gate validation
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_dots_button.png
+    code_references:
+      - read_email_task.py:133
+    task: ReadEmailTask
+    apparent_target_state: MAIL_SCREEN
+    observed_purpose: Locates '...' options dots button to enter selection mode
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_selection_mode.png
+    code_references:
+      - read_email_task.py:133
+    task: ReadEmailTask
+    apparent_target_state: MAIL_SELECTION_MODE
+    observed_purpose: Detects bottom action bar in email selection mode
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_select_all.png
+    code_references:
+      - read_email_task.py:134
+    task: ReadEmailTask
+    apparent_target_state: MAIL_SELECTION_MODE
+    observed_purpose: Locates Select All button
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_green_check.png
+    code_references:
+      - read_email_task.py:134, 230
+    task: ReadEmailTask
+    apparent_target_state: MAIL_ALL_SELECTED
+    observed_purpose: Defines ROI for HSV green checkmark ratio analysis
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_read_all_claim_all.png
+    code_references:
+      - read_email_task.py:144
+    task: ReadEmailTask
+    apparent_target_state: MAIL_ALL_SELECTED
+    observed_purpose: Locates Read All + Claim All button
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/ReadEmailTask/frame_mail_congratulations_reward.png
+    code_references:
+      - read_email_task.py:144
+    task: ReadEmailTask
+    apparent_target_state: CONGRATULATIONS_REWARD
+    observed_purpose: Detects reward confirmation modal ('Congratulations, you got')
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Navigator/back_arrow_pattern.png
+    code_references:
+      - aooutils/Navigator.py:51
+    task: Navigator
+    apparent_target_state: Non-Main City screen
+    observed_purpose: Detects back arrow to navigate back to Main City
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Navigator/frame_main_city.png
+    code_references:
+      - aooutils/Navigator.py:35
+    task: Navigator
+    apparent_target_state: main_city
+    observed_purpose: Detects main city screen using event_menu ref_box
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Navigator/frame_my_info.png
+    code_references:
+      - aooutils/Navigator.py:36
+    task: Navigator
+    apparent_target_state: my_info
+    observed_purpose: Detects my info screen using ranking ref_box
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Navigator/frame_ranking_globe.png
+    code_references:
+      - aooutils/Navigator.py:37
+    task: Navigator
+    apparent_target_state: ranking_globe
+    observed_purpose: Detects global ranking screen using globe_ranking ref_box
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Navigator/frame_ranking_nation.png
+    code_references:
+      - aooutils/Navigator.py:38
+    task: Navigator
+    apparent_target_state: ranking_nation
+    observed_purpose: Detects nation ranking screen using nation_ranking ref_box
+    evidence_level: LANDMARK_CANDIDATE
+
+  - asset_path: patterns/Navigator/frame_event_menu.png
+    code_references:
+      - aooutils/Navigator.py:39
+    task: Navigator
+    apparent_target_state: event_menu
+    observed_purpose: Detects event menu screen
+    evidence_level: OBSERVED_ASSET
+
+  - asset_path: patterns/nation_ranking_commander_power.png
+    code_references:
+      - main.py:180
+    task: NationRankingScraper (Legacy)
+    apparent_target_state: Commander Power tab
+    observed_purpose: Tab template matching in nation rankings
+    evidence_level: OBSERVED_ASSET
+
+  - asset_path: patterns/alliance_members_frame.png
+    code_references:
+      - processAllianceMembersPage.py:93
+    task: NationRankingScraper (Legacy)
+    apparent_target_state: Alliance members page
+    observed_purpose: Detects alliance members list
+    evidence_level: OBSERVED_ASSET
+
+  - asset_path: patterns/Luxuriousness_Large.png
+    code_references:
+      - aooutils/ocr.py:452
+    task: NationRankingScraper (Legacy)
+    apparent_target_state: City info frame
+    observed_purpose: Locates luxuriousness score on player city panel
+    evidence_level: OBSERVED_ASSET
+
+  - asset_path: new_parterns/screen_quest_daily_reward_available_01.png
+    code_references: []
+    task: Quest Subsystem (Unimplemented)
+    apparent_target_state: Daily Quest screen
+    observed_purpose: Screenshot of daily quest panel showing available rewards
+    evidence_level: OBSERVED_ASSET
+
+  - asset_path: new_parterns/screen_monster_action_menu_01.png
+    code_references:
+      - test_monster_task.py:216
+    task: MonsterTask (future slice)
+    apparent_target_state: MONSTER_ACTION_MENU
+    observed_purpose: Screenshot of circular action menu for monster attack/rally
+    evidence_level: OBSERVED_ASSET

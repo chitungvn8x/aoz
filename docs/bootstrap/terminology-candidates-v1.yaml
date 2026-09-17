@@ -1,0 +1,575 @@
+schema: AOZ_TERMINOLOGY_CANDIDATES_BOOTSTRAP_V1
+version: 1.0.0
+status: DRAFT_BOOTSTRAP
+agent: aoz-doc-agent
+date: "2026-09-17"
+description: >
+  Draft terminology discovery inventory for AOZ Automation repository.
+  Contains domain terms, code symbols, observed variants, classifications, and potential conflicts.
+  Per policy, no candidate is marked CONFIRMED.
+
+terms:
+  - term: MAIN_CITY
+    observed_variants:
+      - MAIN_CITY
+      - main_city
+      - Main_city
+      - Main City
+      - game_main_city
+    files_and_symbols:
+      - file: aooutils/Navigator.py
+        symbol: frame_main_city
+      - file: aooutils/Navigator.py
+        symbol: Navigator.go_to_main_city
+      - file: gather_task.py
+        symbol: GameState.MAIN_CITY
+      - file: gather_task.py
+        symbol: GatherResult.MAIN_CITY_UNREACHABLE
+      - file: gather_task.py
+        symbol: GatherTask._load_main_city_frame
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.MAIN_CITY
+      - file: monster_task.py
+        symbol: MonsterGameState.MAIN_CITY
+      - file: monster_task.py
+        symbol: MonsterResult.MAIN_CITY_UNREACHABLE
+      - file: patterns/Navigator/frame_main_city.png
+        symbol: ref_box:event_menu
+      - file: patterns/Gather/frame_main_city_map_menu.png
+        symbol: ref_box:map_menu
+      - file: new_parterns/screen_main_city_mail_badge_01.png
+        symbol: asset
+    apparent_meaning: >
+      Primary game view displaying internal city infrastructure, buildings, bottom HUD toolbar,
+      and map switch button. In legacy scraping modules, 'city' also refers to an individual
+      player's account/city record in nation ranking databases.
+    evidence: >
+      Navigator.py:35 defines frame_main_city using event_menu landmark; gather_task.py:221
+      and read_email_task.py:163 define main_city using main_city_map_menu landmark.
+      insert_rankings_to_db.py defines city as a database entity representing a player stronghold.
+    classification: MULTIPLE_INTERPRETATIONS
+    possible_conflicts: >
+      1. UI detection conflict: Navigator detects main_city via event_menu or absence of back arrow;
+         GatherTask and ReadEmailTask detect it via main_city_map_menu (map button).
+      2. Domain concept conflict: Home city UI view vs player stronghold data record in rankings/DB.
+    canonical_candidate_if_obvious: null
+
+  - term: RESOURCE_BASE
+    observed_variants:
+      - RESOURCE_BASE
+      - resource_base
+      - RESOURCE_SEARCH_BASE
+      - resource_search
+    files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_SEARCH_BASE
+      - file: gather_task.py
+        symbol: GatherTask._wait_for_clean_resource_search_base
+      - file: monster_task.py
+        symbol: MonsterGameState.RESOURCE_SEARCH_BASE
+      - file: patterns/Gather/frame_resource_search.png
+        symbol: asset
+      - file: new_parterns/screen_resource_search_01.png
+        symbol: asset
+    apparent_meaning: >
+      The literal symbol RESOURCE_BASE is not present in code. The active code symbol is
+      RESOURCE_SEARCH_BASE, representing the opened resource search UI panel on the world map.
+      RESOURCE_BASE could mean: (A) alias for RESOURCE_SEARCH_BASE panel; (B) physical resource
+      node/base on world map; (C) player base specializing in resources.
+    evidence: >
+      gather_task.py:40 defines GameState.RESOURCE_SEARCH_BASE. patterns/Gather/frame_resource_search.png
+      detects the resource search panel.
+    classification: MULTIPLE_INTERPRETATIONS
+    possible_conflicts: >
+      Ambiguity between search panel UI state and in-game resource tile entity.
+    canonical_candidate_if_obvious: null
+
+  - term: MONSTER_ACTION_MENU
+    observed_variants:
+      - MONSTER_ACTION_MENU
+      - monster_action_menu
+    files_and_symbols:
+      - file: test_monster_task.py
+        symbol: test_monster_search_found_negative:monster_action_menu
+      - file: new_parterns/screen_monster_action_menu_01.png
+        symbol: asset
+    apparent_meaning: >
+      Circular interactive popup menu appearing on world map when a monster is selected/found,
+      offering Attack or Rally options. Analogous to RESOURCE_ACTION_MENU in gathering.
+    evidence: >
+      Referenced as negative validation test input in test_monster_task.py:216; asset exists
+      in new_parterns/screen_monster_action_menu_01.png. Not yet active in monster_task.py Slice 1.
+    classification: SUPPORTED_BY_TEST
+    possible_conflicts: >
+      Not yet present in MonsterGameState enum in production code.
+    canonical_candidate_if_obvious: MONSTER_ACTION_MENU
+
+  - term: QUEUE_FULL
+    observed_variants:
+      - QUEUE_FULL
+      - queue_full
+      - frame_queue_full
+    files_and_symbols:
+      - file: gather_task.py
+        symbol: GatherResult.QUEUE_FULL
+      - file: gather_task.py
+        symbol: GameState.QUEUE_FULL
+      - file: gather_task.py
+        symbol: GatherTask._handle_queue_full
+      - file: patterns/Gather/frame_queue_full.png
+        symbol: asset
+      - file: new_parterns/screen_queue_full_01.png
+        symbol: asset
+      - file: test_gather_task.py
+        symbol: test_queue_full
+    apparent_meaning: >
+      System modal dialog indicating that all fleet march slots/queues are currently dispatched
+      and occupied.
+    evidence: >
+      Defined in gather_task.py:25, 43; recovered via ESC and top-left safe corner fallback (10, 10).
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: QUEUE_FULL
+
+  - term: HUMAN_ENTRY_WAIT
+    observed_variants:
+      - HUMAN_ENTRY_WAIT
+      - human entry wait
+      - WAITING_USER_ENTRY
+    files_and_symbols:
+      - file: .agents/policies/live-test-policy.md
+        symbol: HUMAN ENTRY WAIT
+      - file: .agents/policies/task-state-policy.md
+        symbol: WAITING_USER_ENTRY
+      - file: test_gather_live_transitions.py
+        symbol: test_14_no_troops_available
+      - file: capture_no_troops_template.py
+        symbol: main
+    apparent_meaning: >
+      Operational protocol during controlled live validation where the tool pauses passively
+      without sending input, allowing human operator to manually position the game to required
+      entry state.
+    evidence: >
+      Explicitly documented in live-test-policy.md:42-66 and task-state-policy.md:83-97;
+      practiced in test_gather_live_transitions.py:1486-1500 and capture_no_troops_template.py:5.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: >
+      Forbidden in production automation; restricted to diagnostic and calibration procedures.
+    canonical_candidate_if_obvious: HUMAN_ENTRY_WAIT
+
+  - term: formation
+    observed_variants:
+      - GATHER_FORMATION
+      - gather_formation
+      - monster_formation
+      - Formation
+    files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.GATHER_FORMATION
+      - file: gather_task.py
+        symbol: GatherTask._handle_formation
+      - file: patterns/Gather/frame_gather_formation.png
+        symbol: asset
+      - file: new_parterns/screen_gather_formation_01.png
+        symbol: asset
+      - file: new_parterns/screen_monster_formation_01.png
+        symbol: asset
+      - file: test_monster_task.py
+        symbol: test_monster_search_found_negative:monster_formation
+    apparent_meaning: >
+      March configuration screen where troops, heroes, and commanders are allocated before
+      clicking 'Set Out' to launch the march.
+    evidence: >
+      gather_task.py:44 defines GameState.GATHER_FORMATION; uses box 'set_out' to dispatch.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: >
+      Gather formation vs Monster formation may require different layout templates or presets.
+    canonical_candidate_if_obvious: FORMATION
+
+  - term: search_failed
+    observed_variants:
+      - RESOURCE_SEARCH_FAILED
+      - resource_search_failed
+      - SEARCH_FAILED_DETECTED
+      - search_failed
+    files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_SEARCH_FAILED
+      - file: gather_task.py
+        symbol: GatherTask._handle_search_failed
+      - file: patterns/Gather/frame_resource_search_failed.png
+        symbol: asset
+      - file: new_parterns/screen_resource_search_failed_01.png
+        symbol: asset
+    apparent_meaning: >
+      Notification banner indicating that no resource tile matching the requested search level
+      could be found within the world map search radius.
+    evidence: >
+      gather_task.py:41, 850-862; triggers level decrement and search retry.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: >
+      Resource search failure uses a dedicated overlay template, whereas Monster search failure
+      is inferred via clean-base timeout.
+    canonical_candidate_if_obvious: SEARCH_FAILED
+
+  - term: resource_search
+    observed_variants:
+      - resource_search
+      - RESOURCE_SEARCH_BASE
+      - frame_resource_search
+    files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_SEARCH_BASE
+      - file: gather_task.py
+        symbol: GatherTask._open_resource_search
+      - file: monster_task.py
+        symbol: MonsterTask._open_resource_search
+      - file: patterns/Gather/frame_resource_search.png
+        symbol: asset
+      - file: new_parterns/screen_resource_search_01.png
+        symbol: asset
+    apparent_meaning: >
+      World map search panel opened via green radar; contains tabs for resource types, level
+      adjustment buttons, and Go button.
+    evidence: >
+      gather_task.py:207, 614; monster_task.py:86, 208.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: RESOURCE_SEARCH
+
+  - term: monster_search
+    observed_variants:
+      - monster_search_base
+      - monster_search_found
+      - MONSTER_SEARCH_BASE
+      - MONSTER_SEARCH_FOUND
+    files_and_symbols:
+      - file: monster_task.py
+        symbol: MonsterGameState.MONSTER_SEARCH_BASE
+      - file: monster_task.py
+        symbol: MonsterGameState.MONSTER_SEARCH_FOUND
+      - file: monster_task.py
+        symbol: MonsterTask._verify_monster_search_base
+      - file: monster_task.py
+        symbol: MonsterTask._scan_level
+      - file: patterns/Monster/frame_monster_search_base.png
+        symbol: asset
+      - file: patterns/Monster/frame_monster_search_found.png
+        symbol: asset
+      - file: new_parterns/screen_monster_search_base_01.png
+        symbol: asset
+      - file: new_parterns/screen_monster_search_found_01.png
+        symbol: asset
+    apparent_meaning: >
+      Process of finding world map monsters by setting a level in the monster search panel
+      (verified via Auto-Kill landmark) and locating the yellow arrow indicator on world map.
+    evidence: >
+      monster_task.py:44-45, 139-150.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: MONSTER_SEARCH
+
+  - term: quest
+    observed_variants:
+      - quest
+      - quest_daily
+    files_and_symbols:
+      - file: new_parterns/screen_quest_daily_opened_chest_01.png
+        symbol: asset
+      - file: new_parterns/screen_quest_daily_reward_available_01.png
+        symbol: asset
+    apparent_meaning: >
+      Daily missions/quest rewards interface where activity points unlock reward chests.
+    evidence: >
+      Discovered only as visual assets in new_parterns/; no Python implementation or symbols exist.
+    classification: UNKNOWN
+    possible_conflicts: >
+      Scope of quest task (daily quests vs main storyline quests vs radar quests) is completely undefined.
+    canonical_candidate_if_obvious: QUEST
+
+  - term: email
+    observed_variants:
+      - email
+      - mail
+      - ReadEmailTask
+      - MAIL_SCREEN
+      - MAIL_BADGE
+      - MAIL_SELECTION_MODE
+      - MAIL_ALL_SELECTED
+    files_and_symbols:
+      - file: read_email_task.py
+        symbol: ReadEmailTask
+      - file: read_email_task.py
+        symbol: ReadEmailResult
+      - file: read_email_task.py
+        symbol: ReadEmailGameState
+      - file: patterns/ReadEmailTask/frame_mail_badge.png
+        symbol: asset
+      - file: patterns/ReadEmailTask/frame_mail_screen.png
+        symbol: asset
+    apparent_meaning: >
+      In-game mailbox receiving system messages, rewards, battle reports, and alliance news.
+      Task automates opening mail, selecting messages, and claiming rewards.
+    evidence: >
+      read_email_task.py:1-464.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: >
+      Terminology alias discrepancy: code classes use 'Email' (ReadEmailTask), but symbols,
+      frames, and assets exclusively use 'mail' (MAIL_SCREEN, mail_badge, mail_icon).
+    canonical_candidate_if_obvious: IN_GAME_MAIL
+
+  - term: base
+    observed_variants:
+      - base
+      - BASE
+      - clean base
+      - MONSTER_SEARCH_BASE
+      - RESOURCE_SEARCH_BASE
+    files_and_symbols:
+      - file: gather_task.py
+        symbol: GatherTask._wait_for_clean_resource_search_base
+      - file: monster_task.py
+        symbol: MonsterTask._wait_for_clean_base
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_SEARCH_BASE
+    apparent_meaning: >
+      In task state machines, 'base' refers to the clean, non-overlaid panel state (the foundation
+      screen without transient banners or popups). In game strategy context, 'base' also refers
+      to the player's city or fortress.
+    evidence: >
+      gather_task.py:433-500, monster_task.py:327-340.
+    classification: MULTIPLE_INTERPRETATIONS
+    possible_conflicts: >
+      State machine 'clean base' vs domain stronghold 'base'.
+    canonical_candidate_if_obvious: null
+
+  - term: city
+    observed_variants:
+      - city
+      - main_city
+      - city_level
+      - city_info_frame
+      - city_ranking_cell
+    files_and_symbols:
+      - file: processAllianceMembersPage.py
+        symbol: process_city_frame
+      - file: insert_rankings_to_db.py
+        symbol: city_data
+      - file: nation_ranking_processing.py
+        symbol: city
+      - file: city_ranking_cell.pickle
+        symbol: ROI definition
+      - file: city_info_frame.pickle
+        symbol: ROI definition
+    apparent_meaning: >
+      In data scraper: the player's account stronghold profile, characterized by level,
+      battle power, kills, losses, merit, and officers. In navigation: the primary city view.
+    evidence: >
+      processAllianceMembersPage.py:59; insert_rankings_to_db.py:62.
+    classification: MULTIPLE_INTERPRETATIONS
+    possible_conflicts: >
+      Player account profile record in DB vs UI screen state in automation.
+    canonical_candidate_if_obvious: null
+
+  - term: world_map
+    observed_variants:
+      - WORLD_MAP_READY
+      - world_map_ready
+      - world_map_castle
+      - world_map
+    files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.WORLD_MAP_READY
+      - file: monster_task.py
+        symbol: MonsterGameState.WORLD_MAP_READY
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.WORLD_MAP_READY
+      - file: patterns/Gather/frame_world_map_ready.png
+        symbol: asset
+      - file: patterns/Gather/frame_world_map_castle.png
+        symbol: asset
+      - file: new_parterns/screen_world_map_ready_01.png
+        symbol: asset
+    apparent_meaning: >
+      The global wilderness map view outside the city where resource nodes, monsters, and player
+      castles reside. Identified by green radar and castle landmarks.
+    evidence: >
+      gather_task.py:363-379, monster_task.py:151-165.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: WORLD_MAP_READY
+
+  - term: no_troops_available
+    observed_variants:
+      - NO_TROOPS_AVAILABLE
+      - no_troops_available
+      - frame_no_troops_available
+    files_and_symbols:
+      - file: gather_task.py
+        symbol: GameState.NO_TROOPS_AVAILABLE
+      - file: gather_task.py
+        symbol: GatherResult.NO_TROOPS_AVAILABLE
+      - file: gather_task.py
+        symbol: GatherTask._handle_no_troops
+      - file: patterns/Gather/frame_no_troops_available.png
+        symbol: asset
+      - file: capture_no_troops_template.py
+        symbol: main
+      - file: test_gather_live_transitions.py
+        symbol: test_14_no_troops_available
+    apparent_meaning: >
+      Condition on formation screen where all military units are already deployed or hospital/dead,
+      signaled by the presence of a 'Recruit' button instead of troop allocation controls.
+    evidence: >
+      gather_task.py:45, 980-1025; capture_no_troops_template.py.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: NO_TROOPS_AVAILABLE
+
+  - term: resource_type
+    observed_variants:
+      - VALID_GATHER_RESOURCES
+      - farmstead
+      - oil_field
+      - steel_mill
+      - mineral_mine
+      - gold_mine
+    files_and_symbols:
+      - file: gather_task.py
+        symbol: VALID_GATHER_RESOURCES
+      - file: gather_task.py
+        symbol: GatherConfig.resource_type
+      - file: patterns/Gather/frame_resource_search.pickle
+        symbol: boxes:farmstead,oil_field,steel_mill,mineral_mine,gold_mine
+    apparent_meaning: >
+      The 5 standardized gatherable resource node types on the world map in Age of Origins.
+    evidence: >
+      gather_task.py:49-55; patterns/Gather/frame_resource_search.pickle.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: RESOURCE_TYPE
+
+  - term: strongest_commander
+    observed_variants:
+      - strongest_commander
+      - SC
+      - ke_phase_ranking
+      - void_stats
+    files_and_symbols:
+      - file: main.py
+        symbol: extract_strongest_commander_ranking
+      - file: keranking_frame.pickle
+        symbol: asset
+      - file: ke_phase_ranking_frame.pickle
+        symbol: asset
+      - file: void_stats.py
+        symbol: compute_void_stats
+    apparent_meaning: >
+      Bi-weekly cross-nation Kill Event (KE) / Void / Frenzy competitive event ranking.
+    evidence: >
+      main.py:309-395; void_stats.py:1-120; Readme.md:124-130.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: STRONGEST_COMMANDER
+
+  - term: nation
+    observed_variants:
+      - nation
+      - world
+      - nation_data
+    files_and_symbols:
+      - file: main.py
+        symbol: navigate_nation_rankings
+      - file: conf.json
+        symbol: nation
+      - file: nation_ranking_processing.py
+        symbol: process_nation
+    apparent_meaning: >
+      Game server/realm identifier (e.g. World 385).
+    evidence: >
+      main.py:431; conf.json; Readme.md:14.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: NATION
+
+  - term: alliance
+    observed_variants:
+      - alliance
+      - alliance_members
+      - alliance_power
+      - alliance_elite
+    files_and_symbols:
+      - file: processAllianceMembersPage.py
+        symbol: process_alliance_members_page
+      - file: main.py
+        symbol: ranking_info
+      - file: patterns/alliance_members_frame.png
+        symbol: asset
+    apparent_meaning: >
+      Player guild / clan entity containing member hierarchy (R1, R2, R3, R4, leader).
+    evidence: >
+      processAllianceMembersPage.py:1-550; main.py:189-195.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: ALLIANCE
+
+  - term: battle_power
+    observed_variants:
+      - BP
+      - battle_power
+      - power
+    files_and_symbols:
+      - file: processAllianceMembersPage.py
+        symbol: readerLargeNumbers.read
+      - file: main.py
+        symbol: nation_ranking_commander_power
+      - file: insert_rankings_to_db.py
+        symbol: bp
+    apparent_meaning: >
+      Total combat power score of a player stronghold or alliance.
+    evidence: >
+      processAllianceMembersPage.py:522; main.py:180.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: BATTLE_POWER
+
+  - term: merit
+    observed_variants:
+      - merit
+      - commander_merit
+      - city_info_merite_frame
+      - ReaderMeritProgression
+    files_and_symbols:
+      - file: processAllianceMembersPage.py
+        symbol: city_info_merite_frame
+      - file: aooutils/ocr.py
+        symbol: ReaderMeritProgression
+      - file: main.py
+        symbol: nation_ranking_commander_merit
+    apparent_meaning: >
+      PVP / warfare progression score and military rank earned in combat.
+    evidence: >
+      aooutils/ocr.py:278-313; processAllianceMembersPage.py:87, 528.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: MERIT
+
+  - term: luxuriousness
+    observed_variants:
+      - luxuriousness
+      - Luxuriousness_Large
+      - ReaderLuxuriousness
+    files_and_symbols:
+      - file: aooutils/ocr.py
+        symbol: ReaderLuxuriousness
+      - file: patterns/Luxuriousness_Large.png
+        symbol: asset
+      - file: processAllianceMembersPage.py
+        symbol: readerLuxuriousness.read
+    apparent_meaning: >
+      Cosmetic / city development attribute read from city info panel.
+    evidence: >
+      aooutils/ocr.py:448-476; processAllianceMembersPage.py:526.
+    classification: VERIFIED_FROM_CODE
+    possible_conflicts: None
+    canonical_candidate_if_obvious: LUXURIOUSNESS

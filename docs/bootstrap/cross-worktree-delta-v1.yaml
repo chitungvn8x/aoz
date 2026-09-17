@@ -1,0 +1,406 @@
+schema: AOZ_CROSS_WORKTREE_DELTA_BOOTSTRAP_V1
+version: 1.0.0
+status: DRAFT_BOOTSTRAP
+agent: aoz-doc-agent
+date: "2026-09-17"
+description: >
+  Structured cross-worktree delta inventory reconciling Phase 2B bootstrap inventory
+  with actual source code and worktree reality across AOZ_INTEGRATION, AOZ_QUEST,
+  AOZ_READ_EMAIL, and AOZ (feature/monster-task).
+  All items non-canonical per policy.
+
+worktrees:
+  primary:
+    path: "D:\\Automation AI Tool\\AOZ_ORCHESTRATION"
+    branch: "feature/multi-agent-bootstrap"
+    head_commit: "2fb599cb312bca3500801967f822d84fd400bb56"
+    head_message: "merge feature/read-email-task: Merge made by the 'ort' strategy."
+    status: "CLEAN (orchestration bootstrap docs added)"
+
+  integration_baseline:
+    path: "D:\\Automation AI Tool\\AOZ_INTEGRATION"
+    branch: "integration/aoz"
+    head_commit: "2fb599cb312bca3500801967f822d84fd400bb56"
+    head_message: "merge feature/read-email-task: Merge made by the 'ort' strategy."
+    status: "CLEAN"
+
+  quest:
+    path: "D:\\Automation AI Tool\\AOZ_QUEST"
+    branch: "feature/quest-task"
+    head_commit: "aa5a07fdefb8f46fd6912126c024fffa0dcc5221"
+    head_message: "commit: test: add QuestTask slice 3 controlled live validation"
+    status: "10 commits ahead of fcfe7e6 baseline; 13 untracked validation reports"
+
+  read_email:
+    path: "D:\\Automation AI Tool\\AOZ_READ_EMAIL"
+    branch: "feature/read-email-task"
+    head_commit: "0631786cfa52cff9e2f009ddb97fa329a0d10071"
+    head_message: "commit: fix: resolve ReadEmailTask neutral state correctly"
+    status: "All commits merged to integration/aoz; untracked live test and diagnostic screenshots"
+
+  monster:
+    path: "D:\\Automation AI Tool\\AOZ"
+    branch: "feature/monster-task"
+    head_commit: "8bd1a450f1973ec91c522e3f78460776f206e493"
+    head_message: "commit: feat: add instance-safe Android shell input"
+    status: "2 commits ahead of fcfe7e6 baseline; untracked diagnostic screenshots"
+
+tasks:
+  - task_name: QuestTask
+    phase_2b_status: UNKNOWN_OR_UNIMPLEMENTED
+    phase_2b_finding: "source_file: null, details: Unimplemented / No code exists"
+    actual_status: FEATURE_BRANCH_NEWER
+    source_location: "D:\\Automation AI Tool\\AOZ_QUEST\\quest_task.py"
+    branch: "feature/quest-task"
+    classification: FEATURE_BRANCH_NEWER
+    differences:
+      - "Full 1,113-line production state machine exists in AOZ_QUEST."
+      - "Implements Slice 1 (Quest button detection, Daily Quest open, Daily chest analysis)."
+      - "Implements Slice 2 (Daily chest click, popup dismiss via ESC, Daily Quest restore)."
+      - "Implements Slice 3 (Growth Quest tab transition, group expansion, claim loop with GROWTH_LOOP_MAX=200)."
+      - "2,011-line deterministic test suite in test_quest_task.py (22 test suites)."
+      - "24 pattern files in patterns/Quest/ (PNG + pickle pairs)."
+      - "13 uncommitted markdown validation and diagnostic reports in working tree."
+      - "Absent from integration/aoz, AOZ, and AOZ_READ_EMAIL."
+    application_readiness_delta:
+      start_entry_point: "PRESENT (task = QuestTask(adapter, config); result, target = task.run())"
+      stop_mechanism: "ABSENT (blocking synchronous execution)"
+      pause_resume: "ABSENT"
+      status_reporting: "PARTIAL (console prints and result/target tuple return)"
+      result_type: "PRESENT (QuestResult enum with 12 terminal states)"
+      error_handling: "PRESENT (returns error enums: TRANSITION_FAILED, QUEST_NOT_OPENED, UNKNOWN_STATE, etc.)"
+      overall_readiness: "NEEDS_LIFECYCLE_CONTRACT (aligns with GatherTask and ReadEmailTask)"
+
+  - task_name: MonsterTask
+    phase_2b_status: PRESENT_BASELINE
+    phase_2b_finding: "Slice 1 basic flow; requires remediation for hardcoded coordinates and keyboard typing"
+    actual_status: FEATURE_BRANCH_NEWER
+    source_location: "D:\\Automation AI Tool\\AOZ\\monster_task.py"
+    branch: "feature/monster-task"
+    classification: FEATURE_BRANCH_NEWER
+    differences:
+      - "Integration baseline uses Windows keyboard typing (ctrl+a, type_text, send_key)."
+      - "Feature branch replaces typing with Android ADB shell input (android_long_press, android_input_text, android_keyevent)."
+      - "Integration baseline uses hardcoded/fixed coordinates for Monster Report."
+      - "Feature branch replaces fixed coordinates with dynamic OpenCV template matching (monster_report_icon.png) and row swiping."
+      - "Feature branch decouples _click_go and _click_level_decrease from resource_search frame to monster_search_base frame."
+      - "Feature branch expands test_monster_task.py from 21.9 KB to 112 KB with mock Android shell verification."
+      - "Feature branch adds test_adapter_android_shell.py (21.6 KB) and test_adapter_coordinate_normalization.py (7.5 KB)."
+    application_readiness_delta:
+      start_entry_point: "PRESENT (task = MonsterTask(adapter, config); result = task.run())"
+      stop_mechanism: "ABSENT"
+      pause_resume: "ABSENT"
+      status_reporting: "PARTIAL (last_world_state and current_level attributes)"
+      result_type: "PRESENT (MonsterResult enum)"
+      error_handling: "PRESENT (validates configured_level 1-35, returns error enums)"
+      overall_readiness: "NEEDS_LIFECYCLE_CONTRACT"
+
+  - task_name: ReadEmailTask
+    phase_2b_status: PRESENT_BASELINE
+    phase_2b_finding: "Slices 1-3 implemented; Slice 3 live test status unknown"
+    actual_status: INTEGRATION_BASELINE
+    source_location: "D:\\Automation AI Tool\\AOZ_INTEGRATION\\read_email_task.py"
+    branch: "integration/aoz (merged from feature/read-email-task)"
+    classification: INTEGRATION_BASELINE
+    differences:
+      - "Committed source code on feature/read-email-task is 100% merged into integration/aoz."
+      - "Uncommitted test_read_email_live_slice3.py (17 KB) exists in AOZ_READ_EMAIL."
+      - "Uncommitted diagnostic screenshots exist in AOZ_READ_EMAIL."
+    application_readiness_delta:
+      start_entry_point: "PRESENT (task = ReadEmailTask(adapter, config); result = task.run())"
+      stop_mechanism: "ABSENT"
+      pause_resume: "ABSENT"
+      status_reporting: "PARTIAL (last_result attribute)"
+      result_type: "PRESENT (ReadEmailResult enum)"
+      error_handling: "PRESENT (returns step-specific error enums)"
+      overall_readiness: "NEEDS_LIFECYCLE_CONTRACT"
+
+  - task_name: GatherTask
+    phase_2b_status: PRESENT_BASELINE
+    phase_2b_finding: "Complete Slice 1-2 implementation with multi-pass scanning and dispatch tracking"
+    actual_status: INTEGRATION_BASELINE
+    source_location: "D:\\Automation AI Tool\\AOZ_INTEGRATION\\gather_task.py"
+    branch: "integration/aoz"
+    classification: INTEGRATION_BASELINE
+    differences:
+      - "Consistent across all worktrees. No feature branch modified gather_task.py."
+    application_readiness_delta:
+      overall_readiness: "NEEDS_LIFECYCLE_CONTRACT"
+
+  - task_name: Navigator
+    phase_2b_status: PRESENT_BASELINE
+    phase_2b_finding: "Legacy transition graph navigator with back_arrow detection and MAX_BACK_CLICKS=10"
+    actual_status: INTEGRATION_BASELINE
+    source_location: "D:\\Automation AI Tool\\AOZ_INTEGRATION\\aooutils\\Navigator.py"
+    branch: "integration/aoz"
+    classification: INTEGRATION_BASELINE
+    differences:
+      - "Unchanged across all branches."
+      - "Uses legacy event_menu landmark for main_city detection (diverges from tasks using map_menu)."
+    application_readiness_delta:
+      overall_readiness: "NEEDS_ADAPTER"
+
+  - task_name: NationRankingScraper
+    phase_2b_status: LEGACY_PRESENT
+    phase_2b_finding: "Tkinter GUI and pywinauto scraper tightly coupled to main.py and conf.json"
+    actual_status: INTEGRATION_BASELINE
+    source_location: "D:\\Automation AI Tool\\AOZ_INTEGRATION\\main.py"
+    branch: "integration/aoz"
+    classification: INTEGRATION_BASELINE
+    differences:
+      - "Unchanged across feature branches."
+    application_readiness_delta:
+      overall_readiness: "NEEDS_ADAPTER"
+
+concepts:
+  - concept_name: MAIN_CITY
+    classification: CONSISTENT_ACROSS_BRANCHES (semantics) / CONFLICTING_ACROSS_BRANCHES (landmark)
+    variants:
+      - "MAIN_CITY (enum in gather_task, read_email_task, monster_task, quest_task)"
+      - "main_city (symbol in Navigator.py, frame file basenames)"
+      - "Main City (documentation prose)"
+    divergence_details: >
+      Conceptually identical across all worktrees as the player's home city interface.
+      Detection landmark conflicts: Navigator uses 'event_menu' or absence of back_arrow;
+      GatherTask, ReadEmailTask, and QuestTask all use 'map_menu' (the map switch button).
+    reconciliation_target: "Formalize map_menu landmark as canonical UI detector for MAIN_CITY."
+
+  - concept_name: RESOURCE_BASE_VS_RESOURCE_SEARCH_BASE
+    classification: CONSISTENT_ACROSS_BRANCHES
+    variants:
+      - "RESOURCE_SEARCH_BASE (universal code symbol)"
+      - "RESOURCE_BASE (colloquial document term, not in code)"
+    divergence_details: >
+      Phase 2B noted ambiguity for RESOURCE_BASE. Inspection confirms RESOURCE_BASE is never
+      present in any Python file across any worktree. RESOURCE_SEARCH_BASE is the sole active symbol.
+    reconciliation_target: "Canonicalize RESOURCE_SEARCH_BASE; deprecate RESOURCE_BASE."
+
+  - concept_name: WORLD_MAP_READY
+    classification: CONFLICTING_ACROSS_BRANCHES
+    variants:
+      - "WORLD_MAP_READY (enum in gather_task, monster_task, read_email_task)"
+      - "ABSENT in QuestTask (quest_task.py strictly requires MAIN_CITY)"
+    divergence_details: >
+      GatherTask and MonsterTask require or navigate to WORLD_MAP_READY.
+      ReadEmailTask accepts MAIN_CITY or WORLD_MAP_READY at entry.
+      QuestTask rejects WORLD_MAP_READY and immediately fails closed if not in MAIN_CITY.
+    reconciliation_target: "Determine if QuestTask should navigate to MAIN_CITY from WORLD_MAP_READY automatically."
+
+  - concept_name: ANDROID_SHELL_INPUT
+    classification: FEATURE_BRANCH_NEWER
+    variants:
+      - "Win32 keyboard simulation (keybd_event / SendInput) in integration/aoz"
+      - "Direct Android ADB shell (android_long_press, android_input_text, android_keyevent) in feature/monster-task"
+    divergence_details: >
+      feature/monster-task introduced direct ADB shell commands via ldconsole, bypassing Windows
+      OS-level keystroke delivery and eliminating window focus requirements.
+    reconciliation_target: "Promote Android ADB shell methods to canonical LDPlayerAdapter interface during integration."
+
+  - concept_name: GROWTH_LOOP_MAX
+    classification: FEATURE_BRANCH_NEWER
+    variants:
+      - "GROWTH_LOOP_MAX = 200 in AOZ_QUEST/quest_task.py"
+      - "ABSENT in integration baseline"
+    divergence_details: >
+      Technical ceiling in QuestTask Slice 3 to guard against infinite claim clicking.
+    reconciliation_target: "Confirm with User whether 200 is acceptable or should be user-configurable."
+
+states:
+  - state_name: MAIN_CITY
+    classification: CONSISTENT_ACROSS_BRANCHES
+    worktree_presence: [AOZ_INTEGRATION, AOZ_QUEST, AOZ_READ_EMAIL, AOZ]
+    enums:
+      - "gather_task.GameState.MAIN_CITY"
+      - "monster_task.MonsterGameState.MAIN_CITY"
+      - "read_email_task.ReadEmailGameState.MAIN_CITY"
+      - "quest_task.QuestGameState.MAIN_CITY"
+
+  - state_name: WORLD_MAP_READY
+    classification: CONFLICTING_ACROSS_BRANCHES
+    worktree_presence: [AOZ_INTEGRATION, AOZ_READ_EMAIL, AOZ]
+    enums:
+      - "gather_task.GameState.WORLD_MAP_READY"
+      - "monster_task.MonsterGameState.WORLD_MAP_READY"
+      - "read_email_task.ReadEmailGameState.WORLD_MAP_READY"
+    notes: "Omitted from QuestGameState in AOZ_QUEST."
+
+  - state_name: RESOURCE_SEARCH_BASE
+    classification: CONSISTENT_ACROSS_BRANCHES
+    worktree_presence: [AOZ_INTEGRATION, AOZ]
+    enums:
+      - "gather_task.GameState.RESOURCE_SEARCH_BASE"
+      - "monster_task.MonsterGameState.RESOURCE_SEARCH_BASE"
+
+  - state_name: MONSTER_SEARCH_BASE
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_INTEGRATION, AOZ]
+    enums:
+      - "monster_task.MonsterGameState.MONSTER_SEARCH_BASE"
+    notes: "In AOZ, uses monster_search_base frame for go, level_decrease, and level_input."
+
+  - state_name: MONSTER_SEARCH_FOUND
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_INTEGRATION, AOZ]
+    enums:
+      - "monster_task.MonsterGameState.MONSTER_SEARCH_FOUND"
+
+  - state_name: QUEST_DAILY
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_QUEST]
+    enums:
+      - "quest_task.QuestGameState.QUEST_DAILY"
+    notes: "Detected via patterns/Quest/template_quest_daily.png."
+
+  - state_name: QUEST_GROWTH
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_QUEST]
+    enums:
+      - "quest_task.QuestGameState.QUEST_GROWTH"
+    notes: "Detected via patterns/Quest/template_quest_growth.png."
+
+  - state_name: QUEST_REWARD_POPUP
+    classification: FEATURE_BRANCH_NEWER (Quest) / CONFLICTING_ACROSS_BRANCHES (duplication)
+    worktree_presence: [AOZ_QUEST]
+    enums:
+      - "Handled in QuestDetector.detect_quest_reward_popup()"
+    notes: >
+      Detects 'Congratulations, you got'. Functionally duplicate with
+      ReadEmailTask's CONGRATULATIONS_REWARD.
+
+  - state_name: CONGRATULATIONS_REWARD
+    classification: INTEGRATION_BASELINE (ReadEmail) / CONFLICTING_ACROSS_BRANCHES (duplication)
+    worktree_presence: [AOZ_INTEGRATION, AOZ_READ_EMAIL]
+    enums:
+      - "read_email_task.ReadEmailResult.CONGRATULATIONS_REWARD_REACHED"
+    notes: >
+      Detects 'Congratulations, you got'. Functionally duplicate with
+      QuestTask's QUEST_REWARD_POPUP.
+
+  - state_name: DAILY_CHEST_STATES
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_QUEST]
+    enums:
+      - "quest_task.DailyChestState.OPENED"
+      - "quest_task.DailyChestState.CLOSED"
+      - "quest_task.DailyChestState.UNKNOWN"
+
+actions:
+  - action_name: set_monster_level
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ]
+    differences:
+      baseline: "Win32 keyboard SendInput / type_text / keybd_event."
+      feature_branch: "Android ADB shell: android_long_press -> android_input_text -> android_keyevent(66)."
+
+  - action_name: select_monster_report
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ]
+    differences:
+      baseline: "Fixed coordinate click in resource_search panel."
+      feature_branch: "Dynamic template match (monster_report_icon.png) + horizontal swipe retry in icon row."
+
+  - action_name: click_quest_button
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_QUEST]
+    differences:
+      implementation: "Template match template_quest_button.png inside MAIN_CITY, click resolved bounding box center."
+
+  - action_name: click_daily_chest
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_QUEST]
+    differences:
+      implementation: "Analyzes chest states across 6 milestone positions (40, 80, 140, 200, 260, 360 pts); clicks first unopened."
+
+  - action_name: dismiss_reward_popup
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_QUEST]
+    differences:
+      implementation: "Issues single ESC keypress, verifies popup absent and QUEST_DAILY restored."
+
+  - action_name: click_growth_tab
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_QUEST]
+    differences:
+      implementation: "Matches template_growth_tab_action.png on QUEST_DAILY; clicks center; verifies QUEST_GROWTH."
+
+  - action_name: execute_growth_claim_loop
+    classification: FEATURE_BRANCH_NEWER
+    worktree_presence: [AOZ_QUEST]
+    differences:
+      implementation: "Iteratively clicks topmost green Claim button; expands gifts; terminates at GROWTH_COMPLETE or guard 200."
+
+landmarks:
+  - landmark_name: MAIN_CITY_MAP_MENU
+    classification: CONSISTENT_ACROSS_BRANCHES (tasks)
+    pattern_file: "patterns/Gather/frame_main_city_map_menu.png"
+    users: [gather_task.py, read_email_task.py, quest_task.py]
+    status: CANDIDATE_CANONICAL
+
+  - landmark_name: MAIN_CITY_EVENT_MENU
+    classification: CONFLICTING_ACROSS_BRANCHES
+    pattern_file: "patterns/Navigator/frame_main_city.png"
+    users: [aooutils/Navigator.py]
+    status: CANDIDATE_DEPRECATE_AS_PRIMARY
+
+  - landmark_name: CONGRATULATIONS_REWARD_POPUP
+    classification: CONFLICTING_ACROSS_BRANCHES (duplicate templates)
+    templates:
+      - "patterns/ReadEmailTask/ (used by read_email_task.py)"
+      - "patterns/Quest/template_quest_reward_popup.png (used by quest_task.py)"
+    text_content: "Congratulations, you got"
+    status: CANDIDATE_CONSOLIDATION
+
+  - landmark_name: MONSTER_REPORT_ICON
+    classification: FEATURE_BRANCH_NEWER
+    pattern_file: "patterns/Monster/monster_report_icon.png"
+    users: [monster_task.py in AOZ]
+    status: CANDIDATE_CANONICAL
+
+  - landmark_name: QUEST_PATTERN_SUITE
+    classification: FEATURE_BRANCH_NEWER
+    pattern_directory: "patterns/Quest/"
+    file_count: 24
+    users: [quest_task.py in AOZ_QUEST]
+    status: CANDIDATE_CANONICAL
+
+components:
+  - component_name: Frame_Abstractions
+    classification: CONFLICTING_ACROSS_BRANCHES
+    variants:
+      - name: "aooutils.Navigator.Frame"
+        location: "aooutils/Navigator.py"
+        method: "find_max_pattern + is_in_box"
+      - name: "gather_task.GatherFrame"
+        location: "gather_task.py"
+        method: "cv2.TM_SQDIFF_NORMED + pickle metadata"
+        used_by: [gather_task.py, monster_task.py, read_email_task.py]
+      - name: "quest_task.QuestFrame"
+        location: "AOZ_QUEST/quest_task.py"
+        method: "cv2.TM_SQDIFF_NORMED + pickle metadata (reimplemented locally)"
+        used_by: [quest_task.py]
+    architectural_issue: >
+      Direct import coupling from monster_task and read_email_task into gather_task.py;
+      triplication of frame loading classes across project.
+    remediation: "Extract a single unified Frame engine in aooutils or vision package."
+
+  - component_name: LDPlayerAdapter
+    classification: FEATURE_BRANCH_NEWER (AOZ) / INTEGRATION_BASELINE (AOZ_INTEGRATION)
+    variants:
+      - branch: "integration/aoz"
+        capabilities: "Win32 PrintWindow capture, Win32 mouse click/drag/scroll, Win32 keybd_event"
+      - branch: "feature/monster-task"
+        capabilities: "Baseline + ldconsole adb shell execution (android_long_press, android_input_text, android_keyevent), Win32 SendInput atomic combos"
+    remediation: "Merge Android ADB shell capabilities into integration baseline."
+
+  - component_name: QuestSubsystem
+    classification: FEATURE_BRANCH_NEWER
+    classes:
+      - QuestTask
+      - QuestDetector
+      - QuestFrame
+      - QuestConfig
+      - QuestResult
+      - QuestGameState
+      - DailyChestTarget
+      - GrowthGiftMatch
+    remediation: "Prepare clean integration PR merging AOZ_QUEST into integration/aoz."

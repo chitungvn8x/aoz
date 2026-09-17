@@ -1,0 +1,570 @@
+schema: AOZ_ACTION_REGISTRY_V1
+
+description: >
+  Canonical actions and their valid source states, expected transitions,
+  safety classification, ownership, and implementation references.
+  All records in this phase hold status DRAFT.
+  Actions are derived from verified code implementations and tests, not merely asset filenames.
+
+actions:
+  OPEN_WORLD_MAP:
+    canonical_name: OPEN_WORLD_MAP
+    definition: >
+      Clicks the bottom-left circular map icon (map_menu) while in Main City to switch
+      the view to the global wilderness map.
+    status: DRAFT
+    allowed_from_states:
+      - MAIN_CITY
+    expected_transition: WORLD_MAP_READY
+    interaction_type: "Click on map_menu landmark coordinates"
+    safety_class: SAFE_NAVIGATION
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._ensure_world_map"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_main_city_map_menu.png
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:585-595"
+      - "read_email_task.py:120-130"
+
+  OPEN_RESOURCE_SEARCH:
+    canonical_name: OPEN_RESOURCE_SEARCH
+    definition: >
+      Clicks the green radar / magnifying glass search icon at the bottom-left of the world map
+      to open the resource search dialog.
+    status: DRAFT
+    allowed_from_states:
+      - WORLD_MAP_READY
+    expected_transition: RESOURCE_SEARCH_BASE
+    interaction_type: "Click on radar landmark coordinates"
+    safety_class: SAFE_NAVIGATION
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._open_resource_search"
+      - "monster_task.py: MonsterTask._open_resource_search"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_world_map_ready.png
+      - patterns/Gather/frame_world_map_ready.pickle
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+    evidence:
+      - "gather_task.py:610-630"
+      - "monster_task.py:205-220"
+
+  SELECT_RESOURCE_TYPE:
+    canonical_name: SELECT_RESOURCE_TYPE
+    definition: >
+      Clicks the designated resource tab (farmstead, oil_field, steel_mill, mineral_mine, gold_mine)
+      on the opened resource search dialog to select the target gathering category.
+    status: DRAFT
+    allowed_from_states:
+      - RESOURCE_SEARCH_BASE
+    expected_transition: "Selected resource tab highlighted in RESOURCE_SEARCH_BASE"
+    interaction_type: "Click on resource category tab bounding box"
+    safety_class: REVERSIBLE_UI
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._select_resource_type"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_resource_search.pickle
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:640-660"
+
+  RESET_RESOURCE_LEVEL:
+    canonical_name: RESET_RESOURCE_LEVEL
+    definition: >
+      Clicks the plus/increase level button repeatedly (up to 5 times) to reset the target
+      resource search level to the maximum tier (level 6) prior to scanning.
+    status: DRAFT
+    allowed_from_states:
+      - RESOURCE_SEARCH_BASE
+    expected_transition: "Target search level reset to maximum (6) in RESOURCE_SEARCH_BASE"
+    interaction_type: "Repeated clicks on level_increase bounding box"
+    safety_class: REVERSIBLE_UI
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._reset_level_to_max"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_resource_search.pickle
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:670-695"
+
+  SEARCH_GO:
+    canonical_name: SEARCH_GO
+    definition: >
+      Clicks the green 'Go' button on the resource or monster search panel to initiate
+      world map scanning for the selected target.
+    status: DRAFT
+    allowed_from_states:
+      - RESOURCE_SEARCH_BASE
+      - MONSTER_SEARCH_BASE
+    expected_transition: "RESOURCE_ACTION_MENU, RESOURCE_SEARCH_FAILED, or MONSTER_SEARCH_FOUND"
+    interaction_type: "Click on 'go' bounding box"
+    safety_class: SAFE_NAVIGATION
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._click_go"
+      - "monster_task.py: MonsterTask._click_go"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_resource_search.pickle
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+    evidence:
+      - "gather_task.py:700-720"
+      - "monster_task.py:270-285"
+
+  DECREASE_SEARCH_LEVEL:
+    canonical_name: DECREASE_SEARCH_LEVEL
+    definition: >
+      Clicks the minus/decrease level button on the search dialog to decrement the target
+      search level by 1 following a search failure.
+    status: DRAFT
+    allowed_from_states:
+      - RESOURCE_SEARCH_BASE
+      - MONSTER_SEARCH_BASE
+    expected_transition: "Target search level decremented by 1 in search dialog"
+    interaction_type: "Click on level_decrease bounding box"
+    safety_class: REVERSIBLE_UI
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._click_level_decrease"
+      - "monster_task.py: MonsterTask._click_level_decrease"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_resource_search.pickle
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+    evidence:
+      - "gather_task.py:730-745"
+      - "monster_task.py:290-305"
+
+  GATHER_RESOURCE_CLICK:
+    canonical_name: GATHER_RESOURCE_CLICK
+    definition: >
+      Executes the double-click sequence on the 'Gather' button within the circular resource
+      action menu, verifying menu presence between clicks to reliably open the march formation screen.
+    status: DRAFT
+    allowed_from_states:
+      - RESOURCE_ACTION_MENU
+    expected_transition: "GATHER_FORMATION, QUEUE_FULL, or NO_TROOPS_AVAILABLE"
+    interaction_type: "Verified double click on Gather button"
+    safety_class: REVERSIBLE_UI
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._click_gather"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_resource_action_menu.png
+      - patterns/Gather/frame_resource_action_menu.pickle
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:865-885"
+
+  DISPATCH_MARCH_SET_OUT:
+    canonical_name: DISPATCH_MARCH_SET_OUT
+    definition: >
+      Clicks the 'Set Out' button on the march formation screen to launch the fleet
+      toward the target destination on the world map.
+    status: DRAFT
+    allowed_from_states:
+      - GATHER_FORMATION
+    expected_transition: WORLD_MAP_READY
+    interaction_type: "Click on 'set_out' bounding box"
+    safety_class: RESOURCE_DISPATCH
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._click_set_out"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_gather_formation.pickle
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:915-950"
+
+  RECOVER_QUEUE_FULL:
+    canonical_name: RECOVER_QUEUE_FULL
+    definition: >
+      Dismisses the blocking Queue Full modal dialog by sending an ESC keypress, falling back
+      to a click at safe neutral coordinates (10, 10) if the dialog persists.
+    status: DRAFT
+    allowed_from_states:
+      - QUEUE_FULL
+    expected_transition: WORLD_MAP_READY
+    interaction_type: "Key ESC with fallback Click (10, 10)"
+    safety_class: SAFE_RECOVERY
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._handle_queue_full"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:890-910"
+
+  RECOVER_NO_TROOPS:
+    canonical_name: RECOVER_NO_TROOPS
+    definition: >
+      Recovers fail-closed from the No Troops Available condition by dismissing the formation
+      screen via ESC keypress without clicking Recruit or Set Out, restoring WORLD_MAP_READY.
+    status: DRAFT
+    allowed_from_states:
+      - NO_TROOPS_AVAILABLE
+    expected_transition: WORLD_MAP_READY
+    interaction_type: "Key ESC with fallback Click (10, 10)"
+    safety_class: SAFE_RECOVERY
+    task_owner: GatherTask
+    implementation_symbols:
+      - "gather_task.py: GatherTask._handle_no_troops"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:980-1025"
+
+  SELECT_MONSTER_REPORT:
+    canonical_name: SELECT_MONSTER_REPORT
+    definition: >
+      Clicks the Monster Report tab within the world search panel, dynamically located
+      via OpenCV template matching on monster_report_icon.png with row swipe retry.
+    status: DRAFT
+    allowed_from_states:
+      - RESOURCE_SEARCH_BASE
+    expected_transition: MONSTER_SEARCH_BASE
+    interaction_type: "Dynamic template match click with swipe retry"
+    safety_class: REVERSIBLE_UI
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "monster_task.py: MonsterTask._locate_monster_report"
+      - "monster_task.py: MonsterTask._select_monster_report"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Monster/monster_report_icon.png
+    supporting_tests:
+      - test_monster_task.py
+    evidence:
+      - "AOZ/monster_task.py:196-235"
+      - "Phase 2C Authoritative Review: Section 15 (ISSUE-006)"
+
+  INPUT_MONSTER_LEVEL:
+    canonical_name: INPUT_MONSTER_LEVEL
+    definition: >
+      Inputs the desired target monster level into the monster search level text input field
+      using Android ADB shell input or Windows keyboard events.
+    status: DRAFT
+    allowed_from_states:
+      - MONSTER_SEARCH_BASE
+    expected_transition: "Target monster level updated in MONSTER_SEARCH_BASE"
+    interaction_type: "Keyboard text injection and enter dispatch"
+    safety_class: REVERSIBLE_UI
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "monster_task.py: MonsterTask._set_level"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_monster_task.py
+      - test_adapter_android_shell.py
+    evidence:
+      - "monster_task.py:240-265"
+      - "Phase 2C Authoritative Review: Section 8 (Special Review F)"
+
+  OPEN_MAIL_SCREEN:
+    canonical_name: OPEN_MAIL_SCREEN
+    definition: >
+      Clicks the in-game mail icon button in the bottom HUD toolbar to open the mailbox screen.
+    status: DRAFT
+    allowed_from_states:
+      - MAIN_CITY
+      - WORLD_MAP_READY
+    expected_transition: MAIL_SCREEN
+    interaction_type: "Click on mail icon bounding box"
+    safety_class: SAFE_NAVIGATION
+    task_owner: ReadEmailTask
+    implementation_symbols:
+      - "read_email_task.py: ReadEmailTask._click_mail"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/ReadEmailTask/frame_mail_icon.pickle
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live.py
+    evidence:
+      - "read_email_task.py:120-130"
+
+  ENTER_MAIL_SELECTION_MODE:
+    canonical_name: ENTER_MAIL_SELECTION_MODE
+    definition: >
+      Clicks the '...' options dots button at the bottom of the mail list to activate
+      mail selection mode and reveal batch action buttons.
+    status: DRAFT
+    allowed_from_states:
+      - MAIL_SCREEN
+    expected_transition: MAIL_SELECTION_MODE
+    interaction_type: "Click on dots button bounding box"
+    safety_class: REVERSIBLE_UI
+    task_owner: ReadEmailTask
+    implementation_symbols:
+      - "read_email_task.py: ReadEmailTask._click_dots"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/ReadEmailTask/frame_mail_dots_button.pickle
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live_slice2.py
+    evidence:
+      - "read_email_task.py:130-140"
+
+  SELECT_ALL_MAILS:
+    canonical_name: SELECT_ALL_MAILS
+    definition: >
+      Clicks the 'Select All' button on the mail selection mode action bar to select all
+      visible messages in the active tab.
+    status: DRAFT
+    allowed_from_states:
+      - MAIL_SELECTION_MODE
+    expected_transition: MAIL_ALL_SELECTED
+    interaction_type: "Click on select_all button bounding box"
+    safety_class: REVERSIBLE_UI
+    task_owner: ReadEmailTask
+    implementation_symbols:
+      - "read_email_task.py: ReadEmailTask._click_select_all"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/ReadEmailTask/frame_mail_select_all.pickle
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live_slice2.py
+    evidence:
+      - "read_email_task.py:140-150"
+
+  CLAIM_ALL_REWARDS:
+    canonical_name: CLAIM_ALL_REWARDS
+    definition: >
+      Clicks the 'Read All + Claim All' button to batch-collect all attached reward packages
+      from selected mail messages, triggering the reward confirmation modal.
+    status: DRAFT
+    allowed_from_states:
+      - MAIL_ALL_SELECTED
+    expected_transition: REWARD_POPUP
+    interaction_type: "Click on read_all_claim_all button bounding box"
+    safety_class: REVERSIBLE_UI
+    task_owner: ReadEmailTask
+    implementation_symbols:
+      - "read_email_task.py: ReadEmailTask._click_read_all_claim_all"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/ReadEmailTask/frame_mail_read_all_claim_all.pickle
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live_slice2.py
+    evidence:
+      - "read_email_task.py:150-160"
+
+  OPEN_QUEST_SCREEN:
+    canonical_name: OPEN_QUEST_SCREEN
+    definition: >
+      Clicks the 'Quest' button located in the bottom HUD toolbar to open the Daily Quest screen.
+    status: DRAFT
+    allowed_from_states:
+      - MAIN_CITY
+    expected_transition: QUEST_DAILY
+    interaction_type: "Click on quest button template match coordinates"
+    safety_class: SAFE_NAVIGATION
+    task_owner: QuestTask
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestTask._click_quest_button"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Quest/template_quest_button.png
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:700-725"
+
+  CLICK_DAILY_CHEST:
+    canonical_name: CLICK_DAILY_CHEST
+    definition: >
+      Clicks an eligible, unopened daily milestone chest icon along the activity progress bar,
+      triggering the Congratulations reward popup.
+    status: DRAFT
+    allowed_from_states:
+      - QUEST_DAILY
+    expected_transition: REWARD_POPUP
+    interaction_type: "Click on chest milestone ROI coordinates"
+    safety_class: REVERSIBLE_UI
+    task_owner: QuestTask
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestTask._click_chest"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Quest/template_daily_chest_closed_small.png
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:820-840"
+
+  DISMISS_REWARD_POPUP:
+    canonical_name: DISMISS_REWARD_POPUP
+    definition: >
+      Sends an ESC keypress to dismiss the blocking modal reward dialog ('Congratulations, you got')
+      and verifies restoration of the calling quest or mail screen.
+    status: DRAFT
+    allowed_from_states:
+      - REWARD_POPUP
+    expected_transition: "QUEST_DAILY, QUEST_GROWTH, or MAIL_SCREEN"
+    interaction_type: "Key ESC dispatch with post-condition verification"
+    safety_class: SAFE_RECOVERY
+    task_owner: QuestTask
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestTask._dismiss_popup"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:840-860"
+      - "Phase 2C Authoritative Review: Section 7 (Special Review E)"
+
+  SWITCH_TO_GROWTH_TAB:
+    canonical_name: SWITCH_TO_GROWTH_TAB
+    definition: >
+      Clicks the Growth Quest tab header in the top quest navigation bar to switch
+      from Daily Quest view to Growth Quest view.
+    status: DRAFT
+    allowed_from_states:
+      - QUEST_DAILY
+    expected_transition: QUEST_GROWTH
+    interaction_type: "Click on growth tab action template coordinates"
+    safety_class: SAFE_NAVIGATION
+    task_owner: QuestTask
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestTask._switch_to_growth"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Quest/template_growth_tab_action.png
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:870-890"
+
+  EXECUTE_GROWTH_CLAIM:
+    canonical_name: EXECUTE_GROWTH_CLAIM
+    definition: >
+      Clicks the topmost visible green 'Claim' button in an expanded Growth Quest group
+      to claim completed quest rewards.
+    status: DRAFT
+    allowed_from_states:
+      - QUEST_GROWTH
+    expected_transition: "REWARD_POPUP or QUEST_GROWTH"
+    interaction_type: "Click on growth claim action template coordinates"
+    safety_class: REVERSIBLE_UI
+    task_owner: QuestTask
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestTask._claim_growth_reward"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Quest/template_growth_claim_action.png
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:900-930"
+
+  EXPAND_GROWTH_GIFT_GROUP:
+    canonical_name: EXPAND_GROWTH_GIFT_GROUP
+    definition: >
+      Clicks the gift reward icon on a collapsed Growth Quest chapter accordion to expand
+      its inner quest list and reveal eligible Claim buttons.
+    status: DRAFT
+    allowed_from_states:
+      - QUEST_GROWTH
+    expected_transition: "QUEST_GROWTH with chapter items expanded"
+    interaction_type: "Click on growth group reward template coordinates"
+    safety_class: REVERSIBLE_UI
+    task_owner: QuestTask
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestTask._expand_growth_group"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Quest/template_growth_group_has_reward.png
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:940-970"
+
+  NAVIGATE_BACK_TO_MAIN_CITY:
+    canonical_name: NAVIGATE_BACK_TO_MAIN_CITY
+    definition: >
+      Repeatedly detects and clicks the top-left back arrow button (at coordinates 24, 17)
+      up to MAX_BACK_CLICKS (10) times until MAIN_CITY is restored.
+    status: DRAFT
+    allowed_from_states:
+      - MY_INFO
+      - RANKING_GLOBE
+      - RANKING_NATION
+      - EVENT_MENU
+      - Any non-Main City screen with back arrow
+    expected_transition: MAIN_CITY
+    interaction_type: "Repeated clicks on back arrow coordinates (24, 17)"
+    safety_class: SAFE_RECOVERY
+    task_owner: Navigator
+    implementation_symbols:
+      - "aooutils.Navigator.Navigator.go_to_main_city"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Navigator/back_arrow_pattern.png
+    supporting_tests:
+      - navigator_flow_test.py
+    evidence:
+      - "aooutils/Navigator.py:48-65"
+
+  NAVIGATE_TO:
+    canonical_name: NAVIGATE_TO
+    definition: >
+      Executes forward screen transitions across the UI navigation graph by template matching
+      a target frame and clicking its pre-calibrated navigation bounding box.
+    status: DRAFT
+    allowed_from_states:
+      - MAIN_CITY
+      - MY_INFO
+      - RANKING_GLOBE
+    expected_transition: Target screen state (MY_INFO, RANKING_GLOBE, or RANKING_NATION)
+    interaction_type: "Template match and bounding box center click"
+    safety_class: SAFE_NAVIGATION
+    task_owner: Navigator
+    implementation_symbols:
+      - "aooutils.Navigator.Navigator.navigate_to"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Navigator/*
+    supporting_tests:
+      - navigator_flow_test.py
+    evidence:
+      - "aooutils/Navigator.py:67-95"

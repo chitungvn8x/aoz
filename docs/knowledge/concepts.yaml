@@ -1,0 +1,658 @@
+schema: AOZ_CONCEPT_REGISTRY_V1
+
+description: >
+  Canonical AOZ domain and architecture concepts.
+  All records in this phase hold status DRAFT.
+  Definitions must not be confirmed without explicit approval per Authority Policy V1.
+
+allowed_status:
+  - DRAFT
+  - CONFIRMED
+  - AMBIGUOUS
+  - DEPRECATED
+  - RETIRED
+
+concepts:
+  MAIN_CITY_UI:
+    canonical_name: MAIN_CITY_UI
+    definition: >
+      The primary inner city user interface screen in the Age of Origins game client,
+      displaying internal city infrastructure, buildings (City Hall, Wall, Barracks),
+      the top resource/buff HUD, and the bottom toolbar HUD. It serves as the primary
+      home base for navigation and safe recovery in automation routines.
+    category: UI_SCREEN
+    status: DRAFT
+    code_symbols:
+      - file: gather_task.py
+        symbol: GameState.MAIN_CITY
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.MAIN_CITY
+      - file: AOZ_QUEST/quest_task.py
+        symbol: QuestGameState.MAIN_CITY
+      - file: monster_task.py
+        symbol: MonsterGameState.MAIN_CITY
+      - file: aooutils/Navigator.py
+        symbol: frame_main_city
+    aliases:
+      - main_city
+      - Main City
+      - game_main_city
+    deprecated_aliases:
+      - city (deprecated when referring to UI screen; belongs to PLAYER_CITY)
+    related_concepts:
+      - WORLD_MAP_READY
+      - WORLD_MAP_CITY_NODE
+      - PLAYER_CITY
+      - IN_GAME_MAIL
+    related_tasks:
+      - GatherTask
+      - ReadEmailTask
+      - QuestTask
+      - MonsterTask
+      - Navigator
+    invariants:
+      - Displays inner city buildings and the bottom-left circular map button (map_menu).
+      - Must not be confused with the player stronghold database record (PLAYER_CITY).
+      - Primary valid entry state for QuestTask; safe idle/recovery state across all tasks.
+    evidence:
+      - "gather_task.py:25, 221 (GameState.MAIN_CITY detected via frame_main_city_map_menu.png)"
+      - "read_email_task.py:31, 163 (ReadEmailGameState.MAIN_CITY detected via frame_main_city_map_menu.png)"
+      - "AOZ_QUEST/quest_task.py:67, 696 (QuestGameState.MAIN_CITY detected via map_menu ROI)"
+      - "patterns/Gather/frame_main_city_map_menu.png"
+      - "Phase 2C Authoritative Review: Section 3 (Special Review A — MAIN_CITY)"
+    open_questions:
+      - "Harmonization of aooutils/Navigator.py to adopt map_menu as primary landmark instead of legacy event_menu scheduled for Phase 3."
+
+  PLAYER_CITY:
+    canonical_name: PLAYER_CITY
+    definition: >
+      A player account stronghold profile within a specific Nation realm in Age of Origins,
+      characterized by account attributes including Commander Name, City Level (1 to 38),
+      Battle Power (BP), Kills, Losses, Commander Merit, Luxuriousness, and Alliance Membership.
+      It is a domain data entity rather than an operational UI screen.
+    category: DOMAIN_ENTITY
+    status: DRAFT
+    code_symbols:
+      - file: insert_rankings_to_db.py
+        symbol: city_data
+      - file: processAllianceMembersPage.py
+        symbol: process_city_frame
+      - file: nation_ranking_processing.py
+        symbol: city
+    aliases:
+      - player_stronghold
+      - city_account
+      - city_record
+    deprecated_aliases:
+      - MAIN_CITY (deprecated when referring to database account record)
+      - city (ambiguous colloquialism)
+    related_concepts:
+      - MAIN_CITY_UI
+      - BATTLE_POWER
+      - MERIT
+      - LUXURIOUSNESS
+      - ALLIANCE
+      - NATION
+    related_tasks:
+      - NationRankingScraper
+    invariants:
+      - Stored in SQLite database tables (cities, city_history) populated by ranking scraper.
+      - Belongs to exactly one Nation realm at any given timestamp.
+      - Has a numeric City Level between 1 and 38.
+    evidence:
+      - "insert_rankings_to_db.py:62-85 (city table insertion schema)"
+      - "processAllianceMembersPage.py:59 (processing individual city profile frames)"
+      - "nation_ranking_processing.py:40 (player city entity extraction)"
+      - "Phase 2C Authoritative Review: Section 3 (Special Review A — MAIN_CITY)"
+    open_questions:
+      - "Headless data schema evolution and migration to programmatic SQLite/PostgreSQL storage in Phase 3."
+
+  WORLD_MAP_CITY_NODE:
+    canonical_name: WORLD_MAP_CITY_NODE
+    definition: >
+      The visual stronghold structure representing the player's city or another commander's
+      city located at specific coordinates (X, Y) on the global world map. Clicking
+      the player's own city node transitions the client from WORLD_MAP_READY to MAIN_CITY_UI.
+    category: MAP_ENTITY
+    status: DRAFT
+    code_symbols:
+      - file: gather_task.py
+        symbol: GatherTask.castle_frame
+      - file: monster_task.py
+        symbol: MonsterTask.castle_frame
+    aliases:
+      - player_castle
+      - castle_node
+      - world_city_tile
+    deprecated_aliases:
+      - city_on_map
+    related_concepts:
+      - MAIN_CITY_UI
+      - WORLD_MAP_READY
+    related_tasks:
+      - GatherTask
+      - MonsterTask
+    invariants:
+      - Visually identified on the world map via the castle landmark (frame_world_map_castle.png).
+      - Acts as a required co-detector alongside radar to positively confirm WORLD_MAP_READY in GatherTask and MonsterTask.
+    evidence:
+      - "gather_task.py:228, 363-379 (castle_frame template matching for world map confirmation)"
+      - "monster_task.py:110, 151-165 (castle_frame composite detection)"
+      - "patterns/Gather/frame_world_map_castle.png"
+      - "Phase 2C Authoritative Review: Section 3.3"
+    open_questions:
+      - "Detection tolerance when player equips seasonal or premium castle skins on the world map."
+
+  RESOURCE_SEARCH_BASE:
+    canonical_name: RESOURCE_SEARCH_BASE
+    definition: >
+      The opened resource search panel dialog on the world map in Age of Origins.
+      Triggered by clicking the green radar icon on the world map, this dialog presents
+      selectable tabs for the 5 gatherable resource types, plus/minus controls for target
+      resource level (1 to 6), and a 'Go' button to initiate map scanning.
+    category: UI_PANEL
+    status: DRAFT
+    code_symbols:
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_SEARCH_BASE
+      - file: monster_task.py
+        symbol: MonsterGameState.RESOURCE_SEARCH_BASE
+      - file: gather_task.py
+        symbol: GatherTask._wait_for_clean_resource_search_base
+    aliases:
+      - resource_search
+      - search_panel
+    deprecated_aliases:
+      - RESOURCE_BASE (colloquial documentation-only alias; not present in source code)
+    related_concepts:
+      - RESOURCE_TYPE
+      - SEARCH_FAILED
+      - FORMATION
+      - WORLD_MAP_READY
+    related_tasks:
+      - GatherTask
+      - MonsterTask
+    invariants:
+      - Detected by template matching patterns/Gather/frame_resource_search.png with normalized threshold <= 0.15.
+      - Requires a 'clean-base' guard (ensuring no transient search failed overlay banner is present) before clicking 'Go'.
+      - Must contain bounding boxes for resource tabs, level decrease/increase, and the Go button.
+    evidence:
+      - "gather_task.py:40, 433-500, 614 (GameState.RESOURCE_SEARCH_BASE definition and usage)"
+      - "monster_task.py:42 (MonsterGameState.RESOURCE_SEARCH_BASE)"
+      - "patterns/Gather/frame_resource_search.png and .pickle"
+      - "Phase 2C Authoritative Review: Section 4 (Special Review B — RESOURCE_BASE vs RESOURCE_SEARCH_BASE)"
+    open_questions:
+      - "Extraction of search panel controller into shared navigation service in Phase 3."
+
+  WORLD_MAP_READY:
+    canonical_name: WORLD_MAP_READY
+    definition: >
+      The global wilderness map view in Age of Origins, showing resource nodes, monsters,
+      allied and enemy player cities, and the navigation HUD. In this state, the game client
+      is idle, fully rendered, and ready to accept map search, march dispatch, or menu transitions.
+    category: UI_SCREEN
+    status: DRAFT
+    code_symbols:
+      - file: gather_task.py
+        symbol: GameState.WORLD_MAP_READY
+      - file: monster_task.py
+        symbol: MonsterGameState.WORLD_MAP_READY
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.WORLD_MAP_READY
+    aliases:
+      - world_map
+      - wilderness_map
+    deprecated_aliases: []
+    related_concepts:
+      - MAIN_CITY_UI
+      - WORLD_MAP_CITY_NODE
+      - RESOURCE_SEARCH_BASE
+      - FORMATION
+    related_tasks:
+      - GatherTask
+      - MonsterTask
+      - ReadEmailTask
+    invariants:
+      - Single semantic state representing the global wilderness map.
+      - Displays the green radar icon at bottom-left and the player castle icon.
+      - Predecessor state to resource search, monster search, and fleet dispatch.
+    evidence:
+      - "gather_task.py:363-379 (composite detector: radar AND castle)"
+      - "monster_task.py:151-165 (composite detector: radar AND castle)"
+      - "read_email_task.py:192-205 (single radar detector with priority chain)"
+      - "patterns/Gather/frame_world_map_ready.png"
+      - "Phase 2C Authoritative Review: Section 5 (Special Review C — WORLD_MAP_READY)"
+    open_questions:
+      - "Harmonization of detector implementation across tasks to the composite (radar + castle) standard during Phase 3 integration."
+
+  FORMATION:
+    canonical_name: FORMATION
+    definition: >
+      The march configuration and troop allocation screen displayed prior to dispatching
+      a fleet to a world map target (resource node, monster, or hostile target). It allows
+      selecting commanders, officers, and military units, and concludes with clicking 'Set Out'.
+    category: UI_SCREEN
+    status: DRAFT
+    code_symbols:
+      - file: gather_task.py
+        symbol: GameState.GATHER_FORMATION
+      - file: gather_task.py
+        symbol: GatherTask._handle_formation
+    aliases:
+      - gather_formation
+      - march_formation
+      - troop_dispatch_screen
+    deprecated_aliases: []
+    related_concepts:
+      - QUEUE_FULL
+      - NO_TROOPS_AVAILABLE
+      - WORLD_MAP_READY
+    related_tasks:
+      - GatherTask
+      - MonsterTask
+    invariants:
+      - Displays 'Set Out' button to launch the march.
+      - If no military units are available, displays a 'Recruit' button instead of troop sliders (NO_TROOPS_AVAILABLE).
+    evidence:
+      - "gather_task.py:44, 211, 915-950 (GameState.GATHER_FORMATION definition and Set Out dispatch)"
+      - "patterns/Gather/frame_gather_formation.png and .pickle"
+    open_questions:
+      - "Determining whether MonsterTask requires specialized troop selection presets distinct from GatherTask."
+
+  QUEUE_FULL:
+    canonical_name: QUEUE_FULL
+    definition: >
+      A system modal condition in Age of Origins indicating that all available march queues
+      (fleets) are currently dispatched and active on the map. Disallowing further marches,
+      it requires automated dismissal to return to a safe navigation state.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: gather_task.py
+        symbol: GameState.QUEUE_FULL
+      - file: gather_task.py
+        symbol: GatherResult.QUEUE_FULL
+      - file: gather_task.py
+        symbol: GatherTask._handle_queue_full
+    aliases:
+      - all_queues_busy
+      - march_limit_reached
+    deprecated_aliases: []
+    related_concepts:
+      - FORMATION
+      - WORLD_MAP_READY
+    related_tasks:
+      - GatherTask
+    invariants:
+      - Detected by template matching patterns/Gather/frame_queue_full.png.
+      - Recovered fail-closed via ESC key with fallback click to safe top-left corner (10, 10), restoring WORLD_MAP_READY.
+    evidence:
+      - "gather_task.py:25, 43, 890-910 (GameState.QUEUE_FULL, GatherResult.QUEUE_FULL)"
+      - "patterns/Gather/frame_queue_full.png"
+      - "test_gather_task.py:test_queue_full"
+    open_questions:
+      - "Queue return timer monitoring and telemetry event dispatch in application integration."
+
+  NO_TROOPS_AVAILABLE:
+    canonical_name: NO_TROOPS_AVAILABLE
+    definition: >
+      A condition detected on the march formation screen where the player has zero available
+      military units to form a fleet (all troops are either out on march, in hospital, or deceased).
+      Visually identified by the presence of a 'Recruit' button instead of troop allocation controls.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: gather_task.py
+        symbol: GameState.NO_TROOPS_AVAILABLE
+      - file: gather_task.py
+        symbol: GatherResult.NO_TROOPS_AVAILABLE
+      - file: gather_task.py
+        symbol: GatherTask._handle_no_troops
+    aliases:
+      - no_troops
+      - troops_depleted
+      - recruit_button_visible
+    deprecated_aliases: []
+    related_concepts:
+      - FORMATION
+      - QUEUE_FULL
+      - WORLD_MAP_READY
+    related_tasks:
+      - GatherTask
+    invariants:
+      - Detected by template matching patterns/Gather/frame_no_troops_available.png (Recruit button).
+      - Automation MUST NOT click 'Recruit' or 'Set Out'; it must immediately abort the march and recover to WORLD_MAP_READY via ESC.
+    evidence:
+      - "gather_task.py:45, 980-1025 (GameState.NO_TROOPS_AVAILABLE)"
+      - "capture_no_troops_template.py:92"
+      - "patterns/Gather/frame_no_troops_available.png"
+      - "test_gather_live_transitions.py:test_14_no_troops_available"
+    open_questions:
+      - "Evaluating whether a future Barracks automation task should trigger upon NO_TROOPS_AVAILABLE."
+
+  SEARCH_FAILED:
+    canonical_name: SEARCH_FAILED
+    definition: >
+      A transient notification banner overlay displayed over the world map or search dialog
+      indicating that no target matching the requested search level or type exists within
+      the scanning radius.
+    category: SEARCH_RESULT
+    status: DRAFT
+    code_symbols:
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_SEARCH_FAILED
+      - file: gather_task.py
+        symbol: GatherTask._handle_search_failed
+    aliases:
+      - resource_search_failed
+      - search_failed_banner
+    deprecated_aliases: []
+    related_concepts:
+      - RESOURCE_SEARCH_BASE
+      - RESOURCE_TYPE
+    related_tasks:
+      - GatherTask
+    invariants:
+      - Detected by template matching patterns/Gather/frame_resource_search_failed.png.
+      - Transient visual banner; requires polling across a detection window.
+      - Triggers level decrement and search retry routine.
+    evidence:
+      - "gather_task.py:41, 850-862 (GameState.RESOURCE_SEARCH_FAILED handling)"
+      - "patterns/Gather/frame_resource_search_failed.png"
+      - "test_gather_task.py:test_search_failed"
+    open_questions:
+      - "Harmonizing search failure detection between GatherTask (banner detection) and MonsterTask (timeout inference)."
+
+  HUMAN_ENTRY_WAIT:
+    canonical_name: HUMAN_ENTRY_WAIT
+    definition: >
+      An operational safety protocol used exclusively during controlled live diagnostic and
+      calibration procedures where the automated agent pauses passively without sending input,
+      allowing a human operator to manually position the game client to a required entry state.
+    category: SAFETY_PROTOCOL
+    status: DRAFT
+    code_symbols:
+      - file: .agents/policies/live-test-policy.md
+        symbol: HUMAN ENTRY WAIT
+      - file: .agents/policies/task-state-policy.md
+        symbol: WAITING_USER_ENTRY
+      - file: test_gather_live_transitions.py
+        symbol: test_14_no_troops_available
+    aliases:
+      - WAITING_USER_ENTRY
+      - human_entry_wait
+      - diagnostic_pause
+    deprecated_aliases: []
+    related_concepts: []
+    related_tasks:
+      - All Tasks (Diagnostic / Calibration Mode Only)
+    invariants:
+      - Strictly prohibited during unattended production execution.
+      - Must be strictly bounded by an automated timeout (maximum 120 seconds).
+      - Agent must not emit mouse or keyboard inputs while in this state.
+    evidence:
+      - ".agents/policies/live-test-policy.md:42-66"
+      - ".agents/policies/task-state-policy.md:83-97"
+      - "test_gather_live_transitions.py:1486-1500"
+      - "capture_no_troops_template.py:5"
+    open_questions:
+      - "Standardizing human operator notification hooks (GUI prompt or CLI banner) across all diagnostic runners."
+
+  IN_GAME_MAIL:
+    canonical_name: IN_GAME_MAIL
+    definition: >
+      The in-game messaging and mail interface in Age of Origins, containing system notifications,
+      reward distribution packets, alliance announcements, and battle/scout reports.
+    category: GAME_FEATURE
+    status: DRAFT
+    code_symbols:
+      - file: read_email_task.py
+        symbol: ReadEmailTask
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.MAIL_SCREEN
+    aliases:
+      - mail
+      - email
+      - mailbox
+      - in_game_mail
+    deprecated_aliases: []
+    related_concepts:
+      - MAIN_CITY_UI
+      - WORLD_MAP_READY
+    related_tasks:
+      - ReadEmailTask
+    invariants:
+      - Opened via the mail icon button located in the bottom HUD toolbar.
+      - Screen presence verified by template matching the 'System' header landmark.
+    evidence:
+      - "read_email_task.py:1-464"
+      - "patterns/ReadEmailTask/frame_mail_screen.png"
+      - "patterns/ReadEmailTask/frame_mail_badge.png"
+    open_questions:
+      - "Supporting selective tab filtering (System vs Battle vs Alliance) in future task slices."
+
+  RESOURCE_TYPE:
+    canonical_name: RESOURCE_TYPE
+    definition: >
+      The standardized taxonomy of 5 gatherable world map resource categories in Age of Origins:
+      farmstead (food), oil_field (oil), steel_mill (steel), mineral_mine (minerals), and gold_mine (gold).
+    category: GAME_TAXONOMY
+    status: DRAFT
+    code_symbols:
+      - file: gather_task.py
+        symbol: VALID_GATHER_RESOURCES
+      - file: gather_task.py
+        symbol: GatherConfig.resource_type
+    aliases:
+      - resource_category
+      - gatherable_resource
+    deprecated_aliases: []
+    related_concepts:
+      - RESOURCE_SEARCH_BASE
+    related_tasks:
+      - GatherTask
+    invariants:
+      - "Valid values are strictly: 'farmstead', 'oil_field', 'steel_mill', 'mineral_mine', 'gold_mine'."
+      - Mapped to pre-calibrated tab bounding boxes within patterns/Gather/frame_resource_search.pickle.
+    evidence:
+      - "gather_task.py:49-55 (VALID_GATHER_RESOURCES tuple)"
+      - "patterns/Gather/frame_resource_search.pickle (bounding box definitions)"
+    open_questions:
+      - "Configuring dynamic multi-resource gathering rotation policies in application integration."
+
+  STRONGEST_COMMANDER:
+    canonical_name: STRONGEST_COMMANDER
+    definition: >
+      The bi-weekly cross-nation competitive event in Age of Origins (also known as Kill Event / Void / Frenzy),
+      featuring multi-day phases including Gathering, Building, Monster Killing, and Cross-Nation Warfare.
+    category: GAME_EVENT
+    status: DRAFT
+    code_symbols:
+      - file: main.py
+        symbol: extract_strongest_commander_ranking
+      - file: void_stats.py
+        symbol: compute_void_stats
+    aliases:
+      - SC
+      - kill_event
+      - void_event
+      - ke_phase_ranking
+    deprecated_aliases: []
+    related_concepts:
+      - NATION
+      - PLAYER_CITY
+      - BATTLE_POWER
+    related_tasks:
+      - NationRankingScraper
+    invariants:
+      - Produces time-series ranking datasets tracking individual player and alliance scores across phases.
+    evidence:
+      - "main.py:309-395 (Strongest Commander ranking extraction)"
+      - "void_stats.py:1-120 (Void statistical analysis and ranking aggregations)"
+      - "Readme.md:124-130"
+    open_questions:
+      - "Aligning automated ranking scraper execution schedules with active Strongest Commander event calendars."
+
+  NATION:
+    canonical_name: NATION
+    definition: >
+      The distinct game server / realm instance in Age of Origins (e.g. World 385, Nation 520)
+      hosting a discrete population of player cities and alliances.
+    category: GAME_INFRASTRUCTURE
+    status: DRAFT
+    code_symbols:
+      - file: main.py
+        symbol: navigate_nation_rankings
+      - file: conf.json
+        symbol: nation
+      - file: nation_ranking_processing.py
+        symbol: process_nation
+    aliases:
+      - world
+      - server
+      - realm
+    deprecated_aliases: []
+    related_concepts:
+      - PLAYER_CITY
+      - ALLIANCE
+      - STRONGEST_COMMANDER
+    related_tasks:
+      - NationRankingScraper
+    invariants:
+      - Identified by an integer world/nation number.
+      - Boundaries strictly constrain rankings and alliance rosters.
+    evidence:
+      - "main.py:431 (nation navigation)"
+      - "conf.json (target nation parameter)"
+      - "Readme.md:14"
+    open_questions:
+      - "Multi-nation automated profile switching in ConfigurationStore."
+
+  ALLIANCE:
+    canonical_name: ALLIANCE
+    definition: >
+      A collaborative guild / clan entity of commanders within a Nation realm,
+      structured with rank tiers from R1 (recruit) to R5 (alliance leader), possessing
+      collective battle power, territory, and shared technology buffs.
+    category: SOCIAL_ENTITY
+    status: DRAFT
+    code_symbols:
+      - file: processAllianceMembersPage.py
+        symbol: process_alliance_members_page
+      - file: main.py
+        symbol: ranking_info
+    aliases:
+      - guild
+      - clan
+    deprecated_aliases: []
+    related_concepts:
+      - PLAYER_CITY
+      - NATION
+      - BATTLE_POWER
+    related_tasks:
+      - NationRankingScraper
+    invariants:
+      - Contains member rosters scraped from ranking and alliance management screens.
+      - Members possess an assigned rank (R1, R2, R3, R4, R5/Leader).
+    evidence:
+      - "processAllianceMembersPage.py:1-550"
+      - "main.py:189-195"
+      - "patterns/alliance_members_frame.png"
+    open_questions:
+      - "Delta tracking for member roster movements and alliance mergers over time."
+
+  BATTLE_POWER:
+    canonical_name: BATTLE_POWER
+    definition: >
+      The primary scalar combat strength score of a commander account or alliance in Age of Origins,
+      calculated from troop count, officer levels, technology tree upgrades, and building levels.
+    category: METRIC
+    status: DRAFT
+    code_symbols:
+      - file: processAllianceMembersPage.py
+        symbol: readerLargeNumbers.read
+      - file: main.py
+        symbol: nation_ranking_commander_power
+      - file: insert_rankings_to_db.py
+        symbol: bp
+    aliases:
+      - BP
+      - combat_power
+      - power
+    deprecated_aliases: []
+    related_concepts:
+      - PLAYER_CITY
+      - ALLIANCE
+    related_tasks:
+      - NationRankingScraper
+    invariants:
+      - Represented as a non-negative integer or long integer in SQLite database tables.
+      - Read via ReaderLargeNumbers optical character recognition.
+    evidence:
+      - "processAllianceMembersPage.py:522"
+      - "main.py:180"
+      - "insert_rankings_to_db.py:70"
+    open_questions:
+      - "OCR character segmentation robustness on varying large-number formatting (commas vs periods)."
+
+  MERIT:
+    canonical_name: MERIT
+    definition: >
+      A warfare experience and achievement score awarded to commanders for killing or wounding
+      enemy troops in combat, governing player military rank and title advancement.
+    category: METRIC
+    status: DRAFT
+    code_symbols:
+      - file: aooutils/ocr.py
+        symbol: ReaderMeritProgression
+      - file: main.py
+        symbol: nation_ranking_commander_merit
+      - file: processAllianceMembersPage.py
+        symbol: city_info_merite_frame
+    aliases:
+      - commander_merit
+      - military_merit
+    deprecated_aliases: []
+    related_concepts:
+      - PLAYER_CITY
+    related_tasks:
+      - NationRankingScraper
+    invariants:
+      - Read from the player city info frame via ReaderMeritProgression.
+    evidence:
+      - "aooutils/ocr.py:278-313"
+      - "processAllianceMembersPage.py:87, 528"
+      - "main.py:182"
+    open_questions:
+      - "Maintaining OCR template tolerance across rotating military rank badges."
+
+  LUXURIOUSNESS:
+    canonical_name: LUXURIOUSNESS
+    definition: >
+      A cosmetic and city development score awarded for acquiring building skins, decorations,
+      and avatar frames, displayed on the commander profile screen.
+    category: METRIC
+    status: DRAFT
+    code_symbols:
+      - file: aooutils/ocr.py
+        symbol: ReaderLuxuriousness
+      - file: patterns/Luxuriousness_Large.png
+        symbol: asset
+      - file: processAllianceMembersPage.py
+        symbol: readerLuxuriousness.read
+    aliases:
+      - city_luxuriousness
+      - development_score
+    deprecated_aliases: []
+    related_concepts:
+      - PLAYER_CITY
+    related_tasks:
+      - NationRankingScraper
+    invariants:
+      - Read from the city info frame via ReaderLuxuriousness.
+    evidence:
+      - "aooutils/ocr.py:448-476"
+      - "processAllianceMembersPage.py:526"
+      - "patterns/Luxuriousness_Large.png"
+    open_questions:
+      - "Evaluating necessity of tracking luxuriousness in modern gameplay automation."
