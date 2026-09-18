@@ -13,6 +13,7 @@ Usage:
 """
 
 import cv2
+import numpy as np
 import pickle
 import time
 import os
@@ -117,6 +118,19 @@ class MonsterTask:
         self.screenshot_count = 0
         self.last_world_state = None
 
+        # Load Monster Report template for dynamic visual localization
+        self.mr_template = None
+        mr_template_path = os.path.join("patterns", "Monster", "monster_report_icon.png")
+        if os.path.exists(mr_template_path):
+            self.mr_template = cv2.imread(mr_template_path)
+            if self.mr_template is not None:
+                print(f"[MonsterTask] Loaded Monster Report template: {self.mr_template.shape[1]}x{self.mr_template.shape[0]}")
+
+        # Icon row region (y1%, x1%, y2%, x2%) - where resource/Monster Report icons live
+        self.icon_row_region = (0.775, 0.0, 0.845, 1.0)  # y1%, x1%, y2%, x2%
+        self.mr_match_threshold = 0.15
+        self.max_swipes = 2
+
     def _capture_screenshot(self):
         """Capture and convert screenshot from RGB to BGR."""
         screenshot = self.adapter.capture_game_area()
@@ -132,13 +146,76 @@ class MonsterTask:
 
         return screenshot
 
+    def _detect_msf_multimatch(self, screenshot, threshold=0.15,
+                                cyan_thresh=0.10, y_min=150, y_max=420,
+                                x_min=50, x_max=370):
+        """Detect MONSTER_SEARCH_FOUND using full-image multi-match + cyan ratio.
+
+        Instead of ROI-based matching (which produces false positives from blue
+        buildings), this scans the full image for ALL template matches below
+        threshold, then verifies each match location contains sufficient bright
+        cyan pixels (the arrow's signature color).
+
+        Returns:
+            (detected, score) tuple matching GatherFrame.detect() interface.
+        """
+        frame = self.frames.get("monster_search_found")
+        if frame is None:
+            return False, 1.0
+
+        h, w = screenshot.shape[:2]
+        template = frame.ref_pattern
+        th, tw = template.shape[:2]
+
+        try:
+            result = cv2.matchTemplate(screenshot, template, cv2.TM_SQDIFF_NORMED)
+        except Exception:
+            return False, 1.0
+
+        hsv = cv2.cvtColor(screenshot, cv2.COLOR_BGR2HSV)
+        locations = np.where(result <= threshold)
+
+        best_score = 1.0
+        found = False
+
+        for y, x in zip(locations[0], locations[1]):
+            score = float(result[y, x])
+            match_cx = x + tw // 2
+            match_cy = y + th // 2
+
+            if match_cy < y_min or match_cy > y_max:
+                continue
+            if match_cx < x_min or match_cx > x_max:
+                continue
+
+            y1s = max(0, y)
+            y2s = min(h, y + th)
+            x1s = max(0, x)
+            x2s = min(w, x + tw)
+            patch_hsv = hsv[y1s:y2s, x1s:x2s]
+
+            cyan_mask = cv2.inRange(
+                patch_hsv, np.array([88, 100, 200]), np.array([100, 255, 255])
+            )
+            patch_pixels = patch_hsv.shape[0] * patch_hsv.shape[1]
+            if patch_pixels == 0:
+                continue
+            cyan_ratio = cv2.countNonZero(cyan_mask) / patch_pixels
+
+            if cyan_ratio > cyan_thresh and score < best_score:
+                best_score = score
+                found = True
+
+        return found, best_score if found else 1.0
+
     def _detect_state(self, screenshot):
         """Detect current game state using priority chain."""
         h, w = screenshot.shape[:2]
 
-        # 1. MONSTER_SEARCH_FOUND (yellow arrow) - highest priority
+        # 1. MONSTER_SEARCH_FOUND (cyan arrow) - highest priority
+        #    Uses full-image multi-match + cyan ratio to avoid building FPs
         if "monster_search_found" in self.frames:
-            detected, score = self.frames["monster_search_found"].detect(screenshot)
+            detected, score = self._detect_msf_multimatch(screenshot)
             if detected:
                 return MonsterGameState.MONSTER_SEARCH_FOUND, score
 
@@ -206,7 +283,12 @@ class MonsterTask:
         return False, state
 
     def _open_resource_search(self):
-        """Open Resource Search from World Map Ready."""
+        """Open Resource Search from World Map Ready.
+
+        Returns (found, state) where state is either:
+        - RESOURCE_SEARCH_BASE: generic Resource Search active
+        - MONSTER_SEARCH_BASE: Monster Report already active (remembered tab)
+        """
         screenshot = self._capture_screenshot()
         state, score = self._detect_state(screenshot)
 
@@ -218,38 +300,99 @@ class MonsterTask:
             self.frames["world_map_ready"].click_box("click", self.adapter, screenshot)
         time.sleep(1)
 
-        # Wait for Resource Search Base
-        found, state = self._wait_for_state(
-            MonsterGameState.RESOURCE_SEARCH_BASE, timeout=5
-        )
-        return found, state
+        # Wait for either Resource Search Base or Monster Search Base
+        # (Monster Report tab may already be active from previous session)
+        start_time = time.time()
+        while time.time() - start_time < 5:
+            screenshot = self._capture_screenshot()
+            state, score = self._detect_state(screenshot)
+            if state in (MonsterGameState.RESOURCE_SEARCH_BASE,
+                         MonsterGameState.MONSTER_SEARCH_BASE):
+                return True, state
+            time.sleep(0.3)
+
+        return False, state
+
+    def _locate_monster_report(self, screenshot):
+        """Locate Monster Report icon in the icon row using template matching.
+
+        Returns: (found, score, center_x, center_y) or (False, 1.0, 0, 0)
+        """
+        if self.mr_template is None:
+            return False, 1.0, 0, 0
+
+        h, w = screenshot.shape[:2]
+
+        # Extract icon row region (y1%, x1%, y2%, x2%)
+        iy1 = int(self.icon_row_region[0] * h)
+        ix1 = int(self.icon_row_region[1] * w)
+        iy2 = int(self.icon_row_region[2] * h)
+        ix2 = int(self.icon_row_region[3] * w)
+        icon_row = screenshot[iy1:iy2, ix1:ix2]
+
+        if icon_row.size == 0:
+            return False, 1.0, 0, 0
+
+        th, tw = self.mr_template.shape[:2]
+        rh, rw = icon_row.shape[:2]
+        if th > rh or tw > rw:
+            return False, 1.0, 0, 0
+
+        result = cv2.matchTemplate(icon_row, self.mr_template, cv2.TM_SQDIFF_NORMED)
+        min_score = result.min()
+        min_loc = np.unravel_index(result.argmin(), result.shape)
+
+        # Convert to full screenshot coordinates
+        match_x = min_loc[1] + ix1 + tw // 2
+        match_y = min_loc[0] + iy1 + th // 2
+
+        found = min_score <= self.mr_match_threshold
+        return found, min_score, match_x, match_y
 
     def _select_monster_report(self):
-        """Select Monster Report in Resource Search."""
-        screenshot = self._capture_screenshot()
+        """Select Monster Report using dynamic visual localization.
 
-        # Monster Report is in the resource_search frame
-        # For now, we need to find where Monster Report is
-        # Let's look for it in the frame boxes
-        if "resource_search" in self.frames:
-            frame = self.frames["resource_search"]
-            # Monster Report might be a tab or button
-            # We'll need to identify its location
-            # For now, let's click on the area where Monster Report typically is
-            # In the resource search panel, Monster Report is usually a tab
+        Locates Monster Report in the icon row via template matching.
+        If not visible, swipes the icon row to reveal it.
+        Bounded retry with max_swipes attempts.
+        """
+        if self.mr_template is None:
+            print("[MonsterTask] ERROR: Monster Report template not loaded")
+            return False
 
-            # Click on the Monster Report tab area
-            # This is a placeholder - we'll need to identify the exact location
-            h, w = screenshot.shape[:2]
+        th, tw = self.mr_template.shape[:2]
 
-            # Monster Report is typically in the upper portion of the search panel
-            # Let's click on a reasonable location
-            # Based on typical game UI, Monster Report tab might be around:
-            # x=200 (center), y=100 (upper area)
-            self.adapter.click(200, 100)
-            time.sleep(1)
+        for attempt in range(self.max_swipes + 1):
+            screenshot = self._capture_screenshot()
+            found, score, cx, cy = self._locate_monster_report(screenshot)
 
-            return True
+            box = ((cx - tw // 2, cy - th // 2), (cx + tw // 2, cy + th // 2))
+
+            print(f"[MonsterTask] MR locate attempt {attempt + 1}:")
+            print(f"  score={score:.4f}  box={box}  center=({cx},{cy})")
+            print(f"  threshold={self.mr_match_threshold}  found={found}")
+
+            if found:
+                self.adapter.click(cx, cy)
+                time.sleep(1)
+                return True
+
+            if attempt < self.max_swipes:
+                h, w = screenshot.shape[:2]
+                swipe_y = int(0.81 * h)
+                swipe_x_start = int(0.85 * w)
+                swipe_x_end = int(0.15 * w)
+                print(f"  swipe #{attempt + 1}: ({swipe_x_start},{swipe_y}) -> ({swipe_x_end},{swipe_y})")
+                self.adapter.swipe(swipe_x_start, swipe_y, swipe_x_end, swipe_y)
+                time.sleep(0.8)
+
+                verify = self._capture_screenshot()
+                state, _ = self._detect_state(verify)
+                if state != MonsterGameState.RESOURCE_SEARCH_BASE:
+                    print(f"[MonsterTask] WARNING: state changed after swipe: {state.value}")
+                    return False
+
+        print("[MonsterTask] ERROR: Monster Report not found after max swipes")
         return False
 
     def _verify_monster_search_base(self):
@@ -262,66 +405,90 @@ class MonsterTask:
         return False, score
 
     def _set_level(self, level):
-        """Set monster level via direct input."""
+        """Set monster level via Android ADB input.
+
+        Uses Monster-specific level_input box from monster_search_base frame
+        for the click target, then Android long-press / input text / ENTER.
+
+        Sequence:
+            1. Click level_input (frame-derived center)
+            2. adapter.android_long_press(20, 618, 1800)
+            3. adapter.android_input_text(str(level))
+            4. adapter.android_keyevent(66)
+            5. Verify return to MONSTER_SEARCH_BASE
+            6. Update current_level
+        """
         screenshot = self._capture_screenshot()
         h, w = screenshot.shape[:2]
 
-        # Click on the level input field
-        # Level bar is typically at the bottom of the search panel
-        if "resource_search" in self.frames:
-            frame = self.frames["resource_search"]
-            if "level_bar" in frame.boxes:
-                box = frame.boxes["level_bar"]
-                cx = int((box[0][0] + box[1][0]) / 2 * w)
-                cy = int((box[0][1] + box[1][1]) / 2 * h)
-                self.adapter.click(cx, cy)
-                time.sleep(0.5)
+        frame = self.frames.get("monster_search_base")
+        if not frame or "level_input" not in frame.boxes:
+            return False
 
-                # Select all and type new level using adapter methods
-                self.adapter.press_key_combo("ctrl", "a")
-                time.sleep(0.2)
+        box = frame.boxes["level_input"]
+        cx = int((box[0][0] + box[1][0]) / 2 * w)
+        cy = int((box[0][1] + box[1][1]) / 2 * h)
 
-                # Type the level digits
-                self.adapter.type_text(str(level))
-                time.sleep(0.2)
+        # 1. Click level_input field (frame-derived, not hard-coded)
+        self.adapter.click(cx, cy)
+        time.sleep(0.5)
 
-                # Click OK or press Enter
-                self.adapter.send_key("{ENTER}")
-                time.sleep(0.5)
+        # 2. Long-press to select existing numeric value
+        self.adapter.android_long_press(20, 618, 1800)
+        time.sleep(0.5)
 
-                self.current_level = level
-                return True
-        return False
+        # 3. Input configured level
+        self.adapter.android_input_text(str(level))
+        time.sleep(0.5)
+
+        # 4. ENTER to confirm
+        self.adapter.android_keyevent(66)
+        time.sleep(1.0)
+
+        # 5. Verify return to MONSTER_SEARCH_BASE
+        verify_screenshot = self._capture_screenshot()
+        state, _ = self._detect_state(verify_screenshot)
+        if state != MonsterGameState.MONSTER_SEARCH_BASE:
+            print(f"[MonsterTask] Level input did not return to MONSTER_SEARCH_BASE: {state.value}")
+            return False
+
+        # 6. Update current_level only after verified return
+        self.current_level = level
+        return True
 
     def _click_go(self):
-        """Click Go button."""
+        """Click Go button.
+
+        Uses Monster-specific go box from monster_search_base frame.
+        """
         screenshot = self._capture_screenshot()
         h, w = screenshot.shape[:2]
 
-        if "resource_search" in self.frames:
-            frame = self.frames["resource_search"]
-            if "go" in frame.boxes:
-                box = frame.boxes["go"]
-                cx = int((box[0][0] + box[1][0]) / 2 * w)
-                cy = int((box[0][1] + box[1][1]) / 2 * h)
-                self.adapter.click(cx, cy)
-                return True
+        frame = self.frames.get("monster_search_base")
+        if frame and "go" in frame.boxes:
+            box = frame.boxes["go"]
+            cx = int((box[0][0] + box[1][0]) / 2 * w)
+            cy = int((box[0][1] + box[1][1]) / 2 * h)
+            self.adapter.click(cx, cy)
+            return True
         return False
 
     def _click_level_decrease(self):
-        """Click level decrease button."""
+        """Click level decrease button.
+
+        Uses Monster-specific level_decrease box from monster_search_base frame.
+        """
         screenshot = self._capture_screenshot()
         h, w = screenshot.shape[:2]
 
-        if "resource_search" in self.frames:
-            frame = self.frames["resource_search"]
-            if "level_decrease" in frame.boxes:
-                box = frame.boxes["level_decrease"]
-                cx = int((box[0][0] + box[1][0]) / 2 * w)
-                cy = int((box[0][1] + box[1][1]) / 2 * h)
-                self.adapter.click(cx, cy)
-                time.sleep(0.3)
-                return True
+        frame = self.frames.get("monster_search_base")
+        if frame and "level_decrease" in frame.boxes:
+            box = frame.boxes["level_decrease"]
+            cx = int((box[0][0] + box[1][0]) / 2 * w)
+            cy = int((box[0][1] + box[1][1]) / 2 * h)
+            self.adapter.click(cx, cy)
+            time.sleep(0.3)
+            return True
         return False
 
     def _wait_for_clean_base(self, timeout=2.5, interval=0.10):
@@ -414,9 +581,18 @@ class MonsterTask:
             self.last_world_state = state
             return MonsterResult.TRANSITION_FAILED
 
-        # Select Monster Report
-        if not self._select_monster_report():
-            print(f"[MonsterTask] Failed to select Monster Report")
+        # Handle remembered-tab branch:
+        # MONSTER_SEARCH_BASE = Monster Report already active (skip selection)
+        # RESOURCE_SEARCH_BASE = generic Resource Search active (select MR)
+        if state == MonsterGameState.MONSTER_SEARCH_BASE:
+            print(f"[MonsterTask] Monster Report already active (remembered tab)")
+        elif state == MonsterGameState.RESOURCE_SEARCH_BASE:
+            if not self._select_monster_report():
+                print(f"[MonsterTask] Failed to select Monster Report")
+                self.last_world_state = state
+                return MonsterResult.TRANSITION_FAILED
+        else:
+            print(f"[MonsterTask] Unexpected state after Radar: {state.value}")
             self.last_world_state = state
             return MonsterResult.TRANSITION_FAILED
 

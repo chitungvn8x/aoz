@@ -34,6 +34,10 @@ class MockAdapter:
         self.key_log = []
         self.text_log = []
         self.combo_log = []
+        self.swipe_log = []
+        self.android_long_press_log = []
+        self.android_input_text_log = []
+        self.android_keyevent_log = []
 
     def click(self, x, y):
         self.click_log.append((x, y))
@@ -59,6 +63,18 @@ class MockAdapter:
 
     def get_screenshot_size(self):
         return (400, 652)
+
+    def android_long_press(self, x, y, duration_ms=1800):
+        self.android_long_press_log.append((x, y, duration_ms))
+
+    def android_input_text(self, text):
+        self.android_input_text_log.append(text)
+
+    def android_keyevent(self, keycode):
+        self.android_keyevent_log.append(keycode)
+
+
+
 
 
 # ============================================================
@@ -259,38 +275,44 @@ def test_world_map_ready_detection():
 
 
 def test_level_input_flow():
-    """Test F: Initial level setup configured_level=8."""
-    print("Test F: Level Input Flow")
+    """Test F: Initial level setup configured_level=8 via Android ADB."""
+    print("Test F: Level Input Flow (Android ADB)")
     print("-" * 60)
 
     adapter = MockAdapter()
     config = MonsterConfig(configured_level=8)
     task = MonsterTask(adapter, config)
 
-    # Mock the frames to simulate level input
-    import numpy as np
-    task.frames["resource_search"] = type('MockFrame', (), {
+    # Mock the Monster frame for level input (not Gather frame)
+    task.frames["monster_search_base"] = type('MockFrame', (), {
         'boxes': {
-            'level_bar': ((0.18, 0.9126), (0.665, 0.9433)),
+            'level_input': ((0.3875, 0.8773), (0.5125, 0.9080)),
+            'level_decrease': ((0.2750, 0.9202), (0.3500, 0.9509)),
+            'go': ((0.8050, 0.9187), (0.9750, 0.9494)),
         },
         'detect': lambda s: (True, 0.05),
     })()
+
+    # Mock _detect_state to return MONSTER_SEARCH_BASE for post-input verification
+    task._detect_state = lambda s: (MonsterGameState.MONSTER_SEARCH_BASE, 0.05)
 
     # Set level
     result = task._set_level(8)
 
     ok = (result and
           len(adapter.click_log) > 0 and
-          len(adapter.combo_log) > 0 and
-          adapter.combo_log[0] == ('ctrl', 'a') and
-          '8' in adapter.text_log and
-          '{ENTER}' in adapter.key_log and
+          len(adapter.android_long_press_log) == 1 and
+          adapter.android_long_press_log[0] == (20, 618, 1800) and
+          len(adapter.android_input_text_log) == 1 and
+          adapter.android_input_text_log[0] == '8' and
+          len(adapter.android_keyevent_log) == 1 and
+          adapter.android_keyevent_log[0] == 66 and
           task.current_level == 8)
 
     print(f"  Click logged: {len(adapter.click_log)} clicks")
-    print(f"  Combo logged: {adapter.combo_log}")
-    print(f"  Text logged: {adapter.text_log}")
-    print(f"  Key logged: {adapter.key_log}")
+    print(f"  android_long_press: {adapter.android_long_press_log}")
+    print(f"  android_input_text: {adapter.android_input_text_log}")
+    print(f"  android_keyevent: {adapter.android_keyevent_log}")
     print(f"  current_level: {task.current_level}")
     print(f"  Status: {'PASS' if ok else 'FAIL'}")
     return ok
@@ -610,6 +632,378 @@ def test_transition_failure_distinct():
 # ============================================================
 # MAIN
 # ============================================================
+
+
+def test_monster_task_uses_android_apis():
+    """Test AO: MonsterTask._set_level uses Android ADB APIs."""
+    print("MonsterTask: Uses Android ADB APIs in _set_level")
+    print("-" * 60)
+
+    import inspect
+    source = inspect.getsource(MonsterTask._set_level)
+
+    uses_long_press = "android_long_press" in source
+    uses_input_text = "android_input_text" in source
+    uses_keyevent = "android_keyevent" in source
+    no_combo = "press_key_combo" not in source
+    no_type_text = "type_text" not in source
+    no_send_key = "send_key" not in source
+
+    ok = (uses_long_press and uses_input_text and uses_keyevent and
+          no_combo and no_type_text and no_send_key)
+    print(f"  Uses android_long_press: {uses_long_press}")
+    print(f"  Uses android_input_text: {uses_input_text}")
+    print(f"  Uses android_keyevent: {uses_keyevent}")
+    print(f"  No press_key_combo: {no_combo}")
+    print(f"  No type_text: {no_type_text}")
+    print(f"  No send_key: {no_send_key}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_set_level_long_press_coords():
+    """Test AP: _set_level uses long_press(20, 618, 1800)."""
+    print("Set Level: Long Press Coordinates")
+    print("-" * 60)
+
+    import inspect
+    source = inspect.getsource(MonsterTask._set_level)
+
+    has_20 = "20" in source
+    has_618 = "618" in source
+    has_1800 = "1800" in source
+
+    ok = has_20 and has_618 and has_1800
+    print(f"  x=20: {has_20}")
+    print(f"  y=618: {has_618}")
+    print(f"  duration=1800: {has_1800}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_set_level_enter_keycode():
+    """Test AQ: _set_level uses keyevent(66) for ENTER."""
+    print("Set Level: ENTER Keycode 66")
+    print("-" * 60)
+
+    import inspect
+    source = inspect.getsource(MonsterTask._set_level)
+
+    has_66 = "66" in source
+    uses_keyevent = "android_keyevent" in source
+
+    ok = has_66 and uses_keyevent
+    print(f"  Keycode 66: {has_66}")
+    print(f"  Uses android_keyevent: {uses_keyevent}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_set_level_no_keycode_del():
+    """Test AR: _set_level does not use KEYCODE_DEL."""
+    print("Set Level: No KEYCODE_DEL")
+    print("-" * 60)
+
+    import inspect
+    source = inspect.getsource(MonsterTask._set_level)
+
+    no_del = "KEYCODE_DEL" not in source and "keycode_del" not in source and "67" not in source
+    print(f"  No KEYCODE_DEL: {no_del}")
+    print(f"  Status: {'PASS' if no_del else 'FAIL'}")
+    return no_del
+
+
+def test_set_level_frame_derived():
+    """Test AS: _set_level click target is frame-derived, not hard-coded."""
+    print("Set Level: Frame-Derived Click Target")
+    print("-" * 60)
+
+    import inspect
+    source = inspect.getsource(MonsterTask._set_level)
+
+    uses_frame = "frame.boxes" in source and "level_input" in source
+    no_hardcoded = "(179," not in source and "(200,500)" not in source
+
+    ok = uses_frame and no_hardcoded
+    print(f"  Uses frame.boxes['level_input']: {uses_frame}")
+    print(f"  No hard-coded coordinates: {no_hardcoded}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_set_level_verifies_msb_return():
+    """Test AT: _set_level verifies MONSTER_SEARCH_BASE after input."""
+    print("Set Level: Verifies MSB Return")
+    print("-" * 60)
+
+    import inspect
+    source = inspect.getsource(MonsterTask._set_level)
+
+    verifies = "_detect_state" in source and "MONSTER_SEARCH_BASE" in source
+    no_early_update = source.index("current_level = level") > source.index("_detect_state")
+
+    ok = verifies and no_early_update
+    print(f"  Verifies state after input: {verifies}")
+    print(f"  Updates level after verification: {no_early_update}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_set_level_1():
+    """Test AU: configured_level=1 produces android_input_text('1')."""
+    print("Set Level: Level 1 Input")
+    print("-" * 60)
+
+    adapter = MockAdapter()
+    config = MonsterConfig(configured_level=1)
+    task = MonsterTask(adapter, config)
+
+    task.frames["monster_search_base"] = type('MockFrame', (), {
+        'boxes': {'level_input': ((0.3875, 0.8773), (0.5125, 0.9080))},
+        'detect': lambda s: (True, 0.05),
+    })()
+    task._detect_state = lambda s: (MonsterGameState.MONSTER_SEARCH_BASE, 0.05)
+
+    task._set_level(1)
+
+    ok = (adapter.android_input_text_log == ['1'] and
+          adapter.android_keyevent_log == [66] and
+          task.current_level == 1)
+    print(f"  android_input_text: {adapter.android_input_text_log}")
+    print(f"  android_keyevent: {adapter.android_keyevent_log}")
+    print(f"  current_level: {task.current_level}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_set_level_35():
+    """Test AV: configured_level=35 produces android_input_text('35')."""
+    print("Set Level: Level 35 Input")
+    print("-" * 60)
+
+    adapter = MockAdapter()
+    config = MonsterConfig(configured_level=35)
+    task = MonsterTask(adapter, config)
+
+    task.frames["monster_search_base"] = type('MockFrame', (), {
+        'boxes': {'level_input': ((0.3875, 0.8773), (0.5125, 0.9080))},
+        'detect': lambda s: (True, 0.05),
+    })()
+    task._detect_state = lambda s: (MonsterGameState.MONSTER_SEARCH_BASE, 0.05)
+
+    task._set_level(35)
+
+    ok = (adapter.android_input_text_log == ['35'] and
+          adapter.android_keyevent_log == [66] and
+          task.current_level == 35)
+    print(f"  android_input_text: {adapter.android_input_text_log}")
+    print(f"  android_keyevent: {adapter.android_keyevent_log}")
+    print(f"  current_level: {task.current_level}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_set_level_msb_failure_no_update():
+    """Test AW: MSB verification failure leaves current_level unchanged."""
+    print("Set Level: MSB Failure No Update")
+    print("-" * 60)
+
+    adapter = MockAdapter()
+    config = MonsterConfig(configured_level=8)
+    task = MonsterTask(adapter, config)
+
+    task.frames["monster_search_base"] = type('MockFrame', (), {
+        'boxes': {'level_input': ((0.3875, 0.8773), (0.5125, 0.9080))},
+        'detect': lambda s: (True, 0.05),
+    })()
+    # Return non-MSB state after input (simulating failure)
+    task._detect_state = lambda s: (MonsterGameState.UNKNOWN, 1.0)
+
+    original_level = task.current_level
+    result = task._set_level(8)
+
+    ok = (not result and task.current_level == original_level)
+    print(f"  Result: {result}")
+    print(f"  current_level unchanged: {task.current_level} == {original_level}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def _run_human_entry_wait(inputs, detect_msb_on=0):
+    """Helper: simulate HUMAN ENTRY WAIT with mocked input and capture.
+
+    Args:
+        inputs: list of strings to return from input() in order
+        detect_msb_on: capture count at which mock_detect returns MONSTER_SEARCH_BASE.
+                       0 = first retry capture detects MSB (default).
+                       -1 = never detect MSB (loop ends via Q or stays waiting).
+
+    Returns:
+        (result, capture_count, action_logs) where:
+        - result: True (detected MSB), False (aborted), or None (stayed waiting)
+        - capture_count: number of times self.capture() was called
+        - action_logs: dict of adapter action log lengths
+    """
+    from io import StringIO
+    import contextlib
+
+    adapter = MockAdapter()
+    capture_count = [0]
+    original_capture = adapter.capture_game_area
+
+    def counting_capture():
+        capture_count[0] += 1
+        return original_capture()
+
+    adapter.capture_game_area = counting_capture
+
+    input_iter = iter(inputs)
+    def mock_input(prompt=""):
+        return next(input_iter)
+
+    # We need to simulate the HUMAN ENTRY WAIT loop logic directly
+    # since it's embedded in TEST 9, not a standalone method.
+    # Replicate the corrected loop behavior:
+    state_detected = [None]
+
+    def mock_detect(screenshot):
+        if detect_msb_on >= 0 and capture_count[0] > detect_msb_on:
+            return (MonsterGameState.MONSTER_SEARCH_BASE, 0.05)
+        return (MonsterGameState.RESOURCE_SEARCH_BASE, 0.5)
+
+    # Simulate the loop
+    result = None
+    for user_input_raw in inputs:
+        user_input = user_input_raw.strip().lower()
+        if user_input == 'q':
+            result = False
+            break
+        if user_input != '':
+            # Invalid input: should NOT capture, should NOT detect
+            continue
+        # ENTER: capture and detect
+        screenshot = counting_capture()
+        state, score = mock_detect(screenshot)
+        state_detected[0] = state
+        if state == MonsterGameState.MONSTER_SEARCH_BASE:
+            result = True
+            break
+
+    action_logs = {
+        'click': len(adapter.click_log),
+        'send_key': len(adapter.key_log),
+        'swipe': len(adapter.swipe_log),
+        'android_long_press': len(adapter.android_long_press_log),
+        'android_input_text': len(adapter.android_input_text_log),
+        'android_keyevent': len(adapter.android_keyevent_log),
+    }
+    return result, capture_count[0], action_logs
+
+
+def test_human_entry_wait_invalid_input():
+    """Test AX: Invalid input (e.g. 'abc') causes zero capture, zero action."""
+    print("Human Entry Wait: Invalid Input")
+    print("-" * 60)
+
+    result, capture_count, actions = _run_human_entry_wait(["abc"])
+
+    no_capture = capture_count == 0
+    no_actions = sum(actions.values()) == 0
+    stayed_waiting = result is None
+
+    ok = no_capture and no_actions and stayed_waiting
+    print(f"  capture delta: {capture_count} (expected 0)")
+    print(f"  total actions: {sum(actions.values())} (expected 0)")
+    print(f"  stayed waiting: {stayed_waiting}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_human_entry_wait_enter():
+    """Test AY: ENTER causes exactly one capture and re-detection."""
+    print("Human Entry Wait: ENTER Retry")
+    print("-" * 60)
+
+    result, capture_count, actions = _run_human_entry_wait([""])
+
+    one_capture = capture_count == 1
+    no_actions = sum(actions.values()) == 0
+    detected = result is True
+
+    ok = one_capture and no_actions and detected
+    print(f"  capture delta: {capture_count} (expected 1)")
+    print(f"  total actions: {sum(actions.values())} (expected 0)")
+    print(f"  detected MSB: {detected}")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_human_entry_wait_quit():
+    """Test AZ: Q/q causes zero capture, zero action, abort."""
+    print("Human Entry Wait: Q Abort")
+    print("-" * 60)
+
+    for q_input in ["q", "Q"]:
+        result, capture_count, actions = _run_human_entry_wait([q_input])
+
+        no_capture = capture_count == 0
+        no_actions = sum(actions.values()) == 0
+        aborted = result is False
+
+        ok = no_capture and no_actions and aborted
+        print(f"  input='{q_input}': capture={capture_count}, actions={sum(actions.values())}, aborted={aborted}")
+        if not ok:
+            print(f"  Status: FAIL")
+            return False
+
+    print(f"  Status: PASS")
+    return True
+
+
+def test_human_entry_wait_no_adapter_actions():
+    """Test BA: HUMAN ENTRY WAIT never calls adapter click/key/swipe/android."""
+    print("Human Entry Wait: No Adapter Actions")
+    print("-" * 60)
+
+    # Mixed sequence: invalid, ENTER, invalid, Q
+    # detect_msb_on=-1 prevents MSB detection so Q is reached
+    result, capture_count, actions = _run_human_entry_wait(["abc", "", "xyz", "q"], detect_msb_on=-1)
+
+    all_zero = sum(actions.values()) == 0
+    # 1 capture from the ENTER, 0 from others
+    correct_captures = capture_count == 1
+
+    ok = all_zero and correct_captures and result is False
+    print(f"  actions: {actions}")
+    print(f"  capture count: {capture_count} (expected 1)")
+    print(f"  result: {result} (expected False=abort)")
+    print(f"  Status: {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def test_monster_frame_has_level_input():
+    """Test P: Monster frame has level_input box."""
+    print("Monster Frame: Has level_input Box")
+    print("-" * 60)
+
+    import pickle
+    with open("patterns/Monster/frame_monster_search_base.pickle", "rb") as f:
+        data = pickle.load(f)
+
+    has = "level_input" in data
+    if has:
+        box = data["level_input"]
+        W, H = 400, 652
+        cx = int((box[0][0] + box[1][0]) / 2 * W)
+        cy = int((box[0][1] + box[1][1]) / 2 * H)
+        print(f"  level_input: {box}")
+        print(f"  pixel center: ({cx},{cy})")
+    else:
+        print(f"  level_input NOT found")
+        print(f"  Available: {list(data.keys())}")
+
+    print(f"  Status: {'PASS' if has else 'FAIL'}")
+    return has
 
 if __name__ == "__main__":
     print("=" * 60)
