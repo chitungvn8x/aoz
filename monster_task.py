@@ -13,6 +13,7 @@ Usage:
 """
 
 import cv2
+import numpy as np
 import pickle
 import time
 import os
@@ -132,13 +133,76 @@ class MonsterTask:
 
         return screenshot
 
+    def _detect_msf_multimatch(self, screenshot, threshold=0.15,
+                                cyan_thresh=0.10, y_min=150, y_max=420,
+                                x_min=50, x_max=370):
+        """Detect MONSTER_SEARCH_FOUND using full-image multi-match + cyan ratio.
+
+        Instead of ROI-based matching (which produces false positives from blue
+        buildings), this scans the full image for ALL template matches below
+        threshold, then verifies each match location contains sufficient bright
+        cyan pixels (the arrow's signature color).
+
+        Returns:
+            (detected, score) tuple matching GatherFrame.detect() interface.
+        """
+        frame = self.frames.get("monster_search_found")
+        if frame is None:
+            return False, 1.0
+
+        h, w = screenshot.shape[:2]
+        template = frame.ref_pattern
+        th, tw = template.shape[:2]
+
+        try:
+            result = cv2.matchTemplate(screenshot, template, cv2.TM_SQDIFF_NORMED)
+        except Exception:
+            return False, 1.0
+
+        hsv = cv2.cvtColor(screenshot, cv2.COLOR_BGR2HSV)
+        locations = np.where(result <= threshold)
+
+        best_score = 1.0
+        found = False
+
+        for y, x in zip(locations[0], locations[1]):
+            score = float(result[y, x])
+            match_cx = x + tw // 2
+            match_cy = y + th // 2
+
+            if match_cy < y_min or match_cy > y_max:
+                continue
+            if match_cx < x_min or match_cx > x_max:
+                continue
+
+            y1s = max(0, y)
+            y2s = min(h, y + th)
+            x1s = max(0, x)
+            x2s = min(w, x + tw)
+            patch_hsv = hsv[y1s:y2s, x1s:x2s]
+
+            cyan_mask = cv2.inRange(
+                patch_hsv, np.array([88, 100, 200]), np.array([100, 255, 255])
+            )
+            patch_pixels = patch_hsv.shape[0] * patch_hsv.shape[1]
+            if patch_pixels == 0:
+                continue
+            cyan_ratio = cv2.countNonZero(cyan_mask) / patch_pixels
+
+            if cyan_ratio > cyan_thresh and score < best_score:
+                best_score = score
+                found = True
+
+        return found, best_score if found else 1.0
+
     def _detect_state(self, screenshot):
         """Detect current game state using priority chain."""
         h, w = screenshot.shape[:2]
 
-        # 1. MONSTER_SEARCH_FOUND (yellow arrow) - highest priority
+        # 1. MONSTER_SEARCH_FOUND (cyan arrow) - highest priority
+        #    Uses full-image multi-match + cyan ratio to avoid building FPs
         if "monster_search_found" in self.frames:
-            detected, score = self.frames["monster_search_found"].detect(screenshot)
+            detected, score = self._detect_msf_multimatch(screenshot)
             if detected:
                 return MonsterGameState.MONSTER_SEARCH_FOUND, score
 
