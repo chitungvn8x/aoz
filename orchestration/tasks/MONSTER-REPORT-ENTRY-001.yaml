@@ -1,0 +1,120 @@
+protocol: AOZ_TASK_STATE_V1
+schema_version: "1.0.0"
+task_id: MONSTER-REPORT-ENTRY-001
+title: "MonsterTask Monster Report / Remembered-Tab Entry Checkpoint"
+state: COMPLETE
+resume_state: null
+priority: HIGH
+created_at: "2026-09-18T10:15:00Z"
+updated_at: "2026-09-18T12:12:00Z"
+manager: aoz-manager
+worker: aoz-monster-worker
+objective: "Isolate, verify, and checkpoint Monster Report dynamic locator and remembered-tab entry flow into feature/monster-task."
+scope:
+  allowed:
+    - "monster_task.py (entry hunks only)"
+    - "patterns/Monster/monster_report_icon.png"
+  forbidden:
+    - "patterns/Gather/frame_resource_search.pickle (excluded, shared-lock protected)"
+    - "patterns/Monster/frame_monster_search_base.*"
+    - "patterns/Monster/frame_monster_search_found.pickle"
+    - "new_parterns/**"
+    - "slice FOUND -> MONSTER_ACTION_MENU"
+    - "destructive git operations"
+context:
+  context_pack_ref: null
+  concepts:
+    - MONSTER_REPORT_ENTRY
+    - REMEMBERED_TAB
+    - DYNAMIC_LOCATOR
+  states:
+    - MonsterGameState.RESOURCE_SEARCH_BASE
+    - MonsterGameState.MONSTER_SEARCH_BASE
+  actions:
+    - MonsterTask._locate_monster_report
+    - MonsterTask._select_monster_report
+    - MonsterTask._open_resource_search
+  landmarks:
+    - patterns/Monster/monster_report_icon.png
+  owned_files:
+    - monster_task.py
+    - test_monster_task.py
+    - patterns/Monster/**
+  shared_components: []
+  adrs: []
+  safety_rules:
+    - "Bounded swipe retry: max 2 swipes."
+    - "Zero mouse_event / ctypes; adapter.swipe only."
+    - "Zero modified shared gather pickle files."
+approvals:
+  pending: []
+  granted: []
+landmarks:
+  required: []
+  confirmed:
+    - name: MONSTER_REPORT_ICON
+      detector: "cv2.matchTemplate with patterns/Monster/monster_report_icon.png"
+shared_locks:
+  requested: []
+  granted: []
+live_test: null
+quality_gates:
+  implementation: PASS
+  tests: PASS
+  docs: PASS
+  application: NOT_APPLICABLE
+  git_preflight: PASS
+  integration: NOT_APPLICABLE
+  regression: PASS
+evidence:
+  - gate: implementation
+    status: PASS
+    timestamp: "2026-09-18T11:45:00Z"
+    details: "Dynamic visual template matching and remembered-tab branch isolated in monster_task.py."
+    artifacts:
+      - monster_task.py
+      - patterns/Monster/monster_report_icon.png
+  - gate: tests
+    status: PASS
+    timestamp: "2026-09-18T11:44:34Z"
+    details: "Targeted entry flow test suite 100% PASS (19/19 tests covering locator, swipe, and entry transitions pass; 12 superseded failures in broader dirty suite classified)."
+    artifacts:
+      - test_monster_task.py
+  - gate: git_preflight
+    status: PASS
+    timestamp: "2026-09-18T12:12:07Z"
+    details: "Isolated checkpoint committed: 603956f feat: implement MonsterTask dynamic Monster Report entry flow. Target worktree preserved with dirty experimental files safely unstaged."
+    artifacts:
+      - 603956f
+doc_delta:
+  concepts: []
+  states: []
+  actions: []
+  landmarks: []
+  components: []
+  adrs: []
+  summary: "Monster Report entry flow checkpointed."
+blockers: []
+history:
+  - from_state: NEW
+    to_state: IMPLEMENTING
+    timestamp: "2026-09-18T10:15:00Z"
+    actor: aoz-manager
+    reason: "Dispatched parallel task for Monster Report entry audit and checkpoint."
+    trigger_message_id: null
+  - from_state: IMPLEMENTING
+    to_state: VALIDATING
+    timestamp: "2026-09-18T11:44:34Z"
+    actor: aoz-manager
+    reason: "Targeted offline tests verified; dependency audit completed."
+    trigger_message_id: null
+  - from_state: VALIDATING
+    to_state: COMPLETE
+    timestamp: "2026-09-18T12:12:07Z"
+    actor: aoz-manager
+    reason: "Isolated scope committed to feature/monster-task (commit 603956f). Execution stopped before Action Menu."
+    trigger_message_id: null
+application_contract:
+  affected: false
+  status: NOT_APPLICABLE
+  backward_compatible: true
