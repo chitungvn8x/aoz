@@ -1986,6 +1986,107 @@ def test_growth_post_gift_zero_gift_expand_failure():
 
 
 # ============================================================
+# TEST 18: Multi-Group Full-List Search Regression
+# ============================================================
+
+def test_growth_multigroup_full_list_search():
+    print("TEST 18: Multi-Group Full-List Search Regression")
+    print("-" * 60)
+
+    # Uses the real screenshot with 3 remaining groups:
+    # Construction (no reward), Armaments (gift x1), Other (gift x4)
+    # The detector must find 2 gift matches, ordered top-to-bottom.
+
+    real_screenshot = cv2.imread('new_parterns/screen_quest_growth_remaining_groups_01.png')
+    detector = QuestDetector()
+    matches = detector.detect_growth_group_has_reward(real_screenshot)
+
+    print("  Input: real remaining-groups screenshot (3 groups)")
+    print("  Gift matches: %d (expect 2)" % len(matches))
+
+    for i, m in enumerate(matches):
+        print("    #%d: score=%.4f center=(%d,%d)" % (i+1, m.score, m.center[0], m.center[1]))
+
+    # Must have exactly 2 matches
+    ok_count = len(matches) == 2
+
+    # Must be ordered top-to-bottom
+    ok_order = True
+    if len(matches) == 2:
+        ok_order = matches[0].center[1] < matches[1].center[1]
+        print("  Top-to-bottom order: %s" % ("OK" if ok_order else "WRONG"))
+
+    ok = ok_count and ok_order
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+# ============================================================
+# TEST 19: False-Complete Regression (remaining gift blocks complete)
+# ============================================================
+
+def test_growth_false_complete_regression():
+    print("TEST 19: False-Complete Regression (remaining gift blocks complete)")
+    print("-" * 60)
+
+    # Scenario: Claim loop exhausts visible claim, but gifts still remain.
+    # Expected: NOT GROWTH_COMPLETE (which is WRONG).
+    # This is the original bug that the corrective fixes.
+
+    h, w = GROWTH_REWARD.shape[:2]
+    # Build a screenshot with Claim=0 but 2 gift icons visible
+    GIFT_ONLY = GROWTH_REWARD.copy()
+    # Paint over claim area
+    cv2.rectangle(GIFT_ONLY, (int(0.77 * w), int(0.19 * h)), (int(0.98 * w), int(0.54 * h)), (50, 50, 50), -1)
+
+    adapter = _mock_adapter([
+        DAILY_REWARD,       # [0] Slice 3 entry
+        GIFT_ONLY,          # [1] post-tab: Claim=0, Gift=2
+        GROWTH_NO_REWARD,   # [2] post-gift: Claim=0, Gift=0
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result = task._run_slice3_growth_quest()
+
+    print("  Result: %s" % result.value)
+    print("  Clicks: %d" % len(adapter.click_log))
+    print("  ESC presses: %d" % len(adapter.key_log))
+
+    ok = (result == QuestResult.GROWTH_EXPAND_FAILED)
+    print("  Expected: GROWTH_EXPAND_FAILED (NOT GROWTH_COMPLETE)")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+# ============================================================
+# TEST 20: Top-to-Bottom Order Enforcement
+# ============================================================
+
+def test_growth_gift_order_enforcement():
+    print("TEST 20: Top-to-Bottom Order Enforcement")
+    print("-" * 60)
+
+    # Detector must return matches sorted by center Y ascending
+    real_screenshot = cv2.imread('new_parterns/screen_quest_growth_remaining_groups_01.png')
+    detector = QuestDetector()
+    matches = detector.detect_growth_group_has_reward(real_screenshot)
+
+    print("  Gift matches: %d" % len(matches))
+
+    ok = True
+    for i in range(len(matches) - 1):
+        if matches[i].center[1] >= matches[i+1].center[1]:
+            ok = False
+            print("  ORDER FAIL: #%d y=%d >= #%d y=%d" % (i+1, matches[i].center[1], i+2, matches[i+1].center[1]))
+
+    if ok and len(matches) == 2:
+        print("  Order OK: #1 y=%d < #2 y=%d" % (matches[0].center[1], matches[1].center[1]))
+
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+# ============================================================
 # MAIN
 # ============================================================
 
@@ -2040,6 +2141,9 @@ if __name__ == "__main__":
         ("TEST 15: Full run() Positive", test_growth_full_run_positive),
         ("TEST 16: Loop Guard 200", test_growth_loop_guard_200),
         ("TEST 17: Post-Gift Zero-Gift Expand Fail", test_growth_post_gift_zero_gift_expand_failure),
+        ("TEST 18: Multi-Group Full-List Search", test_growth_multigroup_full_list_search),
+        ("TEST 19: False-Complete Regression", test_growth_false_complete_regression),
+        ("TEST 20: Gift Order Enforcement", test_growth_gift_order_enforcement),
     ]
 
     results = []

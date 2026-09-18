@@ -425,6 +425,9 @@ class QuestDetector:
         The gift icon indicates a group has rewards to process.
         Can detect multiple gift icons if multiple reward groups are visible.
 
+        Search region covers the full Growth group list area (y=60..600),
+        not just the first group, so lower/remaining groups are also detected.
+
         Parameters:
         - screenshot: BGR screenshot (400x652)
 
@@ -436,25 +439,25 @@ class QuestDetector:
 
         matches = []
         h, w = screenshot.shape[:2]
-        ref_box = self.frames["growth_group_has_reward"].ref_box
-        ref_x1 = int(ref_box[0][0] * w)
-        ref_y1 = int(ref_box[0][1] * h)
-        ref_x2 = int(ref_box[1][0] * w)
-        ref_y2 = int(ref_box[1][1] * h)
+        template = self.frames["growth_group_has_reward"].pattern
+        template_h, template_w = template.shape[:2]
 
-        ref_x1 = max(0, min(ref_x1, w - 1))
-        ref_y1 = max(0, min(ref_y1, h - 1))
-        ref_x2 = max(ref_x1 + 1, min(ref_x2, w))
-        ref_y2 = max(ref_y1 + 1, min(ref_y2, h))
+        # Expanded search region: full Growth group list column
+        # x: 250-400 (gift icon column on right side)
+        # y: 60-600 (below tab bar, covers all visible groups)
+        # Excludes top notification badge area (y < 50)
+        search_x1 = max(0, int(0.625 * w))
+        search_y1 = max(0, int(0.09 * h))
+        search_x2 = w
+        search_y2 = min(h, int(0.92 * h))
 
-        ref_region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
+        search_region = screenshot[search_y1:search_y2, search_x1:search_x2]
 
-        if ref_region.size == 0:
+        if search_region.size == 0:
             return []
 
         try:
-            result = cv2.matchTemplate(ref_region, self.frames["growth_group_has_reward"].pattern, cv2.TM_SQDIFF_NORMED)
-            template_h, template_w = self.frames["growth_group_has_reward"].pattern.shape[:2]
+            result = cv2.matchTemplate(search_region, template, cv2.TM_SQDIFF_NORMED)
 
             # Find all matches below threshold
             locations = np.where(result <= self.THRESHOLD)
@@ -484,8 +487,8 @@ class QuestDetector:
                         used_locations.append((pt_y, pt_x))
 
                         # Calculate match box in screenshot coordinates
-                        match_x = ref_x1 + pt_x
-                        match_y = ref_y1 + pt_y
+                        match_x = search_x1 + pt_x
+                        match_y = search_y1 + pt_y
                         match_box = (match_x, match_y, match_x + template_w, match_y + template_h)
                         center = (match_x + template_w // 2, match_y + template_h // 2)
 
