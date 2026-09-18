@@ -20,6 +20,16 @@ Usage:
 
 import sys
 import os
+
+# Attach to interactive Default desktop before any GUI or OpenCV libraries initialize
+try:
+    import ctypes
+    _hdesk = ctypes.windll.user32.OpenDesktopW("Default", 0, False, 0x01FF)
+    if _hdesk:
+        ctypes.windll.user32.SetThreadDesktop(_hdesk)
+except Exception:
+    pass
+
 import time
 from typing import Optional, Tuple, List
 import cv2
@@ -29,17 +39,6 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from quest_task import QuestTask, QuestDetector, QuestResult, FINAL_EXIT_MAX_STEPS
-
-
-def ensure_desktop_attached():
-    """Ensure calling thread is attached to the interactive Default desktop if on Windows."""
-    try:
-        import ctypes
-        hdesk = ctypes.windll.user32.OpenDesktopW("Default", 0, False, 0x01FF)
-        if hdesk:
-            ctypes.windll.user32.SetThreadDesktop(hdesk)
-    except Exception:
-        pass
 
 
 class FinalExitSafetyViolation(Exception):
@@ -302,8 +301,6 @@ def main():
     print("WARNING: LIVE GAME INTERACTION MAY OCCUR.")
     print("This utility will send {ESC} to LDPlayer until MAIN_CITY or WORLD_MAP is reached.")
     print()
-
-    ensure_desktop_attached()
 
     entry_confirmed = "--entry-confirmed" in sys.argv
 
