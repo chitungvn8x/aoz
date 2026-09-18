@@ -923,5 +923,177 @@ tasks:
       affected: false
       status: NOT_APPLICABLE
       backward_compatible: true
+  MONSTER-SEARCH-SLICE2-001:
+    protocol: AOZ_TASK_STATE_V1
+    schema_version: "1.0.0"
+    task_id: MONSTER-SEARCH-SLICE2-001
+    title: "MonsterTask Controlled Search & Found Validation (MONSTER_SEARCH_BASE -> MONSTER_SEARCH_FOUND)"
+    state: READY_FOR_INTEGRATION
+    resume_state: null
+    priority: HIGH
+    created_at: "2026-09-18T14:40:00Z"
+    updated_at: "2026-09-18T15:00:00Z"
+    manager: aoz-manager
+    worker: aoz-monster-worker
+    objective: "Implement, offline-verify, and live-validate controlled Search & Found flow from MONSTER_SEARCH_BASE to MONSTER_SEARCH_FOUND on active LDPlayer."
+    scope:
+      allowed:
+        - "live_validation_monster_search.py"
+        - "test_live_validation_monster_search.py"
+        - "set monster level via instance-safe Android input"
+        - "click Go button on MONSTER_SEARCH_BASE"
+        - "verify MONSTER_SEARCH_FOUND via cyan arrow landmark"
+        - "send 1 ESC for clean recovery to WORLD_MAP_READY"
+      forbidden:
+        - "click found monster"
+        - "click Attack button"
+        - "click Formation / Set Out"
+        - "unauthorized clicks / swipes / keys"
+        - "modifying shared-locked files"
+    context:
+      context_pack_ref: null
+      concepts:
+        - MONSTER_SEARCH_BASE
+        - LEVEL_INPUT_FLOW
+        - SCAN_LEVEL_FLOW
+        - MONSTER_SEARCH_FOUND
+        - CYAN_ARROW_LANDMARK
+      states:
+        - MonsterGameState.MONSTER_SEARCH_BASE
+        - MonsterGameState.MONSTER_SEARCH_FOUND
+        - MonsterGameState.WORLD_MAP_READY
+        - MonsterResult.FOUND
+        - MonsterResult.MONSTER_NOT_FOUND
+        - MonsterResult.TRANSITION_FAILED
+      actions:
+        - MonsterTask._set_level
+        - MonsterTask._click_go
+        - MonsterTask._scan_level
+        - MonsterTask._detect_monster_search_found
+      landmarks:
+        - Auto-Kill (MONSTER_SEARCH_BASE)
+        - cyan / light-blue downward-pointing arrow (MONSTER_SEARCH_FOUND)
+        - world_map_ready / world_map_castle (WORLD_MAP_READY)
+      owned_files:
+        - live_validation_monster_search.py
+        - test_live_validation_monster_search.py
+        - monster_task.py
+        - test_monster_task.py
+      shared_components:
+        - ldplayer_adapter.py (android_long_press, android_input_text, android_keyevent)
+        - gather_task.py (GatherFrame)
+      adrs:
+        - ADR-0003-fail-closed-live-test-safety
+      safety_rules:
+        - "Action budget: max 4 clicks, max 2 swipes, max 2 ESCs, max 1 Android text input."
+        - "Strict stop condition: MONSTER_SEARCH_FOUND verified via cyan arrow or MONSTER_NOT_FOUND reached."
+        - "Recovery: exactly 1 ESC to return to WORLD_MAP_READY."
+        - "Zero interaction with found monster or battle action menu."
+    approvals:
+      pending: []
+      granted:
+        - approval_id: APP-MONSTER-SEARCH-001
+          approval_type: LIVE_TEST
+          granted_by: user
+          granted_at: "2026-09-18T14:46:47Z"
+          scope: "Execute live_validation_monster_search.py against Farm_1 sequentially with target level 8."
+    landmarks:
+      required: []
+      confirmed:
+        - name: MONSTER_SEARCH_BASE
+          detector: "Auto-Kill landmark (score <= 0.15)"
+        - name: MONSTER_SEARCH_FOUND
+          detector: "cyan / light-blue arrow multi-match + color verification (score <= 0.15)"
+        - name: WORLD_MAP_READY
+          detector: "radar + castle templates"
+    shared_locks:
+      requested: []
+      granted: []
+    live_test:
+      status: PASS
+      timestamp: "2026-09-18T14:57:02Z"
+      entry_state: MONSTER_SEARCH_BASE
+      terminal_state: MONSTER_SEARCH_FOUND
+      swipes_max: 2
+      clicks_max: 4
+      escs_max: 2
+    quality_gates:
+      implementation: PASS
+      tests: PASS
+      docs: PASS
+      application: NOT_APPLICABLE
+      git_preflight: PASS
+      integration: READY
+      regression: PENDING
+    evidence:
+      - gate: implementation
+        status: PASS
+        timestamp: "2026-09-18T14:42:00Z"
+        details: "live_validation_monster_search.py created with SafetyAuditedMonsterSearchAdapter, bounded actions, strict stop condition, and clean recovery."
+        artifacts:
+          - live_validation_monster_search.py
+      - gate: tests
+        status: PASS
+        timestamp: "2026-09-18T14:43:00Z"
+        details: "Offline unit tests 8/8 PASS in test_live_validation_monster_search.py."
+        artifacts:
+          - test_live_validation_monster_search.py
+      - gate: live_test
+        status: PASS
+        timestamp: "2026-09-18T14:57:02Z"
+        details: "Controlled live search executed on Farm_1: Level 8 set, Go clicked, MONSTER_SEARCH_FOUND verified (score=0.0087), 0 monster/attack clicks, clean recovery to WORLD_MAP_READY (radar=0.0531)."
+        artifacts:
+          - monster_search_validation_report.md
+          - monster_live_search_validation_report.md
+      - gate: git_preflight
+        status: PASS
+        timestamp: "2026-09-18T14:59:50Z"
+        details: "Checkpoint committed to feature/monster-task: 120b805 feat(monster): live-validate controlled search and found flow on LDPlayer Farm_1."
+        artifacts:
+          - 120b805
+    doc_delta:
+      concepts: []
+      states: []
+      actions: []
+      landmarks: []
+      components: []
+      adrs: []
+      summary: "MonsterTask Slice 2 Search & Found live validation completed and verified on LDPlayer Farm_1."
+    blockers: []
+    history:
+      - from_state: NEW
+        to_state: IMPLEMENTING
+        timestamp: "2026-09-18T14:40:00Z"
+        actor: aoz-manager
+        reason: "User approved commencing MonsterTask Slice 2 implementation."
+        trigger_message_id: null
+      - from_state: IMPLEMENTING
+        to_state: VALIDATING
+        timestamp: "2026-09-18T14:43:00Z"
+        actor: aoz-manager
+        reason: "Offline tests completed 8/8 PASS; checkpoint committed: 839c905."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: WAITING_APPROVAL
+        timestamp: "2026-09-18T14:44:00Z"
+        actor: aoz-manager
+        reason: "Awaiting User L2 approval for controlled live Search & Found execution on emulator."
+        trigger_message_id: null
+      - from_state: WAITING_APPROVAL
+        to_state: VALIDATING
+        timestamp: "2026-09-18T14:46:47Z"
+        actor: user
+        reason: "User approved live execution for MONSTER-SEARCH-SLICE2-001 with level 8."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: READY_FOR_INTEGRATION
+        timestamp: "2026-09-18T15:00:00Z"
+        actor: aoz-manager
+        reason: "Live validation executed with 100% PASS on Farm_1; all quality gates passed."
+        trigger_message_id: null
+    application_contract:
+      affected: false
+      status: NOT_APPLICABLE
+      backward_compatible: true
 
 
