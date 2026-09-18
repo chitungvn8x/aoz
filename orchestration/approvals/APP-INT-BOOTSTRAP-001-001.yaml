@@ -1,4 +1,4 @@
-﻿schema: AOZ_APPROVAL_V1
+schema: AOZ_APPROVAL_V1
 version: 1.0.0
 approval_id: APP-INT-BOOTSTRAP-001-001
 task_id: INTEGRATION-ORCHESTRATION-BOOTSTRAP-001
@@ -9,12 +9,13 @@ target: "integration/aoz"
 scope: "Execute deterministic Git Operation Plan GOP-INTEGRATION-ORCHESTRATION-BOOTSTRAP-001-001 to merge feature/multi-agent-bootstrap into integration/aoz."
 reason: "Explicit User approval requested prior to executing integration merge of multi-agent foundation."
 impact: "Merges 5 foundation commits (61 files across .agents/, docs/, orchestration/) into integration/aoz. Zero impact on production code, tests, or shared locks."
-status: PENDING
-granted_by: null
-granted_at: null
+status: GRANTED
+granted_by: user
+granted_at: "2026-09-18T09:07:00Z"
 rejected_at: null
 constraints: "Execute strictly via aoz-git-manager using GOP-INTEGRATION-ORCHESTRATION-BOOTSTRAP-001-001; verify clean working tree and run post-merge regression."
 resume_state: READY_FOR_INTEGRATION
 evidence:
   - MSG-RES-GIT-PREFLIGHT-ORCH-001
   - GOP-INTEGRATION-ORCHESTRATION-BOOTSTRAP-001-001
+  - MSG-RES-INTEGRATION-ORCH-001
