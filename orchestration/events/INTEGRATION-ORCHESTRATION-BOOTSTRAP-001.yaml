@@ -1,4 +1,4 @@
-﻿schema: AOZ_EVENT_LOG_V1
+schema: AOZ_EVENT_LOG_V1
 version: 1.0.0
 task_id: INTEGRATION-ORCHESTRATION-BOOTSTRAP-001
 description: Authoritative append-only audit trail for task INTEGRATION-ORCHESTRATION-BOOTSTRAP-001.
@@ -125,3 +125,109 @@ events:
     metadata:
       approval_id: APP-INT-BOOTSTRAP-001-001
       approval_type: INTEGRATION_EXECUTION
+
+  - event_id: EVT-INT-BOOTSTRAP-001-009
+    task_id: INTEGRATION-ORCHESTRATION-BOOTSTRAP-001
+    timestamp: "2026-09-18T09:07:00Z"
+    actor: user
+    event_type: APPROVAL_GRANTED
+    from_state: null
+    to_state: null
+    reason: User granted explicit approval for GOP-INTEGRATION-ORCHESTRATION-BOOTSTRAP-001-001
+    summary: Approval APP-INT-BOOTSTRAP-001-001 transitioned to GRANTED
+    source_message_id: null
+    evidence:
+      - APP-INT-BOOTSTRAP-001-001
+    metadata:
+      approval_id: APP-INT-BOOTSTRAP-001-001
+      granted_by: user
+
+  - event_id: EVT-INT-BOOTSTRAP-001-010
+    task_id: INTEGRATION-ORCHESTRATION-BOOTSTRAP-001
+    timestamp: "2026-09-18T09:07:00Z"
+    actor: aoz-manager
+    event_type: STATE_TRANSITION
+    from_state: WAITING_APPROVAL
+    to_state: READY_FOR_INTEGRATION
+    reason: Approval granted; task resumed to READY_FOR_INTEGRATION
+    summary: Task transitioned from WAITING_APPROVAL to READY_FOR_INTEGRATION
+    source_message_id: null
+    evidence: null
+    metadata: null
+
+  - event_id: EVT-INT-BOOTSTRAP-001-011
+    task_id: INTEGRATION-ORCHESTRATION-BOOTSTRAP-001
+    timestamp: "2026-09-18T09:07:17Z"
+    actor: aoz-manager
+    event_type: STATE_TRANSITION
+    from_state: READY_FOR_INTEGRATION
+    to_state: INTEGRATING
+    reason: Integration merge execution delegated to aoz-git-manager
+    summary: Task transitioned from READY_FOR_INTEGRATION to INTEGRATING
+    source_message_id: MSG-REQ-INTEGRATION-ORCH-001
+    evidence: null
+    metadata:
+      plan_id: GOP-INTEGRATION-ORCHESTRATION-BOOTSTRAP-001-001
+
+  - event_id: EVT-INT-BOOTSTRAP-001-012
+    task_id: INTEGRATION-ORCHESTRATION-BOOTSTRAP-001
+    timestamp: "2026-09-18T09:11:17Z"
+    actor: aoz-git-manager
+    event_type: QUALITY_GATE_UPDATED
+    from_state: null
+    to_state: null
+    reason: Non-fast-forward merge cleanly completed into integration/aoz at commit cc5cdac
+    summary: Quality gate 'integration' updated to PASS
+    source_message_id: MSG-RES-INTEGRATION-ORCH-001
+    evidence:
+      - MSG-RES-INTEGRATION-ORCH-001
+    metadata:
+      gate: integration
+      status: PASS
+      merge_commit: cc5cdac9adfcecda6e7d023e358b4da19d48e9b8
+
+  - event_id: EVT-INT-BOOTSTRAP-001-013
+    task_id: INTEGRATION-ORCHESTRATION-BOOTSTRAP-001
+    timestamp: "2026-09-18T09:11:17Z"
+    actor: aoz-git-manager
+    event_type: QUALITY_GATE_UPDATED
+    from_state: null
+    to_state: null
+    reason: Post-merge regression suite in AOZ_INTEGRATION passed 55/55 tests
+    summary: Quality gate 'regression' updated to PASS
+    source_message_id: MSG-RES-INTEGRATION-ORCH-001
+    evidence:
+      - MSG-RES-INTEGRATION-ORCH-001
+    metadata:
+      gate: regression
+      status: PASS
+      test_count: 55
+      failures: 0
+
+  - event_id: EVT-INT-BOOTSTRAP-001-014
+    task_id: INTEGRATION-ORCHESTRATION-BOOTSTRAP-001
+    timestamp: "2026-09-18T09:11:17Z"
+    actor: aoz-manager
+    event_type: STATE_TRANSITION
+    from_state: INTEGRATING
+    to_state: COMPLETE
+    reason: All quality gates passed, merge and regression verified cleanly
+    summary: Task transitioned from INTEGRATING to COMPLETE
+    source_message_id: MSG-RES-INTEGRATION-ORCH-001
+    evidence: null
+    metadata: null
+
+  - event_id: EVT-INT-BOOTSTRAP-001-015
+    task_id: INTEGRATION-ORCHESTRATION-BOOTSTRAP-001
+    timestamp: "2026-09-18T09:11:17Z"
+    actor: aoz-manager
+    event_type: TASK_COMPLETED
+    from_state: null
+    to_state: null
+    reason: Task INTEGRATION-ORCHESTRATION-BOOTSTRAP-001 finalized with all quality gates PASS
+    summary: Task INTEGRATION-ORCHESTRATION-BOOTSTRAP-001 marked COMPLETE
+    source_message_id: null
+    evidence:
+      - MSG-RES-INTEGRATION-ORCH-001
+    metadata:
+      merge_commit: cc5cdac9adfcecda6e7d023e358b4da19d48e9b8
