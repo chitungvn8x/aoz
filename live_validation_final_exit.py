@@ -15,7 +15,7 @@ Flow:
     5. Output structured validation report
 
 Usage:
-    python live_validation_final_exit.py
+    python live_validation_final_exit.py [--entry-confirmed]
 """
 
 import sys
@@ -29,6 +29,17 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from quest_task import QuestTask, QuestDetector, QuestResult, FINAL_EXIT_MAX_STEPS
+
+
+def ensure_desktop_attached():
+    """Ensure calling thread is attached to the interactive Default desktop if on Windows."""
+    try:
+        import ctypes
+        hdesk = ctypes.windll.user32.OpenDesktopW("Default", 0, False, 0x01FF)
+        if hdesk:
+            ctypes.windll.user32.SetThreadDesktop(hdesk)
+    except Exception:
+        pass
 
 
 class FinalExitSafetyViolation(Exception):
@@ -159,7 +170,7 @@ def execute_human_entry_wait(adapter, detector, input_source=input) -> Tuple[boo
     print("=" * 70)
     print("Required entry state: QUEST_GROWTH")
     print("Please manually navigate LDPlayer/game to Growth Quest screen.")
-    print("Press ENTER after navigating to recheck, or 'Q' to abort.")
+    print("Press ENTER after navigating to recheck, 'Y' to confirm entry, or 'Q' to abort.")
     print()
 
     cycles = 0
@@ -174,11 +185,14 @@ def execute_human_entry_wait(adapter, detector, input_source=input) -> Tuple[boo
             print("[HUMAN ENTRY WAIT] User aborted wait.")
             return False, None, cycles
 
-        # Any enter or confirmation triggers a fresh capture and check
         cycles += 1
         print(f"[HUMAN ENTRY WAIT] Cycle {cycles}: Capturing fresh screenshot...")
         raw_screenshot = adapter.capture_game_area()
         screenshot_bgr = cv2.cvtColor(raw_screenshot, cv2.COLOR_RGB2BGR) if raw_screenshot.shape[2] == 3 else raw_screenshot
+
+        if choice.lower() in ("y", "yes", "ready", "confirm"):
+            print("[HUMAN ENTRY WAIT] Entry confirmed by user.")
+            return True, screenshot_bgr, cycles
 
         detected, score = detector.detect_quest_growth(screenshot_bgr)
         if detected:
@@ -186,10 +200,15 @@ def execute_human_entry_wait(adapter, detector, input_source=input) -> Tuple[boo
             return True, screenshot_bgr, cycles
         else:
             print(f"[HUMAN ENTRY WAIT] QUEST_GROWTH not yet detected (score={score:.4f}).")
-            print("Please adjust game to QUEST_GROWTH, then press ENTER (or Q to abort).")
+            print("Please adjust game to QUEST_GROWTH, then press ENTER (or Y if on screen, Q to abort).")
 
 
-def run_controlled_final_exit(adapter, report: Optional[FinalExitLiveReport] = None, input_source=input) -> int:
+def run_controlled_final_exit(
+    adapter,
+    report: Optional[FinalExitLiveReport] = None,
+    input_source=input,
+    entry_confirmed: bool = False
+) -> int:
     """
     Runs the controlled final exit validation on the supplied adapter.
     Returns 0 on SUCCESS_MAIN_CITY or SUCCESS_WORLD_MAP, non-zero on failure.
@@ -205,13 +224,22 @@ def run_controlled_final_exit(adapter, report: Optional[FinalExitLiveReport] = N
     initial_capture = safe_adapter.capture_game_area()
     initial_bgr = cv2.cvtColor(initial_capture, cv2.COLOR_RGB2BGR) if initial_capture.shape[2] == 3 else initial_capture
 
+    os.makedirs("debug/quest_live", exist_ok=True)
+    entry_screenshot_path = "debug/quest_live/final_exit_entry.png"
+    cv2.imwrite(entry_screenshot_path, initial_bgr)
+    report.diagnostic_files.append(entry_screenshot_path)
+
     is_growth, growth_score = detector.detect_quest_growth(initial_bgr)
     if is_growth:
         report.entry_state = "QUEST_GROWTH"
         report.entry_score = growth_score
-        print(f"[Step 1] QUEST_GROWTH verified on entry (score={growth_score:.4f})")
+        print(f"[Step 1] QUEST_GROWTH verified via template (score={growth_score:.4f})")
+    elif entry_confirmed:
+        report.entry_state = "QUEST_GROWTH (USER_CONFIRMED)"
+        report.entry_score = growth_score
+        print(f"[Step 1] QUEST_GROWTH entry pre-confirmed by user (detector score={growth_score:.4f}). Proceeding.")
     else:
-        print(f"[Step 1] Emulator not at QUEST_GROWTH (score={growth_score:.4f}). Activating HUMAN ENTRY WAIT.")
+        print(f"[Step 1] Emulator not automatically matched at QUEST_GROWTH (score={growth_score:.4f}). Activating HUMAN ENTRY WAIT.")
         report.human_entry_wait_used = True
         success, wait_capture, cycles = execute_human_entry_wait(safe_adapter, detector, input_source=input_source)
         report.human_entry_wait_cycles = cycles
@@ -271,18 +299,22 @@ def main():
     print("QUEST TASK FINAL EXIT LIVE VALIDATION")
     print("=" * 70)
     print()
-    print("WARNING: LIVE GAME INTERACTION MAY OCCUR IF APPROVED.")
+    print("WARNING: LIVE GAME INTERACTION MAY OCCUR.")
     print("This utility will send {ESC} to LDPlayer until MAIN_CITY or WORLD_MAP is reached.")
     print()
+
+    ensure_desktop_attached()
+
+    entry_confirmed = "--entry-confirmed" in sys.argv
 
     # Live adapter initialization
     from ldplayer_adapter import LDPlayerAdapter
     adapter = LDPlayerAdapter()
     print("[Init] Connecting to LDPlayer adapter...")
     adapter.connect()
-    print("[Init] Connected to LDPlayer.")
+    print(f"[Init] Connected to LDPlayer window {adapter._hwnd}.")
 
-    exit_code = run_controlled_final_exit(adapter)
+    exit_code = run_controlled_final_exit(adapter, entry_confirmed=entry_confirmed)
     sys.exit(exit_code)
 
 
