@@ -103,6 +103,9 @@ class SafetyAuditedMonsterAdapter:
         }
         self.swipes.append(entry)
         print(f"[SafetyAuditor] Swipe #{entry['seq']}: ({int(x1)}, {int(y1)}) -> ({int(x2)}, {int(y2)})")
+        import ctypes
+        ctypes.windll.user32.SetForegroundWindow(self.base_adapter._hwnd)
+        time.sleep(0.08)
         return self.base_adapter.swipe(int(x1), int(y1), int(x2), int(y2))
 
     def send_key(self, key: str):
