@@ -501,10 +501,10 @@ class QuestDetector:
                         used_locations.append((pt_y, pt_x))
 
                         # Calculate match box in screenshot coordinates
-                        match_x = search_x1 + pt_x
-                        match_y = search_y1 + pt_y
-                        match_box = (match_x, match_y, match_x + template_w, match_y + template_h)
-                        center = (match_x + template_w // 2, match_y + template_h // 2)
+                        match_x = int(search_x1 + pt_x)
+                        match_y = int(search_y1 + pt_y)
+                        match_box = (match_x, match_y, int(match_x + template_w), int(match_y + template_h))
+                        center = (int(match_x + template_w // 2), int(match_y + template_h // 2))
 
                         matches.append(GrowthGiftMatch(
                             detected=True,
@@ -582,9 +582,9 @@ class QuestDetector:
 
                     if not is_duplicate:
                         used_locations.append((pt_y, pt_x))
-                        match_x = ref_x1 + pt_x
-                        match_y = ref_y1 + pt_y
-                        match_box = (match_x, match_y, match_x + template_w, match_y + template_h)
+                        match_x = int(ref_x1 + pt_x)
+                        match_y = int(ref_y1 + pt_y)
+                        match_box = (match_x, match_y, int(match_x + template_w), int(match_y + template_h))
                         match_boxes.append(match_box)
                         if score < best_score:
                             best_score = score
@@ -745,6 +745,12 @@ class QuestTask:
         has_reward, blue_bright = self.detector.detect_mc_quest_reward(screenshot)
         print(f"[QuestTask] MAIN_CITY quest reward indicator: {has_reward} (blue_bright={blue_bright:.0f})")
 
+        if not has_reward and blue_bright >= 35:
+            time.sleep(0.3)
+            screenshot = self._capture_screenshot()
+            has_reward, blue_bright = self.detector.detect_mc_quest_reward(screenshot)
+            print(f"[QuestTask] MAIN_CITY quest reward indicator (recheck): {has_reward} (blue_bright={blue_bright:.0f})")
+
         if not has_reward:
             print("[QuestTask] No quest reward indicator on MAIN_CITY")
             return False
@@ -763,13 +769,29 @@ class QuestTask:
         print(f"[QuestTask] QUEST_BUTTON detected (score={quest_score:.4f}, box={quest_box})")
         print(f"[QuestTask] Clicking Quest button at ({click_x}, {click_y})")
         self.adapter.click(click_x, click_y)
-        time.sleep(2)
 
-        screenshot = self._capture_screenshot()
-        quest_daily_detected, score = self.detector.detect_quest_daily(screenshot)
-        if quest_daily_detected:
-            print(f"[QuestTask] QUEST_DAILY detected (score={score:.4f})")
-            return True
+        # Wait for Quest dialog to open (either QUEST_DAILY or QUEST_GROWTH)
+        start_wait = time.time()
+        while time.time() - start_wait < 6.0:
+            time.sleep(0.5)
+            screenshot = self._capture_screenshot()
+            quest_daily_detected, score = self.detector.detect_quest_daily(screenshot)
+            if quest_daily_detected:
+                print(f"[QuestTask] QUEST_DAILY detected (score={score:.4f})")
+                return True
+
+            quest_growth_detected, growth_score = self.detector.detect_quest_growth(screenshot)
+            if quest_growth_detected:
+                print(f"[QuestTask] Opened to remembered tab QUEST_GROWTH (score={growth_score:.4f}). Switching to Daily Quest tab...")
+                self.adapter.click(115, 55)
+                time.sleep(1.5)
+                screenshot = self._capture_screenshot()
+                qd, s = self.detector.detect_quest_daily(screenshot)
+                if qd:
+                    print(f"[QuestTask] Switched to QUEST_DAILY successfully (score={s:.4f})")
+                    return True
+                else:
+                    print(f"[QuestTask] Failed to switch to QUEST_DAILY from remembered tab (score={s:.4f})")
 
         for _ in range(3):
             self.adapter.send_key("{ESC}")
@@ -1007,7 +1029,7 @@ class QuestTask:
             if claim_detected and len(claim_boxes) > 0:
                 # Select topmost Claim (first in list, already sorted top-to-bottom)
                 claim_box = claim_boxes[0]
-                claim_center = ((claim_box[0] + claim_box[2]) // 2, (claim_box[1] + claim_box[3]) // 2)
+                claim_center = (int((claim_box[0] + claim_box[2]) // 2), int((claim_box[1] + claim_box[3]) // 2))
                 print(f"[QuestTask] Claim detected: {len(claim_boxes)} button(s), clicking topmost at {claim_center}")
 
                 # Click Claim exactly once
@@ -1128,6 +1150,12 @@ class QuestTask:
         has_reward, blue_bright = self.detector.detect_mc_quest_reward(screenshot)
         print(f"[QuestTask] Quest reward indicator: {has_reward} (blue_bright={blue_bright:.0f})")
 
+        if not has_reward and blue_bright >= 35:
+            time.sleep(0.3)
+            screenshot = self._capture_screenshot()
+            has_reward, blue_bright = self.detector.detect_mc_quest_reward(screenshot)
+            print(f"[QuestTask] Quest reward indicator (recheck): {has_reward} (blue_bright={blue_bright:.0f})")
+
         if not has_reward:
             print("[QuestTask] NO_QUEST_REWARD_AVAILABLE")
             return QuestResult.NO_QUEST_REWARD_AVAILABLE, None
@@ -1148,33 +1176,26 @@ class QuestTask:
 
         print(f"[QuestTask] DAILY_HAS_REWARD: {chest_target.has_reward}")
 
-        if not chest_target.has_reward:
-            print("[QuestTask] No Daily reward available")
-            return QuestResult.DAILY_NO_REWARD, chest_target
+        if chest_target.has_reward and chest_target.target_index is not None:
+            print(f"[QuestTask] Chest states: {[s.value for s in chest_target.chest_states]}")
+            print(
+                f"[QuestTask] Target chest: index={chest_target.target_index} "
+                f"position=({chest_target.target_x}, {chest_target.target_y})"
+            )
+            # Slice 2: Click Daily chest, handle popup, restore QUEST_DAILY
+            slice2_success, quest_daily_restored = self._run_slice2_daily_reward(chest_target)
 
-        print(f"[QuestTask] Chest states: {[s.value for s in chest_target.chest_states]}")
+            if not slice2_success:
+                print("[QuestTask] Slice 2 failed")
+                return QuestResult.TRANSITION_FAILED, chest_target
 
-        if chest_target.target_index is None:
-            print("[QuestTask] All chests appear opened")
-            return QuestResult.DAILY_ALL_OPENED, chest_target
+            if not quest_daily_restored:
+                print("[QuestTask] QUEST_DAILY not restored after Slice 2")
+                return QuestResult.TRANSITION_FAILED, chest_target
 
-        print(
-            f"[QuestTask] Target chest: index={chest_target.target_index} "
-            f"position=({chest_target.target_x}, {chest_target.target_y})"
-        )
-
-        # Slice 2: Click Daily chest, handle popup, restore QUEST_DAILY
-        slice2_success, quest_daily_restored = self._run_slice2_daily_reward(chest_target)
-
-        if not slice2_success:
-            print("[QuestTask] Slice 2 failed")
-            return QuestResult.TRANSITION_FAILED, chest_target
-
-        if not quest_daily_restored:
-            print("[QuestTask] QUEST_DAILY not restored after Slice 2")
-            return QuestResult.TRANSITION_FAILED, chest_target
-
-        print("[QuestTask] Slice 2 complete, QUEST_DAILY restored")
+            print("[QuestTask] Slice 2 complete, QUEST_DAILY restored")
+        else:
+            print("[QuestTask] No Daily chest to claim, proceeding to Growth Quest")
 
         # Slice 3: Growth Quest processing
         slice3_result = self._run_slice3_growth_quest()
