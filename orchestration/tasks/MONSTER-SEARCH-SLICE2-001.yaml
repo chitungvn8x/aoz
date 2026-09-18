@@ -2,11 +2,11 @@ protocol: AOZ_TASK_STATE_V1
 schema_version: "1.0.0"
 task_id: MONSTER-SEARCH-SLICE2-001
 title: "MonsterTask Controlled Search & Found Validation (MONSTER_SEARCH_BASE -> MONSTER_SEARCH_FOUND)"
-state: READY_FOR_INTEGRATION
+state: COMPLETE
 resume_state: null
 priority: HIGH
 created_at: "2026-09-18T14:40:00Z"
-updated_at: "2026-09-18T15:00:00Z"
+updated_at: "2026-09-18T15:10:00Z"
 manager: aoz-manager
 worker: aoz-monster-worker
 objective: "Implement, offline-verify, and live-validate controlled Search & Found flow from MONSTER_SEARCH_BASE to MONSTER_SEARCH_FOUND on active LDPlayer."
@@ -97,8 +97,8 @@ quality_gates:
   docs: PASS
   application: NOT_APPLICABLE
   git_preflight: PASS
-  integration: READY
-  regression: PENDING
+  integration: PASS
+  regression: PASS
 evidence:
   - gate: implementation
     status: PASS
@@ -125,6 +125,16 @@ evidence:
     details: "Checkpoint committed to feature/monster-task: 120b805 feat(monster): live-validate controlled search and found flow on LDPlayer Farm_1."
     artifacts:
       - 120b805
+  - gate: integration
+    status: PASS
+    timestamp: "2026-09-18T15:02:00Z"
+    details: "Cleanly merged feature/monster-task and feature/multi-agent-bootstrap into integration/aoz."
+    artifacts: []
+  - gate: regression
+    status: PASS
+    timestamp: "2026-09-18T15:09:03Z"
+    details: "Post-merge regression clean: 129/129 tests PASS across monster (17), quest (48+9), and read email (55)."
+    artifacts: []
 doc_delta:
   concepts: []
   states: []
@@ -132,7 +142,7 @@ doc_delta:
   landmarks: []
   components: []
   adrs: []
-  summary: "MonsterTask Slice 2 Search & Found live validation completed and verified on LDPlayer Farm_1."
+  summary: "MonsterTask Slice 2 Search & Found live validation completed, verified on LDPlayer Farm_1, and integrated into integration/aoz."
 blockers: []
 history:
   - from_state: NEW
@@ -164,6 +174,12 @@ history:
     timestamp: "2026-09-18T15:00:00Z"
     actor: aoz-manager
     reason: "Live validation executed with 100% PASS on Farm_1; all quality gates passed."
+    trigger_message_id: null
+  - from_state: READY_FOR_INTEGRATION
+    to_state: COMPLETE
+    timestamp: "2026-09-18T15:10:00Z"
+    actor: aoz-manager
+    reason: "Integrated into integration/aoz and post-merge regression suite verified 100% clean."
     trigger_message_id: null
 application_contract:
   affected: false
