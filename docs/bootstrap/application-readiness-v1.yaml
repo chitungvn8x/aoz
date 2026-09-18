@@ -1,0 +1,219 @@
+schema: AOZ_APPLICATION_READINESS_BOOTSTRAP_V1
+version: 1.0.0
+status: DRAFT_BOOTSTRAP
+agent: aoz-doc-agent
+date: "2026-09-17"
+description: >
+  Draft Application Integration Readiness assessment for AOZ Automation repository.
+  Evaluates programmatic readiness of each task subsystem for future runtime orchestration,
+  GUI integration, and common task lifecycle interfaces.
+
+tasks:
+  - task_name: GatherTask
+    source_file: gather_task.py
+    entry_point: GatherTask.run()
+    configuration:
+      type: GatherConfig dataclass
+      status: PRESENT
+      details: >
+        Provides resource_type (mandatory), max_scan_passes (default 2), max_level (default 6),
+        min_level (default 1), max_dispatches (default 0/unlimited), poll_interval (default 0.5),
+        transition_timeout (default 10.0), and screenshot_dir.
+    programmatic_start_entry_point:
+      status: PRESENT
+      details: "task = GatherTask(adapter, config); result = task.run() -> GatherResult"
+    stop_mechanism:
+      status: ABSENT
+      details: >
+        Executes as a synchronous, blocking while loop. Does not accept an abort token, cancellation
+        event, or stop flag. Halting execution requires killing the process.
+    pause_resume:
+      status: ABSENT
+      details: No pause or resume capabilities exist.
+    status:
+      status: PARTIAL
+      details: >
+        Exposes internal instance attributes (last_world_state, current_level, scan_pass,
+        successful_dispatches, _current_cycle), but has no public status inspection method
+        or standard status contract during execution.
+    result:
+      status: PRESENT
+      details: Returns structured GatherResult Enum (QUEUE_FULL, RESOURCE_NOT_FOUND, NO_TROOPS_AVAILABLE, etc.).
+    errors:
+      status: PRESENT
+      details: >
+        Returns error enums (INVALID_RESOURCE_TYPE, MAIN_CITY_UNREACHABLE, TRANSITION_FAILED, TIMEOUT,
+        UNKNOWN_STATE) rather than raising uncaught exceptions in normal flow.
+    event_progress_reporting:
+      status: ABSENT
+      details: Emits unstructured stdout print statements only. No callbacks, events, or observer hooks.
+    overall_readiness_status: NEEDS_LIFECYCLE_CONTRACT
+    remediation_notes: >
+      Requires non-blocking execution support (or async/threaded runner), cancellation token/stop flag,
+      progress event callbacks, and a standard TaskStatus interface before GUI integration.
+
+  - task_name: MonsterTask
+    source_file: monster_task.py
+    entry_point: MonsterTask.run()
+    configuration:
+      type: MonsterConfig dataclass
+      status: PRESENT
+      details: Provides configured_level (mandatory 1-35) and screenshot_dir.
+    programmatic_start_entry_point:
+      status: PRESENT
+      details: "task = MonsterTask(adapter, config); result = task.run() -> MonsterResult"
+    stop_mechanism:
+      status: ABSENT
+      details: Executes synchronously in a blocking search loop without cancellation hooks.
+    pause_resume:
+      status: ABSENT
+      details: No pause or resume capabilities exist.
+    status:
+      status: PARTIAL
+      details: Exposes last_world_state and current_level after run completes.
+    result:
+      status: PRESENT
+      details: Returns structured MonsterResult Enum (FOUND, MONSTER_NOT_FOUND, TRANSITION_FAILED, TIMEOUT, etc.).
+    errors:
+      status: PRESENT
+      details: Validates configured_level on initialization (raises ValueError) and returns error enums.
+    event_progress_reporting:
+      status: ABSENT
+      details: Emits stdout print statements only.
+    overall_readiness_status: NEEDS_LIFECYCLE_CONTRACT
+    remediation_notes: >
+      Requires lifecycle hooks (stop, pause, status), progress reporting events, and removal of hardcoded
+      click coordinates for Monster Report tab before application integration.
+
+  - task_name: ReadEmailTask
+    source_file: read_email_task.py
+    entry_point: ReadEmailTask.run()
+    configuration:
+      type: ReadEmailConfig dataclass
+      status: PRESENT
+      details: Provides transition_timeout, poll_interval, screenshot_dir, and green_check_threshold.
+    programmatic_start_entry_point:
+      status: PRESENT
+      details: "task = ReadEmailTask(adapter, config); result = task.run() -> ReadEmailResult"
+    stop_mechanism:
+      status: ABSENT
+      details: Executes synchronously across sequential slice phases without cancellation support.
+    pause_resume:
+      status: ABSENT
+      details: No pause or resume capabilities exist.
+    status:
+      status: PARTIAL
+      details: Exposes last_result attribute after completion.
+    result:
+      status: PRESENT
+      details: >
+        Returns structured ReadEmailResult Enum (NO_UNREAD_MAIL, NO_REWARD_MAIL, MAIL_SCREEN_REACHED,
+        MAIL_ALL_SELECTED_REACHED, CONGRATULATIONS_REWARD_REACHED, error enums).
+    errors:
+      status: PRESENT
+      details: Returns granular error enums for step-specific failures.
+    event_progress_reporting:
+      status: ABSENT
+      details: Console prints only.
+    overall_readiness_status: NEEDS_LIFECYCLE_CONTRACT
+    remediation_notes: >
+      Requires common lifecycle interface, modal exit/closure routine after Slice 3, and event callbacks.
+
+  - task_name: QuestSubsystem
+    source_file: null
+    entry_point: null
+    configuration:
+      type: null
+      status: ABSENT
+      details: Unimplemented.
+    programmatic_start_entry_point:
+      status: ABSENT
+      details: No code exists.
+    stop_mechanism:
+      status: ABSENT
+      details: Unimplemented.
+    pause_resume:
+      status: ABSENT
+      details: Unimplemented.
+    status:
+      status: ABSENT
+      details: Unimplemented.
+    result:
+      status: ABSENT
+      details: Unimplemented.
+    errors:
+      status: ABSENT
+      details: Unimplemented.
+    event_progress_reporting:
+      status: ABSENT
+      details: Unimplemented.
+    overall_readiness_status: UNKNOWN
+    remediation_notes: >
+      Requires complete subsystem design: specification of quest scope, configuration, state machine,
+      template extraction, tests, and programmatic interface.
+
+  - task_name: Navigator
+    source_file: aooutils/Navigator.py
+    entry_point: Navigator.navigate_to(target_name), Navigator.go_to_main_city()
+    configuration:
+      type: Constructor arguments (adapter)
+      status: MINIMAL
+      details: Accepts adapter instance only; timing constants are module-level globals.
+    programmatic_start_entry_point:
+      status: PRESENT
+      details: "nav = Navigator(adapter); success = nav.navigate_to('ranking_nation') -> bool"
+    stop_mechanism:
+      status: ABSENT
+      details: Uses internal hardcoded loop limit (MAX_BACK_CLICKS = 10) but no external cancellation hook.
+    pause_resume:
+      status: ABSENT
+      details: Not supported.
+    status:
+      status: PARTIAL
+      details: Exposes current_frame attribute.
+    result:
+      status: MINIMAL
+      details: Returns boolean True/False.
+    errors:
+      status: MINIMAL
+      details: Prints error messages to stdout and returns False.
+    event_progress_reporting:
+      status: ABSENT
+      details: Unstructured print messages.
+    overall_readiness_status: NEEDS_ADAPTER
+    remediation_notes: >
+      Should be converted into a formal shared Navigation Service conforming to the Application
+      Integration contract, with structured exceptions, cancellation support, and telemetry events.
+
+  - task_name: NationRankingScraper
+    source_file: main.py
+    entry_point: op_pywinauto(), main()
+    configuration:
+      type: JSON file (conf.json) + Tkinter GUI inputs
+      status: LEGACY_PARTIAL
+      details: Configured via GUI entry boxes (nation number, detailed alliance count) and conf.json.
+    programmatic_start_entry_point:
+      status: ABSENT
+      details: Driven exclusively via tkinter GUI event callbacks (root.mainloop()). No headless entry point.
+    stop_mechanism:
+      status: ABSENT
+      details: Blocking UI threads; cannot be stopped without closing the window.
+    pause_resume:
+      status: ABSENT
+      details: Not supported.
+    status:
+      status: MINIMAL
+      details: GUI label and console prints.
+    result:
+      status: FILE_ONLY
+      details: Saves data directly into temporary pickle files and SQLite databases.
+    errors:
+      status: UNHANDLED
+      details: Errors print stack traces to console.
+    event_progress_reporting:
+      status: PARTIAL
+      details: Uses Log.py HTML logger and console prints.
+    overall_readiness_status: NEEDS_ADAPTER
+    remediation_notes: >
+      Requires complete decoupling from pywinauto and tkinter, migration to LDPlayerAdapter, and
+      wrapping in a headless TaskAdapter with programmatic configuration and lifecycle methods.

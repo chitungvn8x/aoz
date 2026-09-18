@@ -1,0 +1,827 @@
+schema: AOZ_AUTHORITY_RESOLUTION_BOOTSTRAP_V1
+version: 1.0.0
+status: DRAFT_BOOTSTRAP
+agent: aoz-doc-agent
+date: "2026-09-17"
+description: >
+  Authoritative Resolution and Authority Classification Inventory for AOZ Phase 2C.
+  Classifies every unresolved question and candidate concept/state/action/landmark/component
+  with exact authority ownership per Authority Policy V1.
+  Adheres strictly to the user decision filter: only genuinely irresolvable L2 issues are escalated.
+
+user_decisions_required_now: []
+
+manager_decisions:
+  - id: MD-001
+    subject: Extraction of Unified Frame Service
+    description: >
+      Authorize the extraction of GatherFrame from gather_task.py into a shared detection module
+      (aooutils.vision.frame) during Phase 3 to eliminate module coupling between domain tasks.
+    authority_level: L1
+    affected_components: [gather_task.py, monster_task.py, read_email_task.py, quest_task.py]
+    scheduled_phase: PHASE_3_INTEGRATION
+
+  - id: MD-002
+    subject: Consolidation of Duplicate Reward Modal Templates
+    description: >
+      Authorize consolidation of duplicate "Congratulations, you got" modal templates and detectors
+      between patterns/ReadEmailTask/ and patterns/Quest/ into a shared REWARD_POPUP asset.
+    authority_level: L1
+    affected_components: [read_email_task.py, quest_task.py, patterns/ReadEmailTask/, patterns/Quest/]
+    scheduled_phase: PHASE_3_INTEGRATION
+
+  - id: MD-003
+    subject: Harmonization of WORLD_MAP_READY Detection Architecture
+    description: >
+      Standardize WORLD_MAP_READY detection across all tasks to the composite (radar + castle) detector,
+      ensuring uniform robustness against false-positive Main City matches.
+    authority_level: L1
+    affected_components: [read_email_task.py, quest_task.py, gather_task.py, monster_task.py]
+    scheduled_phase: PHASE_3_INTEGRATION
+
+  - id: MD-004
+    subject: Adoption of Android ADB Shell Input as Shared Adapter Capability
+    description: >
+      Approve the promotion of Android ADB shell input methods (_run_android_shell, android_long_press,
+      android_input_text, android_keyevent) from feature/monster-task into the baseline LDPlayerAdapter.
+    authority_level: L1
+    affected_components: [ldplayer_adapter.py]
+    scheduled_phase: PHASE_3_INTEGRATION
+
+  - id: MD-005
+    subject: Formalization of map_menu as Canonical Landmark for MAIN_CITY Screen
+    description: >
+      Approve map_menu (bottom-left circular map button) as the canonical landmark across all modern tasks,
+      deprecating legacy event_menu landmark in Navigator.py.
+    authority_level: L1
+    affected_components: [aooutils/Navigator.py, gather_task.py, read_email_task.py, quest_task.py]
+    scheduled_phase: PHASE_3_INTEGRATION
+
+application_integration_items:
+  - id: AI-001
+    subject: Task Lifecycle Interface Contract
+    target_tasks: [GatherTask, MonsterTask, ReadEmailTask, QuestTask, Navigator, NationRankingScraper]
+    contract_domains:
+      - TASK_ADAPTER
+      - LIFECYCLE_CONTRACT
+      - STATUS_INTERFACE
+      - EVENT_INTERFACE
+      - RESULT_CONTRACT
+      - ERROR_CONTRACT
+    description: >
+      Define standard TaskInterface / TaskRunner providing non-blocking execution, cancellation token / stop flag,
+      pause/resume where applicable, telemetry status polling, and structured progress event callbacks.
+    scheduled_phase: PHASE_3_APPLICATION_INTEGRATION
+
+  - id: AI-002
+    subject: Task Entry State and Workflow Navigation Contracts
+    target_tasks: [QuestTask, ReadEmailTask, GatherTask]
+    contract_domains:
+      - CROSS_TASK_DEPENDENCY
+      - CONFIGURATION_CONTRACT
+    description: >
+      Evaluate and define cross-task navigation workflows. Specifically determine whether QuestTask
+      should adopt adaptive entry from WORLD_MAP_READY (similar to ReadEmailTask) or whether the
+      Application Orchestrator / Navigation Service should ensure MAIN_CITY before invoking QuestTask.
+    scheduled_phase: PHASE_3_APPLICATION_INTEGRATION
+
+  - id: AI-003
+    subject: Headless NationRankingScraper Decoupling Architecture
+    target_tasks: [NationRankingScraper]
+    contract_domains:
+      - TASK_ADAPTER
+      - CONFIGURATION_CONTRACT
+      - LIFECYCLE_CONTRACT
+      - RESULT_CONTRACT
+    description: >
+      Design headless TaskAdapter decoupling legacy scraper logic from pywinauto and tkinter GUI,
+      enabling programmatic execution, progress monitoring, and SQLite database storage.
+    scheduled_phase: PHASE_3_APPLICATION_INTEGRATION
+
+worker_review_items:
+  - id: WR-001
+    target_worker: MonsterTask Agent
+    subject: Validate Monster Report Dynamic Template Matching and Swiping
+    description: >
+      Verify unit test coverage in test_monster_task.py (112 KB) for dynamic monster_report_icon.png
+      template localization and row swipe retry logic prior to integration merge.
+    scheduled_phase: PHASE_3_PRE_INTEGRATION
+
+  - id: WR-002
+    target_worker: QuestTask Agent
+    subject: Add User Configurability to GROWTH_LOOP_MAX
+    description: >
+      Evaluate exposing max_growth_claims (default 200) in QuestConfig dataclass, while preserving
+      GROWTH_LOOP_MAX = 200 as the fail-closed emergency technical loop ceiling.
+    scheduled_phase: PHASE_3_PRE_INTEGRATION
+
+  - id: WR-003
+    target_worker: ReadEmailTask Agent
+    subject: Implement Modal Dismissal for Congratulations Dialog
+    description: >
+      Implement ESC dismissal and post-condition verification in ReadEmailTask Slice 3 following
+      claim-all execution, mirroring the proven pattern in QuestTask._dismiss_popup().
+    scheduled_phase: PHASE_3_PRE_INTEGRATION
+
+doc_agent_followups:
+  - id: DA-001
+    subject: Populate Canonical Draft Knowledge Registries
+    description: >
+      Populate concepts.yaml, states.yaml, actions.yaml, landmarks.yaml, components.yaml,
+      and terminology_aliases.yaml under docs/knowledge/ using candidate data with DRAFT status.
+    scheduled_phase: PHASE_2D
+
+  - id: DA-002
+    subject: Draft Architecture Decision Records
+    description: >
+      Draft ADR-001 (MAIN_CITY UI vs PLAYER_CITY Entity), ADR-002 (RESOURCE_SEARCH_BASE vs RESOURCE_BASE),
+      and ADR-003 (Extraction of Unified Frame Service).
+    scheduled_phase: PHASE_2D
+
+  - id: DA-003
+    subject: Reconcile Coordinate and Resolution Documentation
+    description: >
+      Update documentation and test guides to explicitly distinguish native LDPlayer canvas (540x960)
+      from legacy mock fixtures (400x652) and legacy BlueStacks window sizes (504x927).
+    scheduled_phase: PHASE_2D
+
+issues:
+  - issue_id: ISSUE-001
+    subject: Semantic Disambiguation and Landmark Standardization for MAIN_CITY
+    evidence:
+      - "gather_task.py:25, 221 (GameState.MAIN_CITY, map_menu landmark)"
+      - "read_email_task.py:31, 163 (ReadEmailGameState.MAIN_CITY, map_menu landmark)"
+      - "AOZ_QUEST/quest_task.py:67, 696-697, 710-720 (QuestGameState.MAIN_CITY, map_menu landmark)"
+      - "aooutils/Navigator.py:35, 67-80 (Frame('main_city', 'event_menu'), back_arrow check)"
+      - "NAVIGATOR_TEMPLATE_UPDATE.md:51-60 (frame_main_city.pickle defines both event_menu and map_menu)"
+      - "insert_rankings_to_db.py:62-85 & processAllianceMembersPage.py:59 (city as player account entity)"
+    current_interpretation: >
+      MAIN_CITY in code represents the home city UI screen view. 'city' in database processing
+      represents an individual player stronghold record. The two are distinct concepts.
+      For UI screen detection, map_menu is the unanimous landmark across all modern tasks.
+    remaining_uncertainty: None regarding code reality or semantics; only formal adoption across legacy Navigator is pending.
+    primary_authority: DOC_AGENT
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Register MAIN_CITY_UI (state) and PLAYER_CITY (domain entity) as distinct concepts in concepts.yaml;
+      register map_menu as candidate canonical landmark; schedule Navigator refactor for Phase 3.
+
+  - issue_id: ISSUE-002
+    subject: Canonical Meaning and Scope of RESOURCE_BASE vs RESOURCE_SEARCH_BASE
+    evidence:
+      - "Systematic ripgrep confirms RESOURCE_BASE appears zero times in any Python source file"
+      - "gather_task.py:40, 433-500 (GameState.RESOURCE_SEARCH_BASE, _wait_for_clean_resource_search_base)"
+      - "monster_task.py:42 (MonsterGameState.RESOURCE_SEARCH_BASE)"
+      - "patterns/Gather/frame_resource_search.png (search panel template)"
+    current_interpretation: >
+      RESOURCE_SEARCH_BASE is the canonical code and state symbol representing the opened search dialog.
+      RESOURCE_BASE is a documentation-only colloquialism and legacy alias.
+    remaining_uncertainty: None.
+    primary_authority: DOC_AGENT
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Register RESOURCE_SEARCH_BASE as READY_FOR_CANONICAL_DRAFT in concepts.yaml and states.yaml;
+      record RESOURCE_BASE in terminology_aliases.yaml as DOCUMENTATION_ONLY_TERM aliased to RESOURCE_SEARCH_BASE.
+
+  - issue_id: ISSUE-003
+    subject: Module Coupling — GatherFrame Defined in gather_task.py Imported by External Tasks
+    evidence:
+      - "gather_task.py:71-171 (GatherFrame definition)"
+      - "monster_task.py:25 (from gather_task import GatherFrame, GameState)"
+      - "read_email_task.py:51 (from gather_task import GatherFrame)"
+      - "AOZ_QUEST/quest_task.py:105-166 (QuestFrame local duplicate)"
+      - "aooutils/Navigator.py:8-33 (Navigator Frame duplicate)"
+    current_interpretation: >
+      GatherFrame is a generic visual template matching engine. Its placement inside gather_task.py
+      is an architectural module ownership violation and causes cross-worker coupling.
+    remaining_uncertainty: None regarding the architecture problem; implementation details deferred to Phase 3.
+    primary_authority: AOZ_MANAGER
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Schedule Phase 3 task for extraction of a unified Frame service under aooutils.vision.frame;
+      decouple monster_task, read_email_task, and quest_task from gather_task.py.
+
+  - issue_id: ISSUE-004
+    subject: Quest Subsystem Implementation Status and Readiness
+    evidence:
+      - "AOZ_QUEST/quest_task.py (1,113 lines, complete Slices 1, 2, and 3)"
+      - "AOZ_QUEST/test_quest_task.py (2,011 lines, 22 automated test suites)"
+      - "AOZ_QUEST/patterns/Quest/ (24 visual template files)"
+    current_interpretation: >
+      Quest subsystem is not unimplemented. It is a mature candidate feature implemented on feature/quest-task,
+      awaiting three-way integration merge into integration/aoz.
+    remaining_uncertainty: None regarding code existence or maturity; merge resolution required in Phase 3.
+    primary_authority: AOZ_MANAGER
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Include Quest subsystem components, states, and actions in Phase 2D draft registries with status
+      FEATURE_BRANCH_NEWER; schedule Git integration for Phase 3.
+
+  - issue_id: ISSUE-005
+    subject: Inconsistent WORLD_MAP_READY Detection Architecture Across Tasks
+    evidence:
+      - "gather_task.py:363-379 (composite detector: radar AND castle)"
+      - "monster_task.py:151-165 (composite detector: radar AND castle)"
+      - "read_email_task.py:192-205 (radar alone; relies on priority chain)"
+      - "AOZ_QUEST/quest_task.py (omits WORLD_MAP_READY entirely)"
+    current_interpretation: >
+      WORLD_MAP_READY is a single shared semantic state. The composite detector is superior as it
+      robustly prevents false positives in Main City. Detection differences are historical artifacts.
+    remaining_uncertainty: None regarding semantics; harmonization schedule is technical.
+    primary_authority: AOZ_MANAGER
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Standardize WORLD_MAP_READY as a shared composite detector during Phase 3 component extraction;
+      update ReadEmailTask and QuestTask during integration.
+
+  - issue_id: ISSUE-006
+    subject: MonsterTask Hardcoded Click Coordinates for Monster Report Tab
+    evidence:
+      - "integration/aoz baseline monster_task.py:249 (adapter.click(200, 100))"
+      - "feature/monster-task (AOZ) monster_task.py:196-235 (_locate_monster_report with dynamic OpenCV template matching on monster_report_icon.png and swipe retry)"
+    current_interpretation: >
+      The hardcoded coordinate flaw identified in Phase 2B has already been resolved in feature/monster-task
+      using dynamic visual template matching and bounded swiping.
+    remaining_uncertainty: None.
+    primary_authority: AOZ_MANAGER
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Merge feature/monster-task into integration/aoz during Phase 3 integration; close remediation requirement.
+
+  - issue_id: ISSUE-007
+    subject: Screen Resolution Inconsistencies in Comments and Mock Adapters
+    evidence:
+      - "ldplayer_adapter.py:348 (540x960 native LDPlayer canvas)"
+      - "ldplayer_adapter.py:329 comment (mentions 400x652 legacy window)"
+      - "test_gather_task.py:48, test_monster_task.py:52, test_read_email_task.py:39 (MockAdapter uses 400x652)"
+      - "main.py:535 (504x927 legacy BlueStacks)"
+    current_interpretation: >
+      540x960 is the true native LDPlayer 9 Android canvas. 400x652 is a legacy scaled mock fixture
+      used in deterministic unit tests. 504x927 is legacy BlueStacks.
+    remaining_uncertainty: None.
+    primary_authority: DOC_AGENT
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Document resolution roles in knowledge base; assign comment cleanup to Worker maintenance.
+
+  - issue_id: ISSUE-008
+    subject: Standardization of Application Lifecycle Contract for Tasks
+    evidence:
+      - "gather_task.py, monster_task.py, read_email_task.py, quest_task.py all execute blocking synchronous run() loops"
+      - "None provide cancellation tokens, stop hooks, or telemetry event callbacks"
+    current_interpretation: >
+      Tasks possess clean entry points and structured result enums, but lack a common non-blocking
+      lifecycle contract required for GUI and application orchestration.
+    remaining_uncertainty: Final interface schema design (belongs to Application Integration Agent).
+    primary_authority: APPLICATION_INTEGRATION_AGENT
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Assign task contract design (TaskInterface / TaskRunner) to Application Integration Agent for Phase 3.
+
+  - issue_id: ISSUE-009
+    subject: Reward Popup Duplication ("Congratulations, you got")
+    evidence:
+      - "read_email_task.py:75, 360-386 (ReadEmailResult.CONGRATULATIONS_REWARD_REACHED)"
+      - "AOZ_QUEST/quest_task.py:212, 339-355, 830-855 (detect_quest_reward_popup, _dismiss_popup via ESC)"
+      - "Both match against 'Congratulations, you got' dialog"
+    current_interpretation: >
+      Represents the SAME_SHARED_STATE at the UI level (a blocking reward modal dialog) triggered by
+      different preceding actions. ESC dismissal in QuestTask is the proven clean recovery.
+    remaining_uncertainty: None.
+    primary_authority: DOC_AGENT
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Register REWARD_POPUP as canonical draft state; consolidate template assets in Phase 3 integration;
+      add ESC dismissal to ReadEmailTask.
+
+  - issue_id: ISSUE-010
+    subject: Input Delivery Strategy — Android ADB Shell vs Win32 API Emulation
+    evidence:
+      - "feature/monster-task (AOZ) ldplayer_adapter.py (added _run_android_shell, android_long_press, android_input_text, android_keyevent)"
+      - "integration/aoz baseline ldplayer_adapter.py (uses Win32 mouse/keyboard API)"
+      - ".agents/policies/live-test-policy.md (explicitly includes Android shell input in governed scope)"
+    current_interpretation: >
+      Android ADB shell input is a feature-local enhancement that improves input reliability by bypassing
+      Windows focus requirements. It does not alter domain semantics or safety policy.
+    remaining_uncertainty: Performance impact across multi-instance environments (to be benchmarked).
+    primary_authority: AOZ_MANAGER
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Evaluate Android ADB shell capability during Phase 3 integration; approve as optional or standard
+      adapter method under Manager authority.
+
+  - issue_id: ISSUE-011
+    subject: QuestTask Entry State Navigation (Strict MAIN_CITY vs Adaptive Entry)
+    evidence:
+      - "AOZ_QUEST/quest_task.py:1041-1046 (exits TRANSITION_FAILED if not MAIN_CITY)"
+      - "read_email_task.py:115-135 (accepts MAIN_CITY or WORLD_MAP_READY and navigates)"
+    current_interpretation: >
+      QuestTask's fail-closed entry behavior is safe and policy-compliant. Making entry adaptive
+      (clicking City button if on World Map) is an orchestration convenience.
+    remaining_uncertainty: None.
+    primary_authority: APPLICATION_INTEGRATION_AGENT
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Application Integration Agent reviews whether task runner handles pre-navigation or whether
+      QuestTask adds adaptive entry in Slice 4.
+
+  - issue_id: ISSUE-012
+    subject: Growth Quest Claim Loop Technical Guardrail (GROWTH_LOOP_MAX = 200)
+    evidence:
+      - "AOZ_QUEST/quest_task.py:38-46, 968, 1034-1036 (explicitly documented as emergency infinite-loop safety guard, not business limit)"
+    current_interpretation: >
+      GROWTH_LOOP_MAX is a TECHNICAL_GUARDRAIL within Worker implementation scope, analogous to MAX_BACK_CLICKS.
+      It does not change domain rules or user-facing business logic.
+    remaining_uncertainty: None.
+    primary_authority: WORKER_AGENT
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Retain technical guardrail; Worker may expose max_claims in QuestConfig if user configurability is desired.
+
+  - issue_id: ISSUE-013
+    subject: Triplication of Frame Abstractions across Codebase
+    evidence:
+      - "aooutils/Navigator.py: Frame class"
+      - "gather_task.py: GatherFrame class"
+      - "AOZ_QUEST/quest_task.py: QuestFrame class"
+    current_interpretation: >
+      Architectural smell: three nearly identical classes load PNG/pickle pairs and execute OpenCV
+      template matching.
+    remaining_uncertainty: None.
+    primary_authority: AOZ_MANAGER
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Extract unified Frame engine in Phase 3 under Manager direction.
+
+  - issue_id: ISSUE-014
+    subject: Git Status Terminology Correction for Orchestration Workspace
+    evidence:
+      - "Phase 2B.5 report referred to AOZ_ORCHESTRATION as a 'clean working tree'"
+      - "Working tree actually contains uncommitted/untracked bootstrap documentation and policies"
+    current_interpretation: >
+      Terminology corrected to 'NO PRODUCTION CODE MODIFICATIONS / ONLY APPROVED BOOTSTRAP FILES PRESENT'.
+    remaining_uncertainty: None.
+    primary_authority: DOC_AGENT
+    user_decision_required_now: false
+    blocking: false
+    recommended_next_action: >
+      Maintain strict terminology in all future bootstrap and canonical reports.
+
+canonicalization_candidates:
+  concepts:
+    - name: MAIN_CITY_UI
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "The primary home city view screen in the client interface."
+
+    - name: PLAYER_CITY
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "The player account stronghold profile in nation rankings/database."
+
+    - name: RESOURCE_SEARCH_BASE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "The opened resource search panel on the world map."
+
+    - name: RESOURCE_BASE
+      classification: DO_NOT_CANONICALIZE
+      notes: "Documentation-only colloquialism; aliased to RESOURCE_SEARCH_BASE."
+
+    - name: WORLD_MAP_READY
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "The global wilderness map ready for interactions."
+
+    - name: FORMATION
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Troop and hero allocation dispatch screen."
+
+    - name: QUEUE_FULL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "All fleet march slots occupied condition."
+
+    - name: NO_TROOPS_AVAILABLE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "No military units available for dispatch on formation screen."
+
+    - name: SEARCH_FAILED
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "No target matching search criteria found within radius."
+
+    - name: HUMAN_ENTRY_WAIT
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Controlled live diagnostic pause protocol; forbidden in production."
+
+    - name: MONSTER_ACTION_MENU
+      classification: NEEDS_WORKER_REVIEW
+      notes: "Circular action menu on found monster; Slice 2 candidate."
+
+    - name: GROWTH_LOOP_MAX
+      classification: DO_NOT_CANONICALIZE
+      notes: "Implementation technical constant; not a domain concept."
+
+    - name: ANDROID_SHELL_INPUT
+      classification: NEEDS_APPLICATION_REVIEW
+      notes: "Adapter interaction capability candidate."
+
+    - name: IN_GAME_MAIL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Mailbox interface for messages and rewards."
+
+    - name: RESOURCE_TYPE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "5 gatherable resource categories (farmstead, oil_field, steel_mill, mineral_mine, gold_mine)."
+
+    - name: STRONGEST_COMMANDER
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Bi-weekly cross-nation competitive Kill Event / Void event."
+
+    - name: NATION
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Game realm/server identifier."
+
+    - name: ALLIANCE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Player guild / clan entity."
+
+    - name: BATTLE_POWER
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Total combat strength score."
+
+    - name: MERIT
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "PVP warfare score and rank."
+
+    - name: LUXURIOUSNESS
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Cosmetic / development score."
+
+  states:
+    - name: MAIN_CITY
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Home city screen (detected via map_menu landmark)."
+
+    - name: WORLD_MAP_READY
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "World map ready (composite radar + castle)."
+
+    - name: RESOURCE_SEARCH_BASE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Resource search panel open."
+
+    - name: RESOURCE_SEARCH_FAILED
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Search failed overlay banner visible."
+
+    - name: RESOURCE_ACTION_MENU
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Circular menu on found resource tile."
+
+    - name: GATHER_FORMATION
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Gather march formation screen."
+
+    - name: QUEUE_FULL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "All march queues dispatched popup."
+
+    - name: NO_TROOPS_AVAILABLE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Formation shows Recruit button."
+
+    - name: MONSTER_SEARCH_BASE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Monster search panel open (Auto-Kill landmark)."
+
+    - name: MONSTER_SEARCH_FOUND
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Yellow indicator arrow on world map."
+
+    - name: MONSTER_ACTION_MENU
+      classification: NEEDS_WORKER_REVIEW
+      notes: "Monster action circular menu (candidate Slice 2)."
+
+    - name: MAIL_SCREEN
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Mail list screen open ('System' landmark)."
+
+    - name: MAIL_SELECTION_MODE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Mail action bar active with selection controls."
+
+    - name: MAIL_ALL_SELECTED
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "All emails marked with verified green checkmark."
+
+    - name: QUEST_DAILY
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Daily quest missions and chests screen."
+
+    - name: QUEST_GROWTH
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Growth quest milestone screen."
+
+    - name: REWARD_POPUP
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Shared modal reward dialog ('Congratulations, you got')."
+
+    - name: DAILY_CHEST_OPENED
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Opened chest graphic at daily milestone."
+
+    - name: DAILY_CHEST_CLOSED
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Closed chest graphic at daily milestone."
+
+    - name: MY_INFO
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Player info screen (legacy navigation)."
+
+    - name: RANKING_GLOBE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Globe ranking screen (legacy navigation)."
+
+    - name: RANKING_NATION
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Nation ranking screen (legacy navigation)."
+
+    - name: EVENT_MENU
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Event menu screen (legacy navigation)."
+
+  actions:
+    - name: OPEN_WORLD_MAP
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click map_menu button in Main City."
+
+    - name: OPEN_RESOURCE_SEARCH
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click green radar icon on World Map."
+
+    - name: SELECT_RESOURCE_TYPE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click specified resource tab."
+
+    - name: RESET_RESOURCE_LEVEL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click max level button (level 6)."
+
+    - name: SEARCH_GO
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click Go button on search panel."
+
+    - name: DECREASE_SEARCH_LEVEL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click minus button to decrement level."
+
+    - name: GATHER_RESOURCE_CLICK
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Execute verified double-click gather routine."
+
+    - name: DISPATCH_MARCH_SET_OUT
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click Set Out button on formation screen."
+
+    - name: RECOVER_QUEUE_FULL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Press ESC with safe-corner fallback (10, 10)."
+
+    - name: RECOVER_NO_TROOPS
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Press ESC with safe-corner fallback."
+
+    - name: SELECT_MONSTER_REPORT
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click Monster Report tab via dynamic template matching."
+
+    - name: INPUT_MONSTER_LEVEL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Input target level into monster search bar."
+
+    - name: OPEN_MAIL_SCREEN
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click mail icon in bottom HUD."
+
+    - name: ENTER_MAIL_SELECTION_MODE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click '...' options button."
+
+    - name: SELECT_ALL_MAILS
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click Select All button."
+
+    - name: CLAIM_ALL_REWARDS
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click Read All + Claim All button."
+
+    - name: OPEN_QUEST_SCREEN
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click Quest button in bottom HUD."
+
+    - name: CLICK_DAILY_CHEST
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click first eligible unopened chest."
+
+    - name: DISMISS_REWARD_POPUP
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Press ESC to close 'Congratulations, you got' dialog."
+
+    - name: SWITCH_TO_GROWTH_TAB
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click Growth Quest tab header."
+
+    - name: EXECUTE_GROWTH_CLAIM
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click topmost green Claim button."
+
+    - name: EXPAND_GROWTH_GIFT_GROUP
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click gift icon on collapsed Growth group."
+
+    - name: NAVIGATE_BACK_TO_MAIN_CITY
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Click back arrow until Main City is restored (Navigator)."
+
+    - name: NAVIGATE_TO
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Forward screen transition via calibrated ROI clicks (Navigator)."
+
+  landmarks:
+    - name: MAIN_CITY_MAP_MENU
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Gather/frame_main_city_map_menu.png (dominant consensus landmark)."
+
+    - name: MAIN_CITY_EVENT_MENU
+      classification: DO_NOT_CANONICALIZE
+      notes: "patterns/Navigator/frame_main_city.png ref_box:event_menu (deprecated as primary)."
+
+    - name: WORLD_MAP_RADAR
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Gather/frame_world_map_ready.png"
+
+    - name: WORLD_MAP_CASTLE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Gather/frame_world_map_castle.png"
+
+    - name: RESOURCE_SEARCH_PANEL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Gather/frame_resource_search.png"
+
+    - name: RESOURCE_SEARCH_FAILED_BANNER
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Gather/frame_resource_search_failed.png"
+
+    - name: RESOURCE_ACTION_GATHER_BUTTON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Gather/frame_resource_action_menu.png"
+
+    - name: QUEUE_FULL_MODAL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Gather/frame_queue_full.png"
+
+    - name: NO_TROOPS_RECRUIT_BUTTON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Gather/frame_no_troops_available.png"
+
+    - name: MONSTER_SEARCH_AUTO_KILL
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Monster/frame_monster_search_base.png"
+
+    - name: MONSTER_SEARCH_FOUND_ARROW
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Monster/frame_monster_search_found.png"
+
+    - name: MONSTER_REPORT_TAB_ICON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Monster/monster_report_icon.png (from feature/monster-task)"
+
+    - name: MAIL_NOTIFICATION_BADGE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/ReadEmailTask/frame_mail_badge.png"
+
+    - name: MAIL_SCREEN_SYSTEM_HEADER
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/ReadEmailTask/frame_mail_screen.png"
+
+    - name: MAIL_REWARD_GIFT_ICON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/ReadEmailTask/frame_mail_gift.png"
+
+    - name: MAIL_SELECTION_OPTIONS_BUTTON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/ReadEmailTask/frame_mail_dots.png"
+
+    - name: MAIL_SELECT_ALL_BUTTON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/ReadEmailTask/frame_mail_select_all.png"
+
+    - name: MAIL_GREEN_CHECKMARK
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/ReadEmailTask/frame_mail_green_check.png"
+
+    - name: MAIL_READ_CLAIM_ALL_BUTTON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/ReadEmailTask/frame_mail_read_claim_all.png"
+
+    - name: REWARD_CONGRATULATIONS_POPUP
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Shared popup ('Congratulations, you got'); consolidation candidate."
+
+    - name: QUEST_BOTTOM_BAR_BUTTON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Quest/template_quest_button.png (from feature/quest-task)"
+
+    - name: QUEST_DAILY_HEADER
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Quest/template_quest_daily.png (from feature/quest-task)"
+
+    - name: QUEST_DAILY_CHEST_CLOSED
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Quest/template_daily_chest_closed_small.png (from feature/quest-task)"
+
+    - name: QUEST_DAILY_CHEST_OPENED
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Quest/template_daily_chest_opened_small.png (from feature/quest-task)"
+
+    - name: QUEST_GROWTH_TAB_INACTIVE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Quest/template_growth_tab_action.png (from feature/quest-task)"
+
+    - name: QUEST_GROWTH_HEADER_ACTIVE
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Quest/template_quest_growth.png (from feature/quest-task)"
+
+    - name: QUEST_GROWTH_GIFT_ICON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Quest/template_growth_group_has_reward.png (from feature/quest-task)"
+
+    - name: QUEST_GROWTH_CLAIM_BUTTON
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "patterns/Quest/template_growth_claim_action.png (from feature/quest-task)"
+
+  components:
+    - name: LDPlayerAdapter
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Low-level Win32 and ADB shell emulator bridge."
+
+    - name: EmulatorAdapterInterface
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Abstract emulator adapter decoupling interface."
+
+    - name: SharedFrameService
+      classification: NEEDS_MANAGER_DECISION
+      notes: "Extraction of unified Frame engine from gather_task.py."
+
+    - name: GatherTask
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Resource gathering state machine."
+
+    - name: MonsterTask
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Monster search and target acquisition state machine."
+
+    - name: ReadEmailTask
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Mailbox checking and reward claiming state machine."
+
+    - name: QuestTask
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Daily and Growth quest reward processing state machine."
+
+    - name: Navigator
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Legacy screen transition graph navigator."
+
+    - name: NationRankingScraper
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Legacy BlueStacks data extraction bot."
+
+    - name: SharedNavigationTemplates
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Shared world and city visual assets under patterns/Gather/."
+
+    - name: LegacyUtils
+      classification: DO_NOT_CANONICALIZE
+      notes: "Legacy monolith scheduled for modularization and retirement."
+
+    - name: OCRSuite
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Domain-specific EasyOCR reader suite."
+
+    - name: ImageProcessingHelpers
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "Low-level OpenCV manipulation helpers in aooutils/image.py."
+
+    - name: ConfigurationStore
+      classification: READY_FOR_CANONICAL_DRAFT
+      notes: "JSON configuration storage."

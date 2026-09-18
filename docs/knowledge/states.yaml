@@ -1,0 +1,761 @@
+schema: AOZ_STATE_REGISTRY_V1
+
+description: >
+  Canonical runtime and UI states used by AOZ automation.
+  All records in this phase hold status DRAFT.
+  Harmonization of diverging detectors is deferred to Phase 3 per Authority Resolution V1.
+
+states:
+  MAIN_CITY:
+    canonical_name: MAIN_CITY
+    definition: >
+      Primary inner city view displaying buildings, city wall, top status bar,
+      and bottom HUD toolbar. Serves as base idle, navigation hub, and recovery state.
+    status: DRAFT
+    task_owners:
+      - GatherTask
+      - ReadEmailTask
+      - QuestTask
+      - MonsterTask
+      - Navigator
+    detection:
+      method: "Template matching on bottom-left circular map button (modern tasks) or event_menu / back_arrow absence (legacy Navigator)"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - MAIN_CITY_MAP_MENU
+    valid_from:
+      - WORLD_MAP_READY
+      - Any sub-screen with back arrow via Navigator recovery
+    possible_next_states:
+      - WORLD_MAP_READY
+      - MAIL_SCREEN
+      - QUEST_DAILY
+      - MY_INFO
+      - EVENT_MENU
+    false_positive_constraints: >
+      Must verify presence of bottom HUD toolbar and absence of back arrow.
+      Modern tasks use map_menu to prevent confusion with sub-screens.
+    implementation_symbols:
+      - "gather_task.py: GameState.MAIN_CITY"
+      - "read_email_task.py: ReadEmailGameState.MAIN_CITY"
+      - "AOZ_QUEST/quest_task.py: QuestGameState.MAIN_CITY"
+      - "monster_task.py: MonsterGameState.MAIN_CITY"
+      - "aooutils/Navigator.py: frame_main_city"
+    supporting_tests:
+      - test_gather_task.py
+      - test_read_email_task.py
+      - test_quest_task.py
+      - navigator_flow_test.py
+    evidence:
+      - "gather_task.py:25, 221"
+      - "read_email_task.py:31, 163"
+      - "AOZ_QUEST/quest_task.py:67, 696"
+      - "patterns/Gather/frame_main_city_map_menu.png"
+    open_questions:
+      - "Legacy Navigator.py refactor to map_menu scheduled for Phase 3."
+
+  WORLD_MAP_READY:
+    canonical_name: WORLD_MAP_READY
+    definition: >
+      Global wilderness map screen outside the city, displaying resource tiles,
+      monsters, commander cities, and radar HUD. Fully rendered and ready for interaction.
+    status: DRAFT
+    task_owners:
+      - GatherTask
+      - MonsterTask
+      - ReadEmailTask
+    detection:
+      method: "Composite template matching requiring BOTH radar AND castle (Gather/Monster) or radar alone with priority detection (ReadEmail)"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - WORLD_MAP_RADAR
+      - WORLD_MAP_CASTLE
+    valid_from:
+      - MAIN_CITY
+      - RESOURCE_SEARCH_BASE
+      - QUEUE_FULL
+      - NO_TROOPS_AVAILABLE
+      - GATHER_FORMATION
+      - MAIL_SCREEN
+    possible_next_states:
+      - RESOURCE_SEARCH_BASE
+      - MONSTER_SEARCH_BASE
+      - MAIL_SCREEN
+      - MAIN_CITY
+    false_positive_constraints: >
+      Radar icon alone can match circular HUD buttons in Main City. Composite check with
+      castle landmark is required to guarantee rejection of Main City false positives.
+    implementation_symbols:
+      - "gather_task.py: GameState.WORLD_MAP_READY"
+      - "monster_task.py: MonsterGameState.WORLD_MAP_READY"
+      - "read_email_task.py: ReadEmailGameState.WORLD_MAP_READY"
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+      - test_read_email_task.py
+    evidence:
+      - "gather_task.py:363-379"
+      - "monster_task.py:151-165"
+      - "read_email_task.py:192-205"
+      - "patterns/Gather/frame_world_map_ready.png"
+      - "patterns/Gather/frame_world_map_castle.png"
+    open_questions:
+      - "Harmonizing ReadEmailTask and QuestTask to composite detector scheduled for Phase 3 under Manager authority."
+
+  RESOURCE_SEARCH_BASE:
+    canonical_name: RESOURCE_SEARCH_BASE
+    definition: >
+      Opened resource search dialog panel on the world map, displaying resource tabs,
+      level adjustment controls, and the 'Go' button.
+    status: DRAFT
+    task_owners:
+      - GatherTask
+      - MonsterTask
+    detection:
+      method: "Template matching on frame_resource_search.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - RESOURCE_SEARCH_PANEL
+    valid_from:
+      - WORLD_MAP_READY
+      - RESOURCE_SEARCH_FAILED
+    possible_next_states:
+      - RESOURCE_ACTION_MENU
+      - RESOURCE_SEARCH_FAILED
+      - MONSTER_SEARCH_BASE
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Clean-base verification required: must verify no transient Search Failed banner overlay is present before clicking Go.
+    implementation_symbols:
+      - "gather_task.py: GameState.RESOURCE_SEARCH_BASE"
+      - "monster_task.py: MonsterGameState.RESOURCE_SEARCH_BASE"
+      - "gather_task.py: GatherTask._wait_for_clean_resource_search_base"
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - test_monster_task.py
+    evidence:
+      - "gather_task.py:40, 433-500, 614"
+      - "monster_task.py:42"
+      - "patterns/Gather/frame_resource_search.png"
+    open_questions:
+      - "Decoupling search panel bounding box definitions from gather_task.py to shared vision service."
+
+  RESOURCE_SEARCH_FAILED:
+    canonical_name: RESOURCE_SEARCH_FAILED
+    definition: >
+      Transient overlay notification banner indicating that no resource tile matching
+      the selected level was found within the world map search radius.
+    status: DRAFT
+    task_owners:
+      - GatherTask
+    detection:
+      method: "Template matching on frame_resource_search_failed.png over polling window"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - RESOURCE_SEARCH_FAILED_BANNER
+    valid_from:
+      - RESOURCE_SEARCH_BASE
+    possible_next_states:
+      - RESOURCE_SEARCH_BASE
+    false_positive_constraints: >
+      Banner fades out after 1-2 seconds. Detection must poll over a window and record best match score.
+    implementation_symbols:
+      - "gather_task.py: GameState.RESOURCE_SEARCH_FAILED"
+      - "gather_task.py: GatherTask._handle_search_failed"
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:41, 850-862"
+      - "patterns/Gather/frame_resource_search_failed.png"
+    open_questions:
+      - "Timeout handling vs visual banner matching comparison with MonsterTask."
+
+  RESOURCE_ACTION_MENU:
+    canonical_name: RESOURCE_ACTION_MENU
+    definition: >
+      Circular interactive popup menu appearing on the world map centered over a found
+      resource tile, displaying the 'Gather' action button.
+    status: DRAFT
+    task_owners:
+      - GatherTask
+    detection:
+      method: "Template matching on frame_resource_action_menu.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - RESOURCE_ACTION_GATHER_BUTTON
+    valid_from:
+      - RESOURCE_SEARCH_BASE
+    possible_next_states:
+      - GATHER_FORMATION
+      - QUEUE_FULL
+      - NO_TROOPS_AVAILABLE
+    false_positive_constraints: >
+      Must distinguish from Monster Action Menu and city interaction menus.
+    implementation_symbols:
+      - "gather_task.py: GameState.RESOURCE_ACTION_MENU"
+      - "gather_task.py: GatherTask._click_gather"
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:42, 865-885"
+      - "patterns/Gather/frame_resource_action_menu.png"
+    open_questions:
+      - "Double-click verification timing on high-latency emulator instances."
+
+  GATHER_FORMATION:
+    canonical_name: GATHER_FORMATION
+    definition: >
+      Fleet march configuration screen opened after clicking Gather, showing troop sliders,
+      commander allocation, and the 'Set Out' button.
+    status: DRAFT
+    task_owners:
+      - GatherTask
+    detection:
+      method: "Template matching on frame_gather_formation.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - QUEST_GROWTH_CLAIM_BUTTON
+    valid_from:
+      - RESOURCE_ACTION_MENU
+    possible_next_states:
+      - WORLD_MAP_READY
+      - NO_TROOPS_AVAILABLE
+    false_positive_constraints: >
+      Must verify presence of Set Out button ROI and evaluate whether Recruit button is displayed instead.
+    implementation_symbols:
+      - "gather_task.py: GameState.GATHER_FORMATION"
+      - "gather_task.py: GatherTask._handle_formation"
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:44, 211, 915-950"
+      - "patterns/Gather/frame_gather_formation.png"
+    open_questions:
+      - "Troop preset configuration support in application integration."
+
+  QUEUE_FULL:
+    canonical_name: QUEUE_FULL
+    definition: >
+      System modal dialog indicating that all available fleet march queues are dispatched and active.
+    status: DRAFT
+    task_owners:
+      - GatherTask
+    detection:
+      method: "Template matching on frame_queue_full.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - QUEUE_FULL_MODAL
+    valid_from:
+      - RESOURCE_ACTION_MENU
+      - RESOURCE_SEARCH_BASE
+    possible_next_states:
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Modal dialog overlays center screen; dismissal via ESC restores WORLD_MAP_READY.
+    implementation_symbols:
+      - "gather_task.py: GameState.QUEUE_FULL"
+      - "gather_task.py: GatherResult.QUEUE_FULL"
+      - "gather_task.py: GatherTask._handle_queue_full"
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:25, 43, 890-910"
+      - "patterns/Gather/frame_queue_full.png"
+    open_questions:
+      - "Queue return timer monitoring integration."
+
+  NO_TROOPS_AVAILABLE:
+    canonical_name: NO_TROOPS_AVAILABLE
+    definition: >
+      Formation screen variant where zero military units are available for dispatch,
+      indicated by the presence of a 'Recruit' button.
+    status: DRAFT
+    task_owners:
+      - GatherTask
+    detection:
+      method: "Template matching on frame_no_troops_available.png (Recruit landmark)"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - NO_TROOPS_RECRUIT_BUTTON
+    valid_from:
+      - GATHER_FORMATION
+      - RESOURCE_ACTION_MENU
+    possible_next_states:
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Must strictly avoid clicking Recruit button or Set Out button; must immediately send ESC.
+    implementation_symbols:
+      - "gather_task.py: GameState.NO_TROOPS_AVAILABLE"
+      - "gather_task.py: GatherResult.NO_TROOPS_AVAILABLE"
+      - "gather_task.py: GatherTask._handle_no_troops"
+    supporting_tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+      - capture_no_troops_template.py
+    evidence:
+      - "gather_task.py:45, 980-1025"
+      - "patterns/Gather/frame_no_troops_available.png"
+    open_questions:
+      - "Barracks training integration trigger in future phases."
+
+  MONSTER_SEARCH_BASE:
+    canonical_name: MONSTER_SEARCH_BASE
+    definition: >
+      Opened monster search panel dialog on world map, displaying level slider/input
+      and the Auto-Kill landmark button.
+    status: DRAFT
+    task_owners:
+      - MonsterTask
+    detection:
+      method: "Template matching on frame_monster_search_base.png (Auto-Kill landmark)"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - MONSTER_SEARCH_AUTO_KILL
+    valid_from:
+      - RESOURCE_SEARCH_BASE
+      - WORLD_MAP_READY
+    possible_next_states:
+      - MONSTER_SEARCH_FOUND
+      - MONSTER_SEARCH_BASE
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Requires Auto-Kill button landmark to differentiate from Resource Search panel.
+    implementation_symbols:
+      - "monster_task.py: MonsterGameState.MONSTER_SEARCH_BASE"
+      - "monster_task.py: MonsterTask._verify_monster_search_base"
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_live_transitions.py
+    evidence:
+      - "monster_task.py:44, 95, 139-150"
+      - "patterns/Monster/frame_monster_search_base.png"
+    open_questions:
+      - "Coordination of ADB shell text typing vs Windows keybd_event."
+
+  MONSTER_SEARCH_FOUND:
+    canonical_name: MONSTER_SEARCH_FOUND
+    definition: >
+      World map state following Go click in monster search where the target monster
+      is located and highlighted by a yellow indicator arrow pointer.
+    status: DRAFT
+    task_owners:
+      - MonsterTask
+    detection:
+      method: "Template matching on frame_monster_search_found.png (yellow arrow pointer)"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - MONSTER_SEARCH_FOUND_ARROW
+    valid_from:
+      - MONSTER_SEARCH_BASE
+    possible_next_states:
+      - WORLD_MAP_READY
+      - "MONSTER_ACTION_MENU (unresolved candidate / pending worker review in Slice 2)"
+    false_positive_constraints: >
+      Yellow pointer can be obscured by world map terrain; template matching focuses on pointer ROI.
+    implementation_symbols:
+      - "monster_task.py: MonsterGameState.MONSTER_SEARCH_FOUND"
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_live_transitions.py
+    evidence:
+      - "monster_task.py:45, 102"
+      - "patterns/Monster/frame_monster_search_found.png"
+    open_questions:
+      - "Slice 2 attack/rally dispatch execution pending worker review."
+
+  MAIL_SCREEN:
+    canonical_name: MAIL_SCREEN
+    definition: >
+      In-game mailbox screen showing mail messages, reward gift rows, and navigation tabs,
+      verified via the 'System' header landmark.
+    status: DRAFT
+    task_owners:
+      - ReadEmailTask
+    detection:
+      method: "Template matching on frame_mail_screen.png ('System' header landmark)"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - MAIL_SCREEN_SYSTEM_HEADER
+    valid_from:
+      - MAIN_CITY
+      - WORLD_MAP_READY
+    possible_next_states:
+      - MAIL_SELECTION_MODE
+      - MAIN_CITY
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Requires matching the 'System' text header landmark to confirm active mailbox screen.
+    implementation_symbols:
+      - "read_email_task.py: ReadEmailGameState.MAIL_SCREEN"
+      - "read_email_task.py: ReadEmailTask._click_mail"
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live.py
+    evidence:
+      - "read_email_task.py:32, 123"
+      - "patterns/ReadEmailTask/frame_mail_screen.png"
+    open_questions:
+      - "Mail tab selection (System vs Battle vs Alliance) in future slices."
+
+  MAIL_SELECTION_MODE:
+    canonical_name: MAIL_SELECTION_MODE
+    definition: >
+      Mailbox state after clicking the '...' options button, displaying bottom action bar
+      with 'Select All' button and message checkboxes.
+    status: DRAFT
+    task_owners:
+      - ReadEmailTask
+    detection:
+      method: "Template matching on frame_mail_selection_mode.png (bottom action bar)"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - MAIL_SELECT_ALL_BUTTON
+    valid_from:
+      - MAIL_SCREEN
+    possible_next_states:
+      - MAIL_ALL_SELECTED
+      - MAIL_SCREEN
+    false_positive_constraints: >
+      Action bar is visible at bottom; must confirm presence of Select All button.
+    implementation_symbols:
+      - "read_email_task.py: ReadEmailGameState.MAIL_SELECTION_MODE"
+      - "read_email_task.py: ReadEmailTask._click_dots"
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live_slice2.py
+    evidence:
+      - "read_email_task.py:33, 133"
+      - "patterns/ReadEmailTask/frame_mail_selection_mode.png"
+    open_questions:
+      - "Selection mode timeout recovery."
+
+  MAIL_ALL_SELECTED:
+    canonical_name: MAIL_ALL_SELECTED
+    definition: >
+      Mailbox state after clicking Select All, confirmed by verified green checkmark
+      in the message checkbox.
+    status: DRAFT
+    task_owners:
+      - ReadEmailTask
+    detection:
+      method: "HSV green ratio analysis within checkmark bounding box ROI (green_ratio > threshold)"
+      confidence_threshold: "HSV green ratio >= 0.10"
+    required_landmarks:
+      - MAIL_GREEN_CHECKMARK
+      - MAIL_READ_CLAIM_ALL_BUTTON
+    valid_from:
+      - MAIL_SELECTION_MODE
+    possible_next_states:
+      - REWARD_POPUP
+      - MAIL_SCREEN
+    false_positive_constraints: >
+      Color ratio analysis chosen over template matching to avoid false positives from gift box icons.
+    implementation_symbols:
+      - "read_email_task.py: ReadEmailGameState.MAIL_ALL_SELECTED"
+      - "read_email_task.py: ReadEmailTask._click_select_all"
+    supporting_tests:
+      - test_read_email_task.py
+      - test_read_email_live_slice2.py
+    evidence:
+      - "read_email_task.py:34, 134, 230"
+      - "patterns/ReadEmailTask/frame_mail_green_check.png"
+    open_questions:
+      - "Checkmark verification threshold adaptation across varying display color settings."
+
+  QUEST_DAILY:
+    canonical_name: QUEST_DAILY
+    definition: >
+      Daily quest interface in Age of Origins displaying active daily missions,
+      accumulated activity points bar, and chest milestone reward icons.
+    status: DRAFT
+    task_owners:
+      - QuestTask
+    detection:
+      method: "Template matching on template_quest_daily.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - QUEST_DAILY_HEADER
+    valid_from:
+      - MAIN_CITY
+      - QUEST_GROWTH
+      - REWARD_POPUP
+    possible_next_states:
+      - REWARD_POPUP
+      - QUEST_GROWTH
+      - MAIN_CITY
+    false_positive_constraints: >
+      Requires active Daily header matching; must verify inactive Growth tab anchor.
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestGameState.DAILY_QUEST"
+      - "AOZ_QUEST/quest_task.py: QuestTask._detect_quest_daily"
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:68, 730-745"
+      - "AOZ_QUEST/patterns/Quest/template_quest_daily.png"
+    open_questions:
+      - "Chest milestone activity point OCR evaluation."
+
+  QUEST_GROWTH:
+    canonical_name: QUEST_GROWTH
+    definition: >
+      Growth quest interface displaying expandable chapter/group quest accordions,
+      completed milestone claim buttons, and gift bundle icons.
+    status: DRAFT
+    task_owners:
+      - QuestTask
+    detection:
+      method: "Template matching on template_quest_growth.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - QUEST_GROWTH_HEADER_ACTIVE
+    valid_from:
+      - QUEST_DAILY
+      - REWARD_POPUP
+    possible_next_states:
+      - REWARD_POPUP
+      - QUEST_DAILY
+      - MAIN_CITY
+    false_positive_constraints: >
+      Requires active Growth header matching.
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestGameState.GROWTH_QUEST"
+      - "AOZ_QUEST/quest_task.py: QuestTask._detect_quest_growth"
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:69, 750-765"
+      - "AOZ_QUEST/patterns/Quest/template_quest_growth.png"
+    open_questions:
+      - "Claim loop maximum guardrail configurability via QuestConfig."
+
+  REWARD_POPUP:
+    canonical_name: REWARD_POPUP
+    definition: >
+      Universal modal dialog dialog displayed by the game engine whenever rewards are granted
+      (mail claim, daily quest chest, growth milestone, event prize), featuring header
+      text 'Congratulations, you got'. Dismissed via ESC key.
+    status: DRAFT
+    task_owners:
+      - ReadEmailTask
+      - QuestTask
+    detection:
+      method: "Template matching on Congratulations dialog header template"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - REWARD_CONGRATULATIONS_POPUP
+    valid_from:
+      - MAIL_ALL_SELECTED
+      - QUEST_DAILY
+      - QUEST_GROWTH
+    possible_next_states:
+      - MAIL_SCREEN
+      - QUEST_DAILY
+      - QUEST_GROWTH
+    false_positive_constraints: >
+      Blocking modal dialog; prevents underlying screen interactions until dismissed via ESC.
+    implementation_symbols:
+      - "read_email_task.py: ReadEmailGameState.CONGRATULATIONS_REWARD"
+      - "AOZ_QUEST/quest_task.py: QuestTask.detect_quest_reward_popup"
+      - "AOZ_QUEST/quest_task.py: QuestTask._dismiss_popup"
+    supporting_tests:
+      - test_read_email_task.py
+      - test_quest_task.py
+    evidence:
+      - "read_email_task.py:35, 75, 360-386"
+      - "AOZ_QUEST/quest_task.py:212, 339-355, 830-855"
+      - "patterns/ReadEmailTask/frame_mail_congratulations_reward.png"
+      - "AOZ_QUEST/patterns/Quest/template_quest_reward_popup.png"
+      - "Phase 2C Authoritative Review: Section 7 (Special Review E — Reward Popup Duplication)"
+    open_questions:
+      - "Asset deduplication and adding ESC dismissal to ReadEmailTask in Phase 3."
+
+  DAILY_CHEST_OPENED:
+    canonical_name: DAILY_CHEST_OPENED
+    definition: >
+      Visual landmark state representing an already-claimed milestone chest icon
+      along the Daily Quest activity bar.
+    status: DRAFT
+    task_owners:
+      - QuestTask
+    detection:
+      method: "Template matching on template_daily_chest_opened_small.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - QUEST_DAILY_CHEST_OPENED
+    valid_from:
+      - QUEST_DAILY
+    possible_next_states:
+      - QUEST_DAILY
+    false_positive_constraints: >
+      Must be evaluated across the 5 activity chest milestone coordinates.
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestTask._detect_chest_states"
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:780-820"
+      - "AOZ_QUEST/patterns/Quest/template_daily_chest_opened_small.png"
+    open_questions:
+      - "Robustness against seasonal chest skin overlays."
+
+  DAILY_CHEST_CLOSED:
+    canonical_name: DAILY_CHEST_CLOSED
+    definition: >
+      Visual landmark state representing an unopened, claimable milestone chest icon
+      along the Daily Quest activity bar.
+    status: DRAFT
+    task_owners:
+      - QuestTask
+    detection:
+      method: "Template matching on template_daily_chest_closed_small.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - QUEST_DAILY_CHEST_CLOSED
+    valid_from:
+      - QUEST_DAILY
+    possible_next_states:
+      - REWARD_POPUP
+    false_positive_constraints: >
+      Must verify chest is eligible for claiming (not locked by insufficient activity points).
+    implementation_symbols:
+      - "AOZ_QUEST/quest_task.py: QuestTask._detect_chest_states"
+    supporting_tests:
+      - test_quest_task.py
+    evidence:
+      - "AOZ_QUEST/quest_task.py:780-820"
+      - "AOZ_QUEST/patterns/Quest/template_daily_chest_closed_small.png"
+    open_questions:
+      - "Disambiguating locked-unopened vs claimable-unopened chests."
+
+  MY_INFO:
+    canonical_name: MY_INFO
+    definition: >
+      Commander overview panel displaying player profile, avatar, power details,
+      and navigation button to global and nation rankings.
+    status: DRAFT
+    task_owners:
+      - Navigator
+      - NationRankingScraper
+    detection:
+      method: "Template matching on frame_my_info.png using ranking ref_box"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - NAVIGATOR_MY_INFO_RANKING
+    valid_from:
+      - MAIN_CITY
+      - RANKING_GLOBE
+    possible_next_states:
+      - RANKING_GLOBE
+      - MAIN_CITY
+    false_positive_constraints: >
+      Top-level modal overlay; dismissable via back arrow.
+    implementation_symbols:
+      - "aooutils/Navigator.py: frame_my_info"
+    supporting_tests:
+      - navigator_flow_test.py
+      - template_test.py
+    evidence:
+      - "aooutils/Navigator.py:36"
+      - "patterns/Navigator/frame_my_info.png"
+    open_questions:
+      - "Updating Navigator frame resolution from legacy 536x927 to 540x960."
+
+  RANKING_GLOBE:
+    canonical_name: RANKING_GLOBE
+    definition: >
+      Top-level ranking menu screen presenting choices between World/Globe rankings and Nation rankings.
+    status: DRAFT
+    task_owners:
+      - Navigator
+      - NationRankingScraper
+    detection:
+      method: "Template matching on frame_ranking_globe.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - NAVIGATOR_RANKING_GLOBE
+    valid_from:
+      - MY_INFO
+      - RANKING_NATION
+    possible_next_states:
+      - RANKING_NATION
+      - MY_INFO
+      - MAIN_CITY
+    false_positive_constraints: >
+      Reported intermittent template match partial failures in TEMPLATE_TEST_REPORT.md.
+    implementation_symbols:
+      - "aooutils/Navigator.py: frame_ranking_globe"
+    supporting_tests:
+      - navigator_flow_test.py
+      - template_test.py
+    evidence:
+      - "aooutils/Navigator.py:37"
+      - "patterns/Navigator/frame_ranking_globe.png"
+    open_questions:
+      - "Template refresh in 540x960 resolution."
+
+  RANKING_NATION:
+    canonical_name: RANKING_NATION
+    definition: >
+      Nation ranking hub displaying category tabs: Commander Power, Individual Kills,
+      Alliance Power, Alliance Kills, and City Level.
+    status: DRAFT
+    task_owners:
+      - Navigator
+      - NationRankingScraper
+    detection:
+      method: "Template matching on frame_ranking_nation.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - NAVIGATOR_RANKING_NATION
+    valid_from:
+      - RANKING_GLOBE
+    possible_next_states:
+      - Specific ranking category tab screens
+      - RANKING_GLOBE
+      - MAIN_CITY
+    false_positive_constraints: >
+      Must verify presence of category tabs.
+    implementation_symbols:
+      - "aooutils/Navigator.py: frame_ranking_nation"
+    supporting_tests:
+      - FRAME_RANKING_NATION_UPDATE.md
+    evidence:
+      - "aooutils/Navigator.py:38"
+      - "patterns/Navigator/frame_ranking_nation.png"
+    open_questions:
+      - "Support for horizontal tab scrolling in ranking scraper."
+
+  EVENT_MENU:
+    canonical_name: EVENT_MENU
+    definition: >
+      In-game events calendar and promotional menu screen, reached from Main City.
+    status: DRAFT
+    task_owners:
+      - Navigator
+    detection:
+      method: "Template matching on frame_event_menu.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - NAVIGATOR_EVENT_MENU
+    valid_from:
+      - MAIN_CITY
+    possible_next_states:
+      - MAIN_CITY
+    false_positive_constraints: >
+      Event banner graphics rotate weekly with active game events; high visual drift.
+    implementation_symbols:
+      - "aooutils/Navigator.py: frame_event_menu"
+    supporting_tests:
+      - navigator_flow_test.py
+    evidence:
+      - "aooutils/Navigator.py:39"
+      - "patterns/Navigator/frame_event_menu.png"
+    open_questions:
+      - "Deprecating event_menu as a navigation landmark due to seasonal graphic churn."

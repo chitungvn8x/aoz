@@ -1,0 +1,184 @@
+schema: AOZ_UNRESOLVED_QUESTIONS_BOOTSTRAP_V1
+version: 1.0.0
+status: DRAFT_BOOTSTRAP
+agent: aoz-doc-agent
+date: "2026-09-17"
+description: >
+  Draft Unresolved Questions inventory discovered during Phase 2B Knowledge Bootstrap.
+  Per policy, semantic, architectural, landmark, and task-scope ambiguities are escalated
+  to the appropriate authority rather than guessed.
+
+questions:
+  - id: UQ-001
+    subject: Semantic Definition and Landmark Standardization for MAIN_CITY
+    reason: >
+      Repository evidence exhibits two distinct semantic definitions and two conflicting
+      visual detection implementations for MAIN_CITY:
+      1. In aooutils/Navigator.py, 'main_city' is detected via the event_menu icon
+         (patterns/Navigator/frame_main_city.png) or the absence of a back arrow.
+      2. In gather_task.py and read_email_task.py, 'main_city' is detected via
+         patterns/Gather/frame_main_city_map_menu.png (bottom-left map button).
+      3. In legacy ranking modules (insert_rankings_to_db.py, processAllianceMembersPage.py),
+         'city' refers to an individual player stronghold record in the ranking database.
+      Per Phase 2B instructions, MAIN_CITY must remain unresolved until explicit User decision.
+    evidence_reviewed:
+      - file: aooutils/Navigator.py
+        symbol: frame_main_city
+      - file: gather_task.py
+        symbol: GameState.MAIN_CITY
+      - file: gather_task.py
+        symbol: GatherTask._load_main_city_frame
+      - file: read_email_task.py
+        symbol: ReadEmailGameState.MAIN_CITY
+      - file: read_email_task.py
+        symbol: ReadEmailTask._load_frames
+      - file: NAVIGATOR_TEMPLATE_MEANING.md
+        symbol: section 1
+      - file: patterns/Navigator/frame_main_city.png
+        symbol: ref_box:event_menu
+      - file: patterns/Gather/frame_main_city_map_menu.png
+        symbol: ref_box:map_menu
+    conflicting_evidence_if_any: >
+      patterns/Navigator/frame_main_city.pickle defines ref_box as event_menu ((0.0463, 0.6344), (0.1056, 0.6625)),
+      whereas patterns/Gather/frame_main_city_map_menu.pickle defines ref_box as map_menu ((0.0315, 0.9042), (0.1907, 0.9844)).
+    recommended_authority: USER
+
+  - id: UQ-002
+    subject: Canonical Meaning and Scope of RESOURCE_BASE
+    reason: >
+      The literal term 'RESOURCE_BASE' is cited as a key domain concept in orchestration policies
+      and bootstrap instructions, but does not exist as a code symbol in the repository.
+      The actual code symbol in gather_task.py and monster_task.py is RESOURCE_SEARCH_BASE
+      (the opened search panel on the world map).
+      It is ambiguous whether RESOURCE_BASE should be defined as:
+      A) An alias for the RESOURCE_SEARCH_BASE search dialog;
+      B) An in-game resource gathering tile on the world map (farmstead, oil field, etc.);
+      C) A player base/city configured for resource production.
+      Per Phase 2B instructions, RESOURCE_BASE must remain unresolved until explicit User decision.
+    evidence_reviewed:
+      - file: gather_task.py
+        symbol: GameState.RESOURCE_SEARCH_BASE
+      - file: gather_task.py
+        symbol: GatherTask._wait_for_clean_resource_search_base
+      - file: monster_task.py
+        symbol: MonsterGameState.RESOURCE_SEARCH_BASE
+      - file: patterns/Gather/frame_resource_search.png
+        symbol: asset
+    conflicting_evidence_if_any: >
+      Policy documentation references RESOURCE_BASE, whereas production code exclusively implements
+      RESOURCE_SEARCH_BASE.
+    recommended_authority: USER
+
+  - id: UQ-003
+    subject: Module Coupling — GatherFrame Defined in gather_task.py but Imported by External Tasks
+    reason: >
+      The core visual template matching and bounding-box interaction class 'GatherFrame' is implemented
+      inside gather_task.py (lines 71-171). Both monster_task.py (line 25) and read_email_task.py (line 51)
+      import GatherFrame directly from gather_task.
+      This creates tight architectural coupling where changes to GatherTask code risk breaking
+      MonsterTask and ReadEmailTask, violating module ownership and shared-lock boundaries.
+    evidence_reviewed:
+      - file: gather_task.py
+        symbol: GatherFrame
+      - file: monster_task.py
+        symbol: from gather_task import GatherFrame
+      - file: read_email_task.py
+        symbol: from gather_task import GatherFrame
+    conflicting_evidence_if_any: None
+    recommended_authority: AOZ_MANAGER
+
+  - id: UQ-004
+    subject: Quest Subsystem Implementation Status and Scope
+    reason: >
+      Visual assets exist under new_parterns/ (screen_quest_daily_opened_chest_01.png,
+      screen_quest_daily_reward_available_01.png), but there is zero Python implementation, state
+      enumeration, configuration model, or test file for a QuestTask in the repository.
+      The scope of what the Quest subsystem should automate (daily quests, story quests, radar quests)
+      and when it will be assigned to a Worker Agent needs manager clarification.
+    evidence_reviewed:
+      - file: new_parterns/screen_quest_daily_opened_chest_01.png
+        symbol: asset
+      - file: new_parterns/screen_quest_daily_reward_available_01.png
+        symbol: asset
+    conflicting_evidence_if_any: None
+    recommended_authority: AOZ_MANAGER
+
+  - id: UQ-005
+    subject: Discrepancy in WORLD_MAP_READY Detection Architecture
+    reason: >
+      In gather_task.py and monster_task.py, WORLD_MAP_READY detection uses a composite detector
+      requiring BOTH green radar (frame_world_map_ready.png) AND castle (frame_world_map_castle.png)
+      to eliminate false positives from circular icons in Main City.
+      In contrast, read_email_task.py only checks radar (frame_world_map_ready.png) without the castle
+      landmark, relying instead on checking MAIN_CITY before WORLD_MAP_READY in its priority chain.
+      This architectural inconsistency should be harmonized across all Worker implementations.
+    evidence_reviewed:
+      - file: gather_task.py
+        symbol: GatherTask._detect_state
+      - file: monster_task.py
+        symbol: MonsterTask._detect_state
+      - file: read_email_task.py
+        symbol: ReadEmailTask._detect_game_state
+    conflicting_evidence_if_any: >
+      gather_task.py:363-376 requires radar AND castle; read_email_task.py:192-205 checks radar alone.
+    recommended_authority: WORKER_AGENT
+
+  - id: UQ-006
+    subject: MonsterTask Hardcoded Coordinate Click for Monster Report Tab
+    reason: >
+      In monster_task.py (line 249), _select_monster_report() executes a hardcoded click:
+      'self.adapter.click(200, 100)' as a temporary placeholder, instead of loading a calibrated
+      normalized bounding box from a pickle asset.
+      This hardcoded coordinate poses a reliability risk across different screen resolutions or
+      UI offsets.
+    evidence_reviewed:
+      - file: monster_task.py
+        symbol: MonsterTask._select_monster_report
+    conflicting_evidence_if_any: None
+    recommended_authority: WORKER_AGENT
+
+  - id: UQ-007
+    subject: Screen Resolution Inconsistencies in Comments and Mock Adapters
+    reason: >
+      Multiple conflicting screen resolution dimensions are documented across the codebase:
+      1. Native LDPlayer Android game canvas: 540x960 (active in ldplayer_adapter.py:capture_game_area()
+         and Navigator 540x960 templates).
+      2. Inline comments in ldplayer_adapter.py:329 and test MockAdapter implementations (test_gather_task.py:48,
+         test_monster_task.py:52, test_read_email_task.py:39) which specify 400x652 (or 652x400).
+      3. Legacy BlueStacks window size: 504x927 (main.py:535).
+      Documentation and mock fixtures should be formally reconciled to prevent developer confusion.
+    evidence_reviewed:
+      - file: ldplayer_adapter.py
+        symbol: game_to_screen
+      - file: ldplayer_adapter.py
+        symbol: capture_game_area
+      - file: test_gather_task.py
+        symbol: MockAdapter.capture_game_area
+      - file: test_monster_task.py
+        symbol: MockAdapter.capture_game_area
+      - file: PORT_LDPLAYER_PLAN.md
+        symbol: section 5
+    conflicting_evidence_if_any: >
+      ldplayer_adapter.py comment at line 329 states (400x652), but line 348 states (540x960),
+      and capture_game_area() captures 540x960.
+    recommended_authority: DOC_AGENT_FURTHER_RESEARCH
+
+  - id: UQ-008
+    subject: Standardization of Application Lifecycle Contract for Tasks
+    reason: >
+      All modern tasks (GatherTask, MonsterTask, ReadEmailTask) currently execute in blocking,
+      synchronous while loops via .run(). None provide cancellation tokens, stop hooks, pause/resume,
+      formal status polling interfaces, or event callbacks.
+      Before the Application Integration Agent and GUI can orchestrate or monitor these tasks,
+      a standard Task Lifecycle Contract (TaskInterface / TaskRunner) must be established.
+    evidence_reviewed:
+      - file: gather_task.py
+        symbol: GatherTask.run
+      - file: monster_task.py
+        symbol: MonsterTask.run
+      - file: read_email_task.py
+        symbol: ReadEmailTask.run
+      - file: .agents/policies/authority-policy.md
+        symbol: Application Integration Agent
+    conflicting_evidence_if_any: None
+    recommended_authority: APPLICATION_INTEGRATION_AGENT

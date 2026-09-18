@@ -1,0 +1,350 @@
+schema: AOZ_COMPONENT_REGISTRY_V1
+
+description: >
+  Project components, ownership, consumers, shared-lock classification,
+  and integration constraints.
+  All records in this phase hold status DRAFT.
+  Pending Manager decisions (Frame service extraction, ADB input standard) remain unresolved per Authority Policy V1.
+
+allowed_status:
+  - DRAFT
+  - CONFIRMED
+  - DEPRECATED
+  - RETIRED
+
+components:
+  LDPlayerAdapter:
+    canonical_name: LDPlayerAdapter
+    status: DRAFT
+    files:
+      - ldplayer_adapter.py
+      - emulator_config.json
+    type: PLATFORM_ADAPTER
+    observed_owner: Infrastructure / Platform Core
+    consumers:
+      - gather_task.py
+      - monster_task.py
+      - read_email_task.py
+      - aooutils/Navigator.py
+      - test_gather_live_transitions.py
+      - test_monster_live_transitions.py
+      - test_read_email_live.py
+      - test_read_email_live_slice2.py
+      - capture_no_troops_template.py
+      - phase1_test.py
+    responsibilities: >
+      Low-level bridge to LDPlayer 9 Android emulator via Win32 ctypes. Discovers LDPlayer main window
+      and child 'RenderWindow' (540x960 Android canvas); captures exact game area without title bar using
+      PrintWindow; performs coordinate translations (game_to_screen, screen_to_game); dispatches mouse
+      clicks, scroll wheel events, and key events (ESC, ENTER, text typing, Ctrl+A key combos); provides
+      LDPlayerWindowWrapper compatibility layer.
+    shared_risk: HIGH
+    modification_policy: >
+      SHARED_COMPONENT: Any modification requires regression testing across all domain tasks
+      (GatherTask, MonsterTask, ReadEmailTask, QuestTask) under Infrastructure / AOZ Manager authority.
+    tests:
+      - phase1_test.py
+      - test_gather_live_transitions.py
+      - test_monster_live_transitions.py
+      - test_read_email_live.py
+    evidence:
+      - "ldplayer_adapter.py:1-420"
+      - "emulator_config.json"
+    open_questions:
+      - "Manager Decision MD-004 pending: evaluating standard adoption of Android ADB shell input capability (_run_android_shell) introduced on feature/monster-task."
+
+  EmulatorAdapterInterface:
+    canonical_name: EmulatorAdapterInterface
+    status: DRAFT
+    files:
+      - emulator_adapter.py
+    type: ABSTRACT_INTERFACE
+    observed_owner: Infrastructure / Platform Core
+    consumers:
+      - ldplayer_adapter.py
+      - phase1_test.py
+      - main.py
+    responsibilities: >
+      Defines abstract EmulatorAdapter interface (connect, capture, click, scroll, send_key, focus,
+      get_window_rect, get_screenshot_size) and concrete BlueStacksAdapter based on pywinauto.
+      Decouples automation business logic from specific emulator backend technology.
+    shared_risk: HIGH
+    modification_policy: >
+      FROZEN_INTERFACE: Modifications alter the base contract of all emulator adapters; requires Manager signoff.
+    tests:
+      - phase1_test.py
+    evidence:
+      - "emulator_adapter.py:1-180"
+    open_questions:
+      - "Adding Android ADB shell method signatures to abstract base interface."
+
+  GatherTask:
+    canonical_name: GatherTask
+    status: DRAFT
+    files:
+      - gather_task.py
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    type: DOMAIN_TASK
+    observed_owner: GatherTask Worker Agent
+    consumers:
+      - Standalone execution runner
+      - Future Application Integration TaskRunner
+    responsibilities: >
+      Executes automated world map resource gathering. Scans resource tiles via green radar,
+      handles search failures with level decrements, interacts with resource action menu,
+      configures march formation, dispatches fleets, and recovers safely from Queue Full and No Troops conditions.
+    shared_risk: MEDIUM
+    modification_policy: >
+      TASK_ISOLATED: Implementation owned by Gather Worker; changes to embedded GatherFrame or shared patterns affect other tasks.
+    tests:
+      - test_gather_task.py
+      - test_gather_live_transitions.py
+    evidence:
+      - "gather_task.py:1-1050"
+      - "test_gather_task.py:1-850"
+    open_questions:
+      - "Manager Decision MD-001 pending: GatherFrame class (lines 71-171) must be extracted into a shared vision package to eliminate cross-task imports."
+
+  MonsterTask:
+    canonical_name: MonsterTask
+    status: DRAFT
+    files:
+      - monster_task.py
+      - test_monster_task.py
+      - test_monster_live_transitions.py
+    type: DOMAIN_TASK
+    observed_owner: MonsterTask Worker Agent
+    consumers:
+      - Standalone execution runner
+      - Future Application Integration TaskRunner
+    responsibilities: >
+      Executes world map monster target acquisition and attack coordination. Navigates to monster search panel,
+      locates Monster Report tab, inputs target monster level, verifies yellow found arrow, and prepares for march dispatch.
+    shared_risk: MEDIUM
+    modification_policy: >
+      TASK_ISOLATED: Implementation owned by Monster Worker; external imports must not introduce unmanaged coupling.
+    tests:
+      - test_monster_task.py
+      - test_monster_live_transitions.py
+    evidence:
+      - "monster_task.py:1-450"
+      - "test_monster_task.py:1-600"
+    open_questions:
+      - "Worker Review WR-001 pending: validating unit test coverage for dynamic monster_report_icon.png localization before integration merge."
+
+  ReadEmailTask:
+    canonical_name: ReadEmailTask
+    status: DRAFT
+    files:
+      - read_email_task.py
+      - test_read_email_task.py
+      - test_read_email_live.py
+      - test_read_email_live_slice2.py
+    type: DOMAIN_TASK
+    observed_owner: ReadEmailTask Worker Agent
+    consumers:
+      - Standalone execution runner
+      - Future Application Integration TaskRunner
+    responsibilities: >
+      Automates in-game mailbox processing. Navigates from Main City or World Map into mailbox, enters selection mode,
+      selects all messages via verified green checkmark analysis, batch-claims attached rewards, and restores navigation state.
+    shared_risk: MEDIUM
+    modification_policy: >
+      TASK_ISOLATED: Implementation owned by ReadEmail Worker.
+    tests:
+      - test_read_email_task.py
+      - test_read_email_live.py
+      - test_read_email_live_slice2.py
+    evidence:
+      - "read_email_task.py:1-464"
+      - "test_read_email_task.py:1-550"
+    open_questions:
+      - "Worker Review WR-003 pending: implementing ESC dismissal for Congratulations reward modal following claim-all execution."
+
+  QuestTask:
+    canonical_name: QuestTask
+    status: DRAFT
+    files:
+      - AOZ_QUEST/quest_task.py
+      - AOZ_QUEST/test_quest_task.py
+      - AOZ_QUEST/patterns/Quest/* (24 pattern files)
+    type: DOMAIN_TASK
+    observed_owner: QuestTask Worker Agent
+    consumers:
+      - Standalone execution runner
+      - Future Application Integration TaskRunner
+    responsibilities: >
+      Automates daily activity and growth quest reward processing. Detects Daily Quest screen, evaluates chest milestones,
+      claims unopened chests with modal dismissal via ESC, switches to Growth Quests, expands rewarded groups, and executes claim loops.
+    shared_risk: MEDIUM
+    modification_policy: >
+      FEATURE_BRANCH_NEWER: Implemented on feature/quest-task; awaiting formal three-way integration merge into integration/aoz.
+    tests:
+      - AOZ_QUEST/test_quest_task.py (22 test suites)
+    evidence:
+      - "AOZ_QUEST/quest_task.py:1-1113"
+      - "AOZ_QUEST/test_quest_task.py:1-2011"
+    open_questions:
+      - "Worker Review WR-002 pending: evaluating user configurability of GROWTH_LOOP_MAX via QuestConfig."
+
+  Navigator:
+    canonical_name: Navigator
+    status: DRAFT
+    files:
+      - aooutils/Navigator.py
+      - patterns/Navigator/* (18 template and pickle files)
+    type: NAVIGATION_SERVICE
+    observed_owner: Navigation / Automation Core
+    consumers:
+      - main.py
+      - navigator_flow_test.py
+      - template_test.py
+    responsibilities: >
+      Implements state graph navigation between top-level game screens (main_city, my_info, ranking_globe,
+      ranking_nation, event_menu). Provides back-arrow recovery loop and forward screen transitions via calibrated bounding boxes.
+    shared_risk: HIGH
+    modification_policy: >
+      SHARED_COMPONENT: Modern domain tasks have largely bypassed Navigator due to hardcoded legacy coordinates; refactor required.
+    tests:
+      - navigator_flow_test.py
+      - template_test.py
+    evidence:
+      - "aooutils/Navigator.py:1-130"
+      - "patterns/Navigator/*"
+    open_questions:
+      - "Manager Decision MD-005 pending: formalizing map_menu landmark for Main City and deprecating legacy event_menu landmark."
+
+  NationRankingScraper:
+    canonical_name: NationRankingScraper
+    status: DRAFT
+    files:
+      - main.py
+      - processRankingPage.py
+      - processAllianceMembersPage.py
+      - nation_ranking_processing.py
+      - insert_rankings_to_db.py
+      - void_stats.py
+    type: DATA_SCRAPER
+    observed_owner: Data Scraper Core
+    consumers:
+      - Legacy Tkinter GUI (main.py, pocGUI.py)
+      - Ranking analytical pipelines
+    responsibilities: >
+      Extracts player and alliance ranking data across categories (Commander Power, Kills, Alliance Power)
+      using pywinauto, EasyOCR, and SQLite storage. Analyzes Strongest Commander and Void event metrics.
+    shared_risk: MEDIUM
+    modification_policy: >
+      LEGACY_CONTAINMENT: Scheduled for headless decoupling and modularization in Phase 3.
+    tests:
+      - test_main_debug.py
+    evidence:
+      - "main.py:1-600"
+      - "insert_rankings_to_db.py:1-150"
+    open_questions:
+      - "Application Integration Item AI-003 pending: designing headless TaskAdapter decoupling scraper from Tkinter and pywinauto."
+
+  SharedNavigationTemplates:
+    canonical_name: SharedNavigationTemplates
+    status: DRAFT
+    files:
+      - patterns/Gather/frame_world_map_ready.png
+      - patterns/Gather/frame_world_map_ready.pickle
+      - patterns/Gather/frame_world_map_castle.png
+      - patterns/Gather/frame_world_map_castle.pickle
+      - patterns/Gather/frame_main_city_map_menu.png
+      - patterns/Gather/frame_main_city_map_menu.pickle
+      - patterns/Gather/frame_resource_search.png
+      - patterns/Gather/frame_resource_search.pickle
+    type: SHARED_ASSETS
+    observed_owner: Shared Assets / Platform Core
+    consumers:
+      - gather_task.py
+      - monster_task.py
+      - read_email_task.py
+    responsibilities: >
+      Provides visual templates and normalized bounding box coordinates for shared world navigation
+      (WORLD_MAP_READY radar and castle), city detection (main_city_map_menu), and search panel (resource_search).
+    shared_risk: HIGH
+    modification_policy: >
+      SHARED_LOCK: Any change alters visual detection across multiple domain tasks.
+    tests:
+      - test_gather_task.py
+      - test_monster_task.py
+      - test_read_email_task.py
+    evidence:
+      - "patterns/Gather/*"
+    open_questions:
+      - "Relocating shared navigation templates from patterns/Gather/ into a centralized patterns/Navigation/ asset directory in Phase 3."
+
+  OCRSuite:
+    canonical_name: OCRSuite
+    status: DRAFT
+    files:
+      - aooutils/ocr.py
+    type: UTILITY_LIBRARY
+    observed_owner: Vision / OCR Core
+    consumers:
+      - processRankingPage.py
+      - processAllianceMembersPage.py
+      - main.py
+    responsibilities: >
+      Provides specialized EasyOCR reader wrappers: ReaderLargeNumbers (battle power, scores), ReaderSmallNumbers (levels),
+      ReaderText (names), ReaderRank (positions with medal colors), ReaderMeritProgression, and ReaderLuxuriousness.
+    shared_risk: MEDIUM
+    modification_policy: >
+      SHARED_COMPONENT: Changes affect text extraction accuracy across ranking pipelines.
+    tests:
+      - Implicitly tested via ranking scraper runs
+    evidence:
+      - "aooutils/ocr.py:1-550"
+    open_questions:
+      - "Character segmentation tuning for multi-digit numbers with comma separators."
+
+  ImageProcessingHelpers:
+    canonical_name: ImageProcessingHelpers
+    status: DRAFT
+    files:
+      - aooutils/image.py
+    type: UTILITY_LIBRARY
+    observed_owner: Vision Core
+    consumers:
+      - aooutils/ocr.py
+      - aooutils/Navigator.py
+    responsibilities: >
+      Provides low-level OpenCV image processing utilities: pattern matching (find_max_pattern, find_leftest_pattern),
+      image trimming, grayscale conversion, rescaling, and bounding padding.
+    shared_risk: MEDIUM
+    modification_policy: >
+      SHARED_COMPONENT: Low-level vision primitives; requires backward compatibility.
+    tests:
+      - Implicitly tested via Navigator and OCR suites
+    evidence:
+      - "aooutils/image.py:1-220"
+    open_questions:
+      - "Evaluating overlap with utils.py template matching functions."
+
+  ConfigurationStore:
+    canonical_name: ConfigurationStore
+    status: DRAFT
+    files:
+      - conf.json
+      - emulator_config.json
+    type: CONFIG_STORE
+    observed_owner: Infrastructure / Configuration Management
+    consumers:
+      - ldplayer_adapter.py
+      - main.py
+      - pocGUI.py
+    responsibilities: >
+      Persists environment, emulator connection, and game configuration parameters:
+      emulator process name, window title regex, instance index, and target nation number.
+    shared_risk: LOW
+    modification_policy: >
+      LOCAL_CONFIG: Schema extensions must preserve backward compatibility with existing JSON keys.
+    tests: None
+    evidence:
+      - "conf.json"
+      - "emulator_config.json"
+    open_questions:
+      - "Migrating flat JSON configuration to structured, validated dataclass/Pydantic schemas in Phase 3."

@@ -1,0 +1,106 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZApprovalSchema
+description: Authoritative schema for task-scoped and scope-scoped approval records in AOZ Automation.
+version: 1.0.0
+
+type: object
+required:
+  - approval_id
+  - task_id
+  - approval_type
+  - requested_by
+  - requested_at
+  - target
+  - scope
+  - reason
+  - impact
+  - status
+
+properties:
+  approval_id:
+    type: string
+    pattern: "^APP-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Globally unique identifier for this approval record.
+
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Task to which this approval is bound. Approvals cannot be reused outside this task.
+
+  approval_type:
+    type: string
+    description: Category of decision requiring approval.
+    enum:
+      - SCOPE_EXPANSION
+      - LANDMARK_CONFIRMATION
+      - DOMAIN_SEMANTIC
+      - SAFETY_RULE_CHANGE
+      - SHARED_LOCK_MODIFICATION
+      - LIVE_INTERACTION
+      - ARCHITECTURE_CHANGE
+      - PRODUCTION_MERGE
+      - DESTRUCTIVE_GIT
+      - OTHER
+
+  requested_by:
+    type: string
+    description: Agent requesting the approval (e.g., aoz-manager, aoz-worker-gather).
+
+  requested_at:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp of the request.
+
+  target:
+    type: string
+    description: Exact component, file, landmark, rule, or branch targeted by this approval.
+
+  scope:
+    type: string
+    description: Explicitly bounded scope authorized by this approval. Approvals are never unlimited.
+
+  reason:
+    type: string
+    minLength: 10
+    description: Detailed justification for why this approval is required.
+
+  impact:
+    type: string
+    minLength: 10
+    description: Analysis of architectural, operational, or safety consequences.
+
+  status:
+    type: string
+    description: Current status of the approval.
+    enum:
+      - PENDING
+      - APPROVED
+      - REJECTED
+      - EXPIRED
+      - REVOKED
+
+  granted_by:
+    type: [string, "null"]
+    description: Entity granting the approval (User or aoz-manager for L1).
+
+  granted_at:
+    type: [string, "null"]
+    format: date-time
+    description: ISO 8601 UTC timestamp when approved.
+
+  rejected_at:
+    type: [string, "null"]
+    format: date-time
+    description: ISO 8601 UTC timestamp when rejected.
+
+  constraints:
+    type: [string, "null"]
+    description: Specific limitations, conditions, or guardrails attached to the grant.
+
+  resume_state:
+    type: [string, "null"]
+    description: Task lifecycle state to resume once approved.
+
+  evidence:
+    type: [array, object, "null"]
+    description: Supporting evidence attached to the request or grant.

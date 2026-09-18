@@ -1,0 +1,201 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZGitOperationPlanSchema
+description: Authoritative schema for deterministic Git operation plans formulated by aoz-git-manager prior to executing any repository mutation. An operation plan is distinct from an integration request; it specifies concrete command sequences, verified preconditions, expected state transitions, and rollback procedures.
+version: 1.0.0
+
+type: object
+required:
+  - plan_id
+  - task_id
+  - created_at
+  - created_by
+  - operation_type
+  - source
+  - target
+  - preconditions
+  - commands
+  - expected_effect
+  - rollback_or_recovery
+  - requires_user_approval
+  - status
+
+properties:
+  plan_id:
+    type: string
+    pattern: "^GOP-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Unique identifier for this Git operation plan.
+
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Task identifier associated with this plan.
+
+  created_at:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp when this operation plan was generated.
+
+  created_by:
+    type: string
+    default: "aoz-git-manager"
+    description: Agent that generated this plan (typically aoz-git-manager).
+
+  operation_type:
+    type: string
+    description: Categorization of the proposed Git operation.
+    enum:
+      - INTEGRATION_MERGE
+      - FAST_FORWARD
+      - CHECKPOINT_COMMIT
+      - BRANCH_CREATE
+      - WORKTREE_CREATE
+      - SHARED_LOCK_CHANGE
+      - ROLLBACK
+
+  source:
+    type: object
+    description: Source worktree, branch, and commit context.
+    required:
+      - worktree
+      - branch
+      - head
+    properties:
+      worktree:
+        type: string
+        description: Directory path to source worktree.
+      branch:
+        type: string
+        description: Source branch name.
+      head:
+        type: string
+        pattern: "^[0-9a-f]{7,40}$"
+        description: Current source HEAD commit SHA.
+
+  target:
+    type: object
+    description: Target worktree, branch, and commit context.
+    required:
+      - worktree
+      - branch
+      - head
+    properties:
+      worktree:
+        type: string
+        description: Directory path to target worktree.
+      branch:
+        type: string
+        description: Target branch name.
+      head:
+        type: string
+        pattern: "^[0-9a-f]{7,40}$"
+        description: Current target HEAD commit SHA.
+
+  preconditions:
+    type: array
+    items:
+      type: object
+      required:
+        - check
+        - expected
+        - satisfied
+      properties:
+        check:
+          type: string
+          description: Name or description of precondition check.
+        expected:
+          type: [string, boolean, integer]
+          description: Expected value or state.
+        satisfied:
+          type: boolean
+          description: True if precondition was verified as satisfied.
+    description: Verified repository conditions that must hold true before execution begins.
+
+  commands:
+    type: array
+    items:
+      type: object
+      required:
+        - sequence
+        - command
+        - working_dir
+      properties:
+        sequence:
+          type: integer
+          minimum: 1
+          description: Execution order index.
+        command:
+          type: string
+          description: Exact shell/git command to execute.
+        working_dir:
+          type: string
+          description: Working directory where command must be executed.
+        expected_exit_code:
+          type: integer
+          default: 0
+        timeout_seconds:
+          type: integer
+          default: 60
+    description: Ordered, deterministic list of shell and git commands to execute.
+
+  expected_effect:
+    type: object
+    description: Expected repository state after successful command execution.
+    required:
+      - target_head_advances_to
+      - target_worktree_status
+    properties:
+      target_head_advances_to:
+        type: string
+        description: Expected commit SHA or new ref after execution.
+      target_worktree_status:
+        type: string
+        enum: [CLEAN]
+        default: CLEAN
+        description: Expected working tree status after execution (must be CLEAN).
+      affected_paths:
+        type: array
+        items:
+          type: string
+        description: Files modified by the execution.
+
+  rollback_or_recovery:
+    type: object
+    description: Deterministic recovery commands to execute if any step fails or post-merge regression fails.
+    required:
+      - trigger_conditions
+      - recovery_commands
+    properties:
+      trigger_conditions:
+        type: array
+        items:
+          type: string
+        description: Conditions under which rollback is initiated.
+      recovery_commands:
+        type: array
+        items:
+          type: string
+        description: Exact commands to restore target repository to its original clean state.
+
+  requires_user_approval:
+    type: boolean
+    description: True if operation involves release merge, shared lock modification without grant, or destructive action requiring L2 approval.
+
+  approval_reference:
+    type: [string, "null"]
+    pattern: "^APP-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Explicit approval ID granting authority for this operation if L2 is required.
+
+  status:
+    type: string
+    description: Execution lifecycle status of this operation plan.
+    enum:
+      - DRAFT
+      - READY
+      - BLOCKED
+      - EXECUTED
+      - FAILED
+      - CANCELLED
+
+  evidence:
+    type: [array, object, "null"]
+    description: Execution logs, command outputs, diff statistics, and regression test results.

@@ -1,0 +1,318 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZApplicationContractSchema
+description: Generic programmatic application-facing contract schema for AOZ Automation tasks.
+version: 1.0.0
+
+type: object
+required:
+  - task_id
+  - task_type
+  - name
+  - description
+  - version
+  - lifecycle
+  - configuration
+  - execution
+  - status
+  - result
+  - error
+  - events
+  - dependencies
+
+properties:
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Unique task definition identifier (e.g., TASK-DEF-GENERIC-001, TASK-DEF-MAIL-001).
+
+  task_type:
+    type: string
+    pattern: "^[A-Z0-9_]+$"
+    description: Task type classification (e.g., AUTOMATION_TASK, SCRAPER_TASK, UTILITY_TASK).
+
+  name:
+    type: string
+    minLength: 3
+    description: Human-readable task name.
+
+  description:
+    type: string
+    minLength: 10
+    description: Detailed description of what the task accomplishes in the application runtime.
+
+  version:
+    type: string
+    pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    description: Semantic version of the task contract.
+
+  lifecycle:
+    type: object
+    description: Specification of lifecycle control methods supported by the task.
+    required:
+      - initialize
+      - start
+      - pause
+      - resume
+      - stop
+      - cancel
+      - reset
+      - shutdown
+    properties:
+      initialize:
+        type: object
+        required: [supported, description]
+        properties:
+          supported: { type: boolean }
+          description: { type: string }
+          timeout_seconds: { type: number, minimum: 0 }
+      start:
+        type: object
+        required: [supported, description]
+        properties:
+          supported: { type: boolean }
+          description: { type: string }
+          timeout_seconds: { type: number, minimum: 0 }
+      pause:
+        type: object
+        required: [supported, description]
+        properties:
+          supported: { type: boolean }
+          description: { type: string }
+          timeout_seconds: { type: number, minimum: 0 }
+      resume:
+        type: object
+        required: [supported, description]
+        properties:
+          supported: { type: boolean }
+          description: { type: string }
+          timeout_seconds: { type: number, minimum: 0 }
+      stop:
+        type: object
+        required: [supported, description]
+        properties:
+          supported: { type: boolean }
+          description: { type: string }
+          grace_period_seconds: { type: number, minimum: 0 }
+      cancel:
+        type: object
+        required: [supported, description]
+        properties:
+          supported: { type: boolean }
+          description: { type: string }
+          grace_period_seconds: { type: number, minimum: 0 }
+      reset:
+        type: object
+        required: [supported, description]
+        properties:
+          supported: { type: boolean }
+          description: { type: string }
+      shutdown:
+        type: object
+        required: [supported, description]
+        properties:
+          supported: { type: boolean }
+          description: { type: string }
+
+  configuration:
+    type: object
+    description: Configuration boundary defining parameters required to initialize and run the task.
+    required:
+      - config_schema
+      - runtime_parameters
+    properties:
+      config_schema:
+        type: object
+        description: JSON Schema or property mapping defining valid configuration parameters.
+      runtime_parameters:
+        type: object
+        description: Specification of parameters modifiable at runtime during execution.
+        additionalProperties: true
+
+  execution:
+    type: object
+    description: Execution boundary defining call semantics and context requirements.
+    required:
+      - execute_request
+      - execution_context
+    properties:
+      execute_request:
+        type: object
+        description: Schema or definition of the input execution request payload.
+        required: [entry_point, execution_mode]
+        properties:
+          entry_point: { type: string }
+          execution_mode:
+            type: string
+            enum: [SYNCHRONOUS, ASYNCHRONOUS, THREADED, WORKER_PROCESS]
+          timeout_seconds: { type: [number, "null"], minimum: 0 }
+      execution_context:
+        type: object
+        description: Required context injected into the task upon execution.
+        required: [cancellation_token, logger_context]
+        properties:
+          cancellation_token: { type: string }
+          logger_context: { type: string }
+          session_id: { type: [string, "null"] }
+          environment_id: { type: [string, "null"] }
+
+  status:
+    type: object
+    description: Status reporting contract exposed by the task.
+    required:
+      - state
+      - progress
+      - current_operation
+      - started_at
+      - updated_at
+    properties:
+      state:
+        type: string
+        description: Standard task lifecycle state.
+        enum:
+          - CREATED
+          - INITIALIZED
+          - READY
+          - RUNNING
+          - PAUSED
+          - STOPPING
+          - STOPPED
+          - COMPLETED
+          - FAILED
+          - CANCELLED
+      progress:
+        type: object
+        required: [percentage, message]
+        properties:
+          percentage: { type: number, minimum: 0, maximum: 100 }
+          message: { type: string }
+          current_step: { type: [integer, "null"], minimum: 0 }
+          total_steps: { type: [integer, "null"], minimum: 0 }
+      current_operation:
+        type: string
+        description: Concise description of the current internal action being executed.
+      started_at:
+        type: [string, "null"]
+        format: date-time
+        description: ISO 8601 UTC timestamp when task execution started.
+      updated_at:
+        type: string
+        format: date-time
+        description: ISO 8601 UTC timestamp of last status update.
+
+  result:
+    type: object
+    description: Execution result reporting contract.
+    required:
+      - success
+      - result_type
+      - payload
+      - summary
+    properties:
+      success:
+        type: boolean
+        description: Overall outcome of the task execution.
+      result_type:
+        type: string
+        description: Categorization of result output (e.g., SUCCESS, PARTIAL_SUCCESS, FAILED).
+      payload:
+        type: object
+        description: Task-specific domain output payload.
+        additionalProperties: true
+      summary:
+        type: string
+        description: Human-readable summary of the execution outcome.
+
+  error:
+    type: object
+    description: Error taxonomy and diagnostic structure.
+    required:
+      - error_code
+      - message
+      - recoverable
+      - recovery_action
+    properties:
+      error_code:
+        type: string
+        pattern: "^ERR-[A-Z0-9_-]+$"
+        description: Standard error code identifier.
+      message:
+        type: string
+        description: Diagnostic error message.
+      recoverable:
+        type: boolean
+        description: Whether this error can be resolved without task restart.
+      recovery_action:
+        type: string
+        description: Recommended automated or manual remediation step.
+      details:
+        type: [object, array, string, "null"]
+        description: Additional stack traces, failure context, or evidence.
+
+  events:
+    type: object
+    description: Application-observable event models emitted by the task.
+    required:
+      - progress_event
+      - state_change_event
+      - warning_event
+      - error_event
+      - completion_event
+    properties:
+      progress_event:
+        type: object
+        description: Event emitted during incremental task progress.
+        required: [event_type, percentage, operation]
+        properties:
+          event_type: { type: string, const: PROGRESS_UPDATED }
+          percentage: { type: number, minimum: 0, maximum: 100 }
+          operation: { type: string }
+      state_change_event:
+        type: object
+        description: Event emitted when task changes lifecycle state.
+        required: [event_type, from_state, to_state]
+        properties:
+          event_type: { type: string, const: STATE_CHANGED }
+          from_state: { type: string }
+          to_state: { type: string }
+      warning_event:
+        type: object
+        description: Event emitted when non-fatal anomalies occur.
+        required: [event_type, message]
+        properties:
+          event_type: { type: string, const: WARNING }
+          message: { type: string }
+      error_event:
+        type: object
+        description: Event emitted when fatal or recoverable errors occur.
+        required: [event_type, error_code, message, recoverable]
+        properties:
+          event_type: { type: string, const: ERROR }
+          error_code: { type: string }
+          message: { type: string }
+          recoverable: { type: boolean }
+      completion_event:
+        type: object
+        description: Event emitted when task finishes execution.
+        required: [event_type, success, summary]
+        properties:
+          event_type: { type: string, const: COMPLETED }
+          success: { type: boolean }
+          summary: { type: string }
+
+  dependencies:
+    type: object
+    description: External dependencies and environment capabilities required by the task.
+    required:
+      - required_services
+      - required_capabilities
+    properties:
+      required_services:
+        type: array
+        items:
+          type: string
+        description: Infrastructure services needed (e.g., EMULATOR_ADB, OCR_SERVICE, NETWORK_PROXY).
+      required_capabilities:
+        type: array
+        items:
+          type: string
+        description: Functional capabilities needed (e.g., CAP_SCREEN_CAPTURE, CAP_INPUT_INJECTION, CAP_DATABASE_PERSISTENCE).

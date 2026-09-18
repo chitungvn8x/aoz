@@ -1,0 +1,129 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZTaskResultSchema
+description: Authoritative schema for execution results returned by application-facing tasks in AOZ Automation.
+version: 1.0.0
+
+type: object
+required:
+  - task_id
+  - execution_id
+  - status
+  - success
+  - started_at
+  - finished_at
+  - summary
+  - payload
+  - metrics
+  - artifacts
+  - errors
+
+properties:
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Identifier of the task that executed.
+
+  execution_id:
+    type: string
+    pattern: "^EXEC-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Unique identifier for this specific execution invocation.
+
+  status:
+    type: string
+    description: Operational termination status of the execution.
+    enum:
+      - COMPLETED
+      - FAILED
+      - STOPPED
+      - CANCELLED
+
+  success:
+    type: boolean
+    description: Boolean outcome flag indicating whether the execution achieved its intended goal.
+
+  started_at:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp when execution began.
+
+  finished_at:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp when execution terminated.
+
+  summary:
+    type: string
+    minLength: 5
+    description: Human-readable summary of the execution outcome.
+
+  payload:
+    type: object
+    description: Domain-specific output dataset produced by the task execution.
+    additionalProperties: true
+
+  metrics:
+    type: object
+    description: Quantitative execution measurements and operational statistics.
+    required:
+      - duration_seconds
+      - cycles_completed
+    properties:
+      duration_seconds:
+        type: number
+        minimum: 0
+        description: Total execution elapsed time in seconds.
+      cycles_completed:
+        type: integer
+        minimum: 0
+        description: Number of automation loops or sub-cycles completed.
+      retries_attempted:
+        type: integer
+        minimum: 0
+        description: Number of recoverable retry loops executed.
+      items_processed:
+        type: integer
+        minimum: 0
+        description: Number of domain items/actions completed.
+    additionalProperties: true
+
+  artifacts:
+    type: array
+    description: List of file paths or persistent resources generated during execution (e.g. screenshots, export logs, reports).
+    items:
+      type: object
+      required:
+        - artifact_type
+        - file_path
+      properties:
+        artifact_type:
+          type: string
+          enum: [SCREENSHOT, LOG_FILE, DATA_EXPORT, REPORT, TRACE]
+        file_path:
+          type: string
+          description: Relative or absolute path to the generated artifact.
+        description:
+          type: string
+          description: Brief note on the artifact contents.
+
+  errors:
+    type: array
+    description: List of error records encountered during execution. Empty when successful.
+    items:
+      type: object
+      required:
+        - error_code
+        - message
+        - fatal
+      properties:
+        error_code:
+          type: string
+          pattern: "^ERR-[A-Z0-9_-]+$"
+        message:
+          type: string
+        fatal:
+          type: boolean
+        timestamp:
+          type: string
+          format: date-time
+        details:
+          type: [object, array, string, "null"]

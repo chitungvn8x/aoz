@@ -1,0 +1,79 @@
+$schema: "http://json-schema.org/draft-07/schema#"
+title: AOZEventSchema
+description: Authoritative schema for append-only audit events tracking task transitions and orchestration milestones.
+version: 1.0.0
+
+type: object
+required:
+  - event_id
+  - task_id
+  - timestamp
+  - actor
+  - event_type
+  - summary
+
+properties:
+  event_id:
+    type: string
+    pattern: "^EVT-[A-Z0-9]+(-[A-Z0-9]+)*$"
+    description: Globally unique identifier for this audit event.
+
+  task_id:
+    type: string
+    pattern: "^[A-Z0-9]+(-[A-Z0-9]+)+$"
+    description: Task identifier associated with this event.
+
+  timestamp:
+    type: string
+    format: date-time
+    description: ISO 8601 UTC timestamp when the event occurred.
+
+  actor:
+    type: string
+    description: Entity or agent responsible for triggering the event (e.g., aoz-manager, aoz-doc-agent, User).
+
+  event_type:
+    type: string
+    description: Category of event occurring in the orchestration lifecycle.
+    enum:
+      - STATE_TRANSITION
+      - APPROVAL_REQUESTED
+      - APPROVAL_GRANTED
+      - APPROVAL_REJECTED
+      - BLOCKER_RAISED
+      - BLOCKER_RESOLVED
+      - AGENT_DISPATCHED
+      - AGENT_RESULT_RECEIVED
+      - QUALITY_GATE_UPDATED
+      - INTEGRATION_STARTED
+      - INTEGRATION_COMPLETED
+      - TASK_COMPLETED
+
+  source_message_id:
+    type: [string, "null"]
+    description: Identifier of the message that triggered or accompanied this event.
+
+  from_state:
+    type: [string, "null"]
+    description: Previous task lifecycle state (for STATE_TRANSITION events).
+
+  to_state:
+    type: [string, "null"]
+    description: New task lifecycle state (for STATE_TRANSITION events).
+
+  reason:
+    type: [string, "null"]
+    description: Justification or root cause for the transition or event.
+
+  summary:
+    type: string
+    minLength: 5
+    description: Concise human-readable description of what transpired.
+
+  evidence:
+    type: [array, object, "null"]
+    description: Evidence supporting the event (e.g., test reports, commit hashes, validation outputs).
+
+  metadata:
+    type: [object, "null"]
+    description: Optional additional context or execution parameters.

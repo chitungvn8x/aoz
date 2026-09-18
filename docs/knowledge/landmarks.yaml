@@ -1,0 +1,640 @@
+schema: AOZ_LANDMARK_REGISTRY_V1
+
+description: >
+  Canonical UI landmarks used to establish visual state identity.
+  All landmarks entered during Phase 2D hold status PROPOSED.
+  Per policy, no landmark may receive status USER_CONFIRMED or VALIDATED in this phase.
+
+allowed_status:
+  - PROPOSED
+  - USER_CONFIRMED
+  - IMPLEMENTED
+  - VALIDATED
+  - DEPRECATED
+
+landmarks:
+  MAIN_CITY_MAP_MENU:
+    canonical_name: MAIN_CITY_MAP_MENU
+    target_states:
+      - MAIN_CITY
+    semantic: "Circular bottom-left globe/map button used to switch to the world map and identify Main City."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Gather/frame_main_city_map_menu.png
+      - patterns/Gather/frame_main_city_map_menu.pickle
+    code_references:
+      - "gather_task.py: GatherTask._load_main_city_frame"
+      - "read_email_task.py: ReadEmailTask._load_main_city_frame"
+      - "AOZ_QUEST/quest_task.py: QuestTask._detect_main_city"
+    tasks:
+      - GatherTask
+      - ReadEmailTask
+      - QuestTask
+    evidence:
+      - "gather_task.py:221"
+      - "read_email_task.py:163"
+      - "AOZ_QUEST/quest_task.py:696"
+      - "patterns/Gather/frame_main_city_map_menu.png"
+    open_questions:
+      - "Harmonizing Navigator.py to use map_menu instead of legacy event_menu landmark scheduled for Phase 3."
+
+  WORLD_MAP_RADAR:
+    canonical_name: WORLD_MAP_RADAR
+    target_states:
+      - WORLD_MAP_READY
+    semantic: "Circular green radar / magnifying glass search icon at bottom-left of the world map."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Gather/frame_world_map_ready.png
+      - patterns/Gather/frame_world_map_ready.pickle
+    code_references:
+      - "gather_task.py: GatherTask.radar_frame"
+      - "monster_task.py: MonsterTask.radar_frame"
+      - "read_email_task.py: ReadEmailTask.radar_frame"
+    tasks:
+      - GatherTask
+      - MonsterTask
+      - ReadEmailTask
+    evidence:
+      - "gather_task.py:206, 363-379"
+      - "monster_task.py:86, 151-165"
+      - "read_email_task.py:169, 192-205"
+      - "patterns/Gather/frame_world_map_ready.png"
+    open_questions:
+      - "Can produce false positives in Main City when used without castle co-detector."
+
+  WORLD_MAP_CASTLE:
+    canonical_name: WORLD_MAP_CASTLE
+    target_states:
+      - WORLD_MAP_READY
+    semantic: "Player castle graphic on the world map, serving as a co-detector with radar to reject Main City false positives."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Gather/frame_world_map_castle.png
+      - patterns/Gather/frame_world_map_castle.pickle
+    code_references:
+      - "gather_task.py: GatherTask.castle_frame"
+      - "monster_task.py: MonsterTask.castle_frame"
+    tasks:
+      - GatherTask
+      - MonsterTask
+    evidence:
+      - "gather_task.py:228, 363-379"
+      - "monster_task.py:110, 151-165"
+      - "patterns/Gather/frame_world_map_castle.png"
+    open_questions:
+      - "Adopting castle co-detector in ReadEmailTask during Phase 3 integration."
+
+  RESOURCE_SEARCH_PANEL:
+    canonical_name: RESOURCE_SEARCH_PANEL
+    target_states:
+      - RESOURCE_SEARCH_BASE
+    semantic: "Resource search dialog header and tab container opened on the world map."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Gather/frame_resource_search.png
+      - patterns/Gather/frame_resource_search.pickle
+    code_references:
+      - "gather_task.py: GatherTask.search_base_frame"
+      - "monster_task.py: MonsterTask.search_base_frame"
+    tasks:
+      - GatherTask
+      - MonsterTask
+    evidence:
+      - "gather_task.py:207, 433-500"
+      - "monster_task.py:86"
+      - "patterns/Gather/frame_resource_search.png"
+    open_questions:
+      - "Decoupling search panel bounding box definitions from gather_task.py to shared vision module."
+
+  RESOURCE_SEARCH_FAILED_BANNER:
+    canonical_name: RESOURCE_SEARCH_FAILED_BANNER
+    target_states:
+      - RESOURCE_SEARCH_FAILED
+    semantic: "Transient banner overlay indicating no resource tile matching search criteria was found."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Gather/frame_resource_search_failed.png
+      - patterns/Gather/frame_resource_search_failed.pickle
+    code_references:
+      - "gather_task.py: GatherTask.search_failed_frame"
+    tasks:
+      - GatherTask
+    evidence:
+      - "gather_task.py:209, 850-862"
+      - "patterns/Gather/frame_resource_search_failed.png"
+    open_questions:
+      - "Window-based polling duration tuning."
+
+  RESOURCE_ACTION_GATHER_BUTTON:
+    canonical_name: RESOURCE_ACTION_GATHER_BUTTON
+    target_states:
+      - RESOURCE_ACTION_MENU
+    semantic: "Circular action popup menu button displaying 'Gather' over a located resource tile."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Gather/frame_resource_action_menu.png
+      - patterns/Gather/frame_resource_action_menu.pickle
+    code_references:
+      - "gather_task.py: GatherTask.action_menu_frame"
+    tasks:
+      - GatherTask
+    evidence:
+      - "gather_task.py:208, 865-885"
+      - "patterns/Gather/frame_resource_action_menu.png"
+    open_questions:
+      - "Double click latency optimization on slow emulator instances."
+
+  QUEUE_FULL_MODAL:
+    canonical_name: QUEUE_FULL_MODAL
+    target_states:
+      - QUEUE_FULL
+    semantic: "System modal notification dialog displaying 'Queue Full' when march limit is reached."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Gather/frame_queue_full.png
+      - patterns/Gather/frame_queue_full.pickle
+    code_references:
+      - "gather_task.py: GatherTask.queue_full_frame"
+    tasks:
+      - GatherTask
+    evidence:
+      - "gather_task.py:210, 890-910"
+      - "patterns/Gather/frame_queue_full.png"
+    open_questions:
+      - "Queue return timer monitoring integration."
+
+  NO_TROOPS_RECRUIT_BUTTON:
+    canonical_name: NO_TROOPS_RECRUIT_BUTTON
+    target_states:
+      - NO_TROOPS_AVAILABLE
+    semantic: "Recruit button displayed on the march formation screen when available troops are zero."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Gather/frame_no_troops_available.png
+      - patterns/Gather/frame_no_troops_available.pickle
+    code_references:
+      - "gather_task.py: GatherTask.no_troops_frame"
+      - "capture_no_troops_template.py: main"
+    tasks:
+      - GatherTask
+    evidence:
+      - "gather_task.py:235, 980-1025"
+      - "patterns/Gather/frame_no_troops_available.png"
+    open_questions:
+      - "Ensuring automation never triggers the Recruit action."
+
+  MONSTER_SEARCH_AUTO_KILL:
+    canonical_name: MONSTER_SEARCH_AUTO_KILL
+    target_states:
+      - MONSTER_SEARCH_BASE
+    semantic: "Auto-Kill button icon inside monster search panel used to distinguish monster search from resource search."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Monster/frame_monster_search_base.png
+      - patterns/Monster/frame_monster_search_base.pickle
+    code_references:
+      - "monster_task.py: MonsterTask.monster_search_base_frame"
+    tasks:
+      - MonsterTask
+    evidence:
+      - "monster_task.py:95, 139-150"
+      - "patterns/Monster/frame_monster_search_base.png"
+    open_questions:
+      - "Visual consistency across monster level ranges."
+
+  MONSTER_SEARCH_FOUND_ARROW:
+    canonical_name: MONSTER_SEARCH_FOUND_ARROW
+    target_states:
+      - MONSTER_SEARCH_FOUND
+    semantic: "Yellow indicator arrow / pointer overlay rendered on world map pointing to located monster."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Monster/frame_monster_search_found.png
+      - patterns/Monster/frame_monster_search_found.pickle
+    code_references:
+      - "monster_task.py: MonsterTask.monster_search_found_frame"
+    tasks:
+      - MonsterTask
+    evidence:
+      - "monster_task.py:102"
+      - "patterns/Monster/frame_monster_search_found.png"
+    open_questions:
+      - "Pointer occlusion by world map terrain or weather effects."
+
+  MONSTER_REPORT_TAB_ICON:
+    canonical_name: MONSTER_REPORT_TAB_ICON
+    target_states:
+      - MONSTER_SEARCH_BASE
+    semantic: "Monster Report tab header icon within world search dialog, dynamically localized via OpenCV template matching."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Monster/monster_report_icon.png
+    code_references:
+      - "AOZ/monster_task.py: MonsterTask._locate_monster_report"
+    tasks:
+      - MonsterTask
+    evidence:
+      - "AOZ/monster_task.py:196-235"
+      - "patterns/Monster/monster_report_icon.png (on feature/monster-task)"
+    open_questions:
+      - "Validation in integration baseline following Phase 3 merge."
+
+  MAIL_NOTIFICATION_BADGE:
+    canonical_name: MAIL_NOTIFICATION_BADGE
+    target_states:
+      - MAIN_CITY
+      - WORLD_MAP_READY
+    semantic: "Red numeric notification badge overlay rendered on the mail icon in the bottom HUD."
+    status: PROPOSED
+    detection_assets:
+      - patterns/ReadEmailTask/frame_mail_badge.png
+      - patterns/ReadEmailTask/frame_mail_badge.pickle
+    code_references:
+      - "read_email_task.py: ReadEmailTask.badge_frame"
+    tasks:
+      - ReadEmailTask
+    evidence:
+      - "read_email_task.py:123"
+      - "patterns/ReadEmailTask/frame_mail_badge.png"
+    open_questions:
+      - "Distinguishing unread system mail badge from event or alliance notifications."
+
+  MAIL_SCREEN_SYSTEM_HEADER:
+    canonical_name: MAIL_SCREEN_SYSTEM_HEADER
+    target_states:
+      - MAIL_SCREEN
+    semantic: "Header text landmark 'System' confirming presence of the in-game mailbox screen."
+    status: PROPOSED
+    detection_assets:
+      - patterns/ReadEmailTask/frame_mail_screen.png
+      - patterns/ReadEmailTask/frame_mail_screen.pickle
+    code_references:
+      - "read_email_task.py: ReadEmailTask.mail_screen_frame"
+    tasks:
+      - ReadEmailTask
+    evidence:
+      - "read_email_task.py:123"
+      - "patterns/ReadEmailTask/frame_mail_screen.png"
+    open_questions:
+      - "Handling client language localization if non-English client is used."
+
+  MAIL_REWARD_GIFT_ICON:
+    canonical_name: MAIL_REWARD_GIFT_ICON
+    target_states:
+      - MAIL_SCREEN
+    semantic: "Gift box icon displayed in a mail row, used as a reward gate to ensure claiming is needed."
+    status: PROPOSED
+    detection_assets:
+      - patterns/ReadEmailTask/frame_mail_gift.png
+      - patterns/ReadEmailTask/frame_mail_gift.pickle
+    code_references:
+      - "read_email_task.py: ReadEmailTask.gift_frame"
+    tasks:
+      - ReadEmailTask
+    evidence:
+      - "read_email_task.py:155"
+      - "patterns/ReadEmailTask/frame_mail_gift.png"
+    open_questions:
+      - "Distinguishing claimed vs unclaimed gift icons."
+
+  MAIL_SELECTION_OPTIONS_BUTTON:
+    canonical_name: MAIL_SELECTION_OPTIONS_BUTTON
+    target_states:
+      - MAIL_SCREEN
+    semantic: "Three dots ('...') button at bottom of mail list used to enter selection mode."
+    status: PROPOSED
+    detection_assets:
+      - patterns/ReadEmailTask/frame_mail_dots_button.png
+      - patterns/ReadEmailTask/frame_mail_dots_button.pickle
+    code_references:
+      - "read_email_task.py: ReadEmailTask.dots_frame"
+    tasks:
+      - ReadEmailTask
+    evidence:
+      - "read_email_task.py:133"
+      - "patterns/ReadEmailTask/frame_mail_dots_button.png"
+    open_questions:
+      - "Button position stability across different client resolutions."
+
+  MAIL_SELECT_ALL_BUTTON:
+    canonical_name: MAIL_SELECT_ALL_BUTTON
+    target_states:
+      - MAIL_SELECTION_MODE
+    semantic: "Select All button displayed on the mail selection mode action bar."
+    status: PROPOSED
+    detection_assets:
+      - patterns/ReadEmailTask/frame_mail_select_all.png
+      - patterns/ReadEmailTask/frame_mail_select_all.pickle
+    code_references:
+      - "read_email_task.py: ReadEmailTask.select_all_frame"
+    tasks:
+      - ReadEmailTask
+    evidence:
+      - "read_email_task.py:134"
+      - "patterns/ReadEmailTask/frame_mail_select_all.png"
+    open_questions:
+      - "Behavior when zero messages are selectable."
+
+  MAIL_GREEN_CHECKMARK:
+    canonical_name: MAIL_GREEN_CHECKMARK
+    target_states:
+      - MAIL_ALL_SELECTED
+    semantic: "Verified green checkmark inside mail selection checkbox, analyzed via HSV green ratio."
+    status: PROPOSED
+    detection_assets:
+      - patterns/ReadEmailTask/frame_mail_green_check.png
+      - patterns/ReadEmailTask/frame_mail_green_check.pickle
+    code_references:
+      - "read_email_task.py: ReadEmailTask.green_check_frame"
+    tasks:
+      - ReadEmailTask
+    evidence:
+      - "read_email_task.py:134, 230"
+      - "patterns/ReadEmailTask/frame_mail_green_check.png"
+    open_questions:
+      - "Sensitivity of HSV ratio threshold to display saturation changes."
+
+  MAIL_READ_CLAIM_ALL_BUTTON:
+    canonical_name: MAIL_READ_CLAIM_ALL_BUTTON
+    target_states:
+      - MAIL_ALL_SELECTED
+    semantic: "Read All + Claim All button on the selection mode action bar used to batch-collect rewards."
+    status: PROPOSED
+    detection_assets:
+      - patterns/ReadEmailTask/frame_mail_read_all_claim_all.png
+      - patterns/ReadEmailTask/frame_mail_read_all_claim_all.pickle
+    code_references:
+      - "read_email_task.py: ReadEmailTask.read_claim_all_frame"
+    tasks:
+      - ReadEmailTask
+    evidence:
+      - "read_email_task.py:144"
+      - "patterns/ReadEmailTask/frame_mail_read_all_claim_all.png"
+    open_questions:
+      - "Button disabled state detection when no rewards exist."
+
+  REWARD_CONGRATULATIONS_POPUP:
+    canonical_name: REWARD_CONGRATULATIONS_POPUP
+    target_states:
+      - REWARD_POPUP
+    semantic: "Shared modal reward dialog displaying 'Congratulations, you got', requiring ESC dismissal."
+    status: PROPOSED
+    detection_assets:
+      - patterns/ReadEmailTask/frame_mail_congratulations_reward.png
+      - AOZ_QUEST/patterns/Quest/template_quest_reward_popup.png
+    code_references:
+      - "read_email_task.py: ReadEmailTask.congratulations_frame"
+      - "AOZ_QUEST/quest_task.py: QuestTask.detect_quest_reward_popup"
+    tasks:
+      - ReadEmailTask
+      - QuestTask
+    evidence:
+      - "read_email_task.py:144, 360-386"
+      - "AOZ_QUEST/quest_task.py:212, 339-355, 830-855"
+      - "Phase 2C Authoritative Review: Section 7 (Special Review E)"
+    open_questions:
+      - "Consolidation of duplicate pattern templates into a shared visual asset in Phase 3."
+
+  QUEST_BOTTOM_BAR_BUTTON:
+    canonical_name: QUEST_BOTTOM_BAR_BUTTON
+    target_states:
+      - MAIN_CITY
+    semantic: "Quest button icon located in the bottom HUD toolbar used to open the Quest subsystem."
+    status: PROPOSED
+    detection_assets:
+      - AOZ_QUEST/patterns/Quest/template_quest_button.png
+    code_references:
+      - "AOZ_QUEST/quest_task.py: QuestTask._click_quest_button"
+    tasks:
+      - QuestTask
+    evidence:
+      - "AOZ_QUEST/quest_task.py:700-725"
+      - "AOZ_QUEST/patterns/Quest/template_quest_button.png"
+    open_questions:
+      - "Template verification in baseline integration."
+
+  QUEST_DAILY_HEADER:
+    canonical_name: QUEST_DAILY_HEADER
+    target_states:
+      - QUEST_DAILY
+    semantic: "Header text landmark confirming active Daily Quest tab view."
+    status: PROPOSED
+    detection_assets:
+      - AOZ_QUEST/patterns/Quest/template_quest_daily.png
+    code_references:
+      - "AOZ_QUEST/quest_task.py: QuestTask._detect_quest_daily"
+    tasks:
+      - QuestTask
+    evidence:
+      - "AOZ_QUEST/quest_task.py:730-745"
+      - "AOZ_QUEST/patterns/Quest/template_quest_daily.png"
+    open_questions:
+      - "Localization stability across client updates."
+
+  QUEST_DAILY_CHEST_CLOSED:
+    canonical_name: QUEST_DAILY_CHEST_CLOSED
+    target_states:
+      - QUEST_DAILY
+      - DAILY_CHEST_CLOSED
+    semantic: "Unopened milestone chest icon along the Daily Quest activity points bar."
+    status: PROPOSED
+    detection_assets:
+      - AOZ_QUEST/patterns/Quest/template_daily_chest_closed_small.png
+    code_references:
+      - "AOZ_QUEST/quest_task.py: QuestTask._detect_chest_states"
+    tasks:
+      - QuestTask
+    evidence:
+      - "AOZ_QUEST/quest_task.py:780-820"
+      - "AOZ_QUEST/patterns/Quest/template_daily_chest_closed_small.png"
+    open_questions:
+      - "Distinguishing claimable-unopened from locked-unopened chests."
+
+  QUEST_DAILY_CHEST_OPENED:
+    canonical_name: QUEST_DAILY_CHEST_OPENED
+    target_states:
+      - QUEST_DAILY
+      - DAILY_CHEST_OPENED
+    semantic: "Already-opened milestone chest graphic along the Daily Quest activity points bar."
+    status: PROPOSED
+    detection_assets:
+      - AOZ_QUEST/patterns/Quest/template_daily_chest_opened_small.png
+    code_references:
+      - "AOZ_QUEST/quest_task.py: QuestTask._detect_chest_states"
+    tasks:
+      - QuestTask
+    evidence:
+      - "AOZ_QUEST/quest_task.py:780-820"
+      - "AOZ_QUEST/patterns/Quest/template_daily_chest_opened_small.png"
+    open_questions:
+      - "Seasonal chest skin template variations."
+
+  QUEST_GROWTH_TAB_INACTIVE:
+    canonical_name: QUEST_GROWTH_TAB_INACTIVE
+    target_states:
+      - QUEST_DAILY
+    semantic: "Inactive Growth Quest tab header button used to switch view from Daily Quest to Growth Quest."
+    status: PROPOSED
+    detection_assets:
+      - AOZ_QUEST/patterns/Quest/template_growth_tab_action.png
+    code_references:
+      - "AOZ_QUEST/quest_task.py: QuestTask._switch_to_growth"
+    tasks:
+      - QuestTask
+    evidence:
+      - "AOZ_QUEST/quest_task.py:870-890"
+      - "AOZ_QUEST/patterns/Quest/template_growth_tab_action.png"
+    open_questions:
+      - "Tab indicator bounding box precision."
+
+  QUEST_GROWTH_HEADER_ACTIVE:
+    canonical_name: QUEST_GROWTH_HEADER_ACTIVE
+    target_states:
+      - QUEST_GROWTH
+    semantic: "Active Growth Quest header landmark confirming view is currently on Growth Quest tab."
+    status: PROPOSED
+    detection_assets:
+      - AOZ_QUEST/patterns/Quest/template_quest_growth.png
+    code_references:
+      - "AOZ_QUEST/quest_task.py: QuestTask._detect_quest_growth"
+    tasks:
+      - QuestTask
+    evidence:
+      - "AOZ_QUEST/quest_task.py:750-765"
+      - "AOZ_QUEST/patterns/Quest/template_quest_growth.png"
+    open_questions:
+      - "Integration merge verification."
+
+  QUEST_GROWTH_GIFT_ICON:
+    canonical_name: QUEST_GROWTH_GIFT_ICON
+    target_states:
+      - QUEST_GROWTH
+    semantic: "Gift reward icon on a collapsed Growth Quest group accordion, clicked to expand inner quests."
+    status: PROPOSED
+    detection_assets:
+      - AOZ_QUEST/patterns/Quest/template_growth_group_has_reward.png
+    code_references:
+      - "AOZ_QUEST/quest_task.py: QuestTask._expand_growth_group"
+    tasks:
+      - QuestTask
+    evidence:
+      - "AOZ_QUEST/quest_task.py:940-970"
+      - "AOZ_QUEST/patterns/Quest/template_growth_group_has_reward.png"
+    open_questions:
+      - "Accordion scrolling when multiple groups have rewards."
+
+  QUEST_GROWTH_CLAIM_BUTTON:
+    canonical_name: QUEST_GROWTH_CLAIM_BUTTON
+    target_states:
+      - QUEST_GROWTH
+    semantic: "Green 'Claim' button in an expanded Growth Quest row used to collect finished quest rewards."
+    status: PROPOSED
+    detection_assets:
+      - AOZ_QUEST/patterns/Quest/template_growth_claim_action.png
+    code_references:
+      - "AOZ_QUEST/quest_task.py: QuestTask._claim_growth_reward"
+    tasks:
+      - QuestTask
+    evidence:
+      - "AOZ_QUEST/quest_task.py:900-930"
+      - "AOZ_QUEST/patterns/Quest/template_growth_claim_action.png"
+    open_questions:
+      - "Multi-claim loop ceiling guardrail configurability."
+
+  NAVIGATOR_BACK_ARROW:
+    canonical_name: NAVIGATOR_BACK_ARROW
+    target_states:
+      - MY_INFO
+      - RANKING_GLOBE
+      - RANKING_NATION
+      - EVENT_MENU
+    semantic: "Top-left back arrow button used to navigate sequentially backward to Main City."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Navigator/back_arrow_pattern.png
+    code_references:
+      - "aooutils/Navigator.py: Navigator.go_to_main_city"
+    tasks:
+      - Navigator
+    evidence:
+      - "aooutils/Navigator.py:51"
+      - "patterns/Navigator/back_arrow_pattern.png"
+    open_questions:
+      - "Coordinates calibration (24, 17) on 540x960 native canvas."
+
+  NAVIGATOR_MY_INFO_RANKING:
+    canonical_name: NAVIGATOR_MY_INFO_RANKING
+    target_states:
+      - MY_INFO
+    semantic: "Ranking button landmark on the commander My Info screen."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Navigator/frame_my_info.png
+      - patterns/Navigator/frame_my_info.pickle
+    code_references:
+      - "aooutils/Navigator.py: frame_my_info"
+    tasks:
+      - Navigator
+    evidence:
+      - "aooutils/Navigator.py:36"
+      - "patterns/Navigator/frame_my_info.png"
+    open_questions:
+      - "Updating resolution from legacy 536x927 to 540x960."
+
+  NAVIGATOR_RANKING_GLOBE:
+    canonical_name: NAVIGATOR_RANKING_GLOBE
+    target_states:
+      - RANKING_GLOBE
+    semantic: "Globe ranking button landmark on the ranking selection screen."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Navigator/frame_ranking_globe.png
+      - patterns/Navigator/frame_ranking_globe.pickle
+    code_references:
+      - "aooutils/Navigator.py: frame_ranking_globe"
+    tasks:
+      - Navigator
+    evidence:
+      - "aooutils/Navigator.py:37"
+      - "patterns/Navigator/frame_ranking_globe.png"
+    open_questions:
+      - "Intermittent template match failures noted in TEMPLATE_TEST_REPORT.md."
+
+  NAVIGATOR_RANKING_NATION:
+    canonical_name: NAVIGATOR_RANKING_NATION
+    target_states:
+      - RANKING_NATION
+    semantic: "Nation ranking button landmark used to transition to specific nation ranking categories."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Navigator/frame_ranking_nation.png
+      - patterns/Navigator/frame_ranking_nation.pickle
+    code_references:
+      - "aooutils/Navigator.py: frame_ranking_nation"
+    tasks:
+      - Navigator
+    evidence:
+      - "aooutils/Navigator.py:38"
+      - "patterns/Navigator/frame_ranking_nation.png"
+    open_questions:
+      - "Frame ROI updates documented in FRAME_RANKING_NATION_UPDATE.md."
+
+  NAVIGATOR_EVENT_MENU:
+    canonical_name: NAVIGATOR_EVENT_MENU
+    target_states:
+      - EVENT_MENU
+    semantic: "Event menu landmark template in legacy Navigator."
+    status: PROPOSED
+    detection_assets:
+      - patterns/Navigator/frame_event_menu.png
+      - patterns/Navigator/frame_event_menu.pickle
+    code_references:
+      - "aooutils/Navigator.py: frame_event_menu"
+    tasks:
+      - Navigator
+    evidence:
+      - "aooutils/Navigator.py:39"
+      - "patterns/Navigator/frame_event_menu.png"
+    open_questions:
+      - "Deprecated as primary Main City landmark in favor of map_menu."
