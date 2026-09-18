@@ -1,5 +1,5 @@
 """
-Quest Task - State machine for Quest analysis (Slices 1-3).
+Quest Task - State machine for Quest analysis (Slices 1-3 + Final Exit).
 
 Slice 1.1 scope:
     MAIN_CITY -> inspect Quest button reward indicator ->
@@ -19,6 +19,10 @@ Slice 3 scope:
 Do NOT click Claim in Slice 3.
 Do NOT implement claim loop.
 
+Slice 4 (Final Exit) scope:
+    GROWTH_COMPLETE -> navigate to MAIN_CITY or WORLD_MAP using ESC ->
+    either terminal state is acceptable -> STOP
+
 Usage:
     task = QuestTask(adapter)
     result = task.run()
@@ -34,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Tuple, List
 
 from aooutils.Navigator import Frame
+from gather_task import GatherFrame
 
 # Emergency infinite-loop safety guard.
 # This is NOT a business reward limit.
@@ -45,9 +50,15 @@ from aooutils.Navigator import Frame
 # 200 is a conservative technical ceiling well above legitimate workload.
 GROWTH_LOOP_MAX = 200
 
+# Technical emergency guard for final exit navigation.
+# This is NOT a business-state assumption.
+# If neither MAIN_CITY nor WORLD_MAP is detected before the guard is
+# exhausted: FAIL CLOSED. Do not send further ESC.
+FINAL_EXIT_MAX_STEPS = 8
+
 
 class QuestResult(Enum):
-    """Terminal results for the Quest task (Slices 1-3)."""
+    """Terminal results for the Quest task (Slices 1-3 + Final Exit)."""
     NO_QUEST_REWARD_AVAILABLE = "NO_QUEST_REWARD_AVAILABLE"
     DAILY_NO_REWARD = "DAILY_NO_REWARD"
     DAILY_TARGET_FOUND = "DAILY_TARGET_FOUND"
@@ -60,6 +71,9 @@ class QuestResult(Enum):
     GROWTH_LOOP_EXCEEDED = "GROWTH_LOOP_EXCEEDED"
     GROWTH_EXPAND_FAILED = "GROWTH_EXPAND_FAILED"
     GROWTH_STATE_LOST = "GROWTH_STATE_LOST"
+    SUCCESS_MAIN_CITY = "SUCCESS_MAIN_CITY"
+    SUCCESS_WORLD_MAP = "SUCCESS_WORLD_MAP"
+    FINAL_EXIT_FAILED = "FINAL_EXIT_FAILED"
 
 
 class QuestGameState(Enum):
@@ -1019,6 +1033,86 @@ class QuestTask:
         print(f"[QuestTask] Growth loop guard exceeded ({GROWTH_LOOP_MAX} iterations)")
         return QuestResult.GROWTH_LOOP_EXCEEDED
 
+    def _detect_world_map(self, screenshot: cv2.Mat) -> bool:
+        """
+        Detect WORLD_MAP using existing project patterns (read-only).
+
+        Uses composite detection: radar landmark AND castle landmark must both
+        be present to confirm WORLD_MAP. This prevents false-positives.
+
+        Reuses:
+        - patterns/Gather/frame_world_map_ready.png (radar landmark)
+        - patterns/Gather/frame_world_map_castle.png (castle landmark, bottom-left)
+        """
+        try:
+            radar_frame = GatherFrame("world_map_ready")
+            castle_frame = GatherFrame("world_map_castle")
+
+            radar_detected, radar_score = radar_frame.detect(screenshot)
+            if not radar_detected:
+                return False
+
+            castle_detected, castle_score = castle_frame.detect(screenshot)
+            if not castle_detected:
+                return False
+
+            print(f"[QuestTask] WORLD_MAP detected (radar={radar_score:.4f}, castle={castle_score:.4f})")
+            return True
+        except Exception as e:
+            print(f"[QuestTask] WORLD_MAP detection failed: {e}")
+            return False
+
+    def _run_final_exit(self) -> Tuple[QuestResult, int]:
+        """
+        Final exit navigation after GROWTH_COMPLETE.
+
+        Navigate from intermediate Quest/UI screens to either MAIN_CITY or
+        WORLD_MAP using ESC as the primary action.
+
+        Flow:
+            1. Capture fresh screenshot
+            2. Detect MAIN_CITY
+            3. Detect WORLD_MAP
+            4. If either terminal state detected: return SUCCESS immediately
+            5. Otherwise: send ESC once
+            6. Capture NEW fresh screenshot
+            7. Re-detect both terminal states
+            8. Repeat until terminal state or technical safety guard
+
+        Returns:
+            Tuple of (QuestResult, final_exit_esc_count)
+        """
+        print("[QuestTask] Starting final exit navigation")
+        esc_count = 0
+
+        for exit_step in range(FINAL_EXIT_MAX_STEPS):
+            # Capture fresh screenshot
+            screenshot = self._capture_screenshot()
+
+            # Detect terminal states
+            is_main_city = self._detect_main_city(screenshot)
+            is_world_map = self._detect_world_map(screenshot)
+
+            print(f"[QuestTask] Final exit step {exit_step + 1}: MAIN_CITY={is_main_city}, WORLD_MAP={is_world_map}")
+
+            if is_main_city:
+                print(f"[QuestTask] Terminal state reached: MAIN_CITY (ESC used: {esc_count})")
+                return QuestResult.SUCCESS_MAIN_CITY, esc_count
+
+            if is_world_map:
+                print(f"[QuestTask] Terminal state reached: WORLD_MAP (ESC used: {esc_count})")
+                return QuestResult.SUCCESS_WORLD_MAP, esc_count
+
+            # Neither terminal state — send ESC once
+            print(f"[QuestTask] Sending ESC (step {exit_step + 1}/{FINAL_EXIT_MAX_STEPS})")
+            self.adapter.send_key("{ESC}")
+            esc_count += 1
+            time.sleep(1)
+
+        # Guard exhausted — fail closed
+        print(f"[QuestTask] Final exit guard exhausted ({FINAL_EXIT_MAX_STEPS} steps)")
+        return QuestResult.FINAL_EXIT_FAILED, esc_count
+
     def run(self) -> Tuple[QuestResult, Optional[DailyChestTarget]]:
         print("[QuestTask] Starting Quest task (Slices 1-3)")
 
@@ -1087,10 +1181,15 @@ class QuestTask:
 
         if slice3_result == QuestResult.GROWTH_COMPLETE:
             print("[QuestTask] Slice 3 complete: Growth processing finished")
-            return QuestResult.GROWTH_COMPLETE, chest_target
         elif slice3_result == QuestResult.SLICE3_GROWTH_CLAIM_DETECTED:
             print("[QuestTask] Slice 3 complete: GROWTH_CLAIM_ACTION detected")
             return QuestResult.SLICE3_GROWTH_CLAIM_DETECTED, chest_target
         else:
             print(f"[QuestTask] Slice 3 failed: {slice3_result.value}")
             return slice3_result, chest_target
+
+        # Final exit: navigate to MAIN_CITY or WORLD_MAP
+        final_result, final_esc_count = self._run_final_exit()
+        print(f"[QuestTask] Final exit result: {final_result.value}, ESC used: {final_esc_count}")
+
+        return final_result, chest_target

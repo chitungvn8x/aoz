@@ -44,7 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from quest_task import (
     QuestTask, QuestConfig, QuestResult, QuestGameState,
     QuestDetector, DailyChestState, DailyChestTarget, GrowthGiftMatch,
-    GROWTH_LOOP_MAX,
+    GROWTH_LOOP_MAX, FINAL_EXIT_MAX_STEPS,
 )
 
 
@@ -1135,6 +1135,7 @@ def test_production_path():
         DAILY_REWARD,       # [7] _run_slice3 entry: QUEST_DAILY
         GROWTH_REWARD,      # [8] post-tab: QUEST_GROWTH verify
         GROWTH_NO_REWARD,   # [9] post-claim: GROWTH ok, no claim, no gift → GROWTH_COMPLETE
+        LIVE_SCREENSHOT,    # [10] final exit: MAIN_CITY (terminal)
     ])
 
     task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
@@ -1177,7 +1178,7 @@ def test_production_path():
     print("    Growth tab clicks: %d (expected: 1)" % growth_tab_clicks)
     print("    Claim clicks: %d (expected: 1)" % claim_clicks)
 
-    growth_complete = result == QuestResult.GROWTH_COMPLETE
+    growth_complete = result == QuestResult.SUCCESS_MAIN_CITY
     print("  Growth complete: %s" % growth_complete)
 
     quest_button_ok = quest_button_clicks == 1
@@ -1602,7 +1603,7 @@ def test_growth_full_run_positive():
     # Full positive production path:
     # MAIN_CITY -> Quest -> Daily -> Daily reward handling -> return QUEST_DAILY
     # -> Growth tab -> Claim current group -> Claim=0 -> GROWTH_COMPLETE
-    # No Growth Gift click.
+    # -> Final exit -> MAIN_CITY (terminal state)
 
     adapter = _mock_adapter([
         LIVE_SCREENSHOT,    # [0]  run() entry: MAIN_CITY
@@ -1615,6 +1616,7 @@ def test_growth_full_run_positive():
         DAILY_REWARD,       # [7]  _run_slice3 entry: QUEST_DAILY
         GROWTH_REWARD,      # [8]  post-tab: QUEST_GROWTH verify
         GROWTH_NO_REWARD,   # [9]  post-claim: Claim=0 -> COMPLETE
+        LIVE_SCREENSHOT,    # [10] final exit: MAIN_CITY (terminal)
     ])
 
     task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
@@ -1642,9 +1644,9 @@ def test_growth_full_run_positive():
     print("  Growth tab clicks: %d (expected: 1)" % growth_tab_clicks)
     print("  Claim clicks: %d (expected: 1)" % claim_clicks)
     print("  Gift clicks: %d (expected: 0)" % gift_clicks)
-    print("  ESC presses: %d (expected: 1)" % len(adapter.key_log))
+    print("  ESC presses: %d (expected: 2: 1 daily popup + 0 final exit)" % len(adapter.key_log))
 
-    ok = (result == QuestResult.GROWTH_COMPLETE
+    ok = (result == QuestResult.SUCCESS_MAIN_CITY
           and quest_button_clicks == 1
           and daily_chest_clicks == 1
           and growth_tab_clicks == 1
@@ -1652,7 +1654,7 @@ def test_growth_full_run_positive():
           and gift_clicks == 0
           and len(adapter.key_log) == 1)
 
-    print("  Expected: GROWTH_COMPLETE, Growth=1, Claim=1, Gift=0, ESC=1")
+    print("  Expected: SUCCESS_MAIN_CITY, Growth=1, Claim=1, Gift=0, ESC=1")
     print("  Status: %s" % ("PASS" if ok else "FAIL"))
     return ok
 
@@ -1787,6 +1789,373 @@ def test_growth_gift_order_enforcement():
     return ok
 
 
+# ============================================================
+# FINAL EXIT TESTS (Tests 20-31)
+# ============================================================
+
+# Load WORLD_MAP screenshot for final exit tests
+WORLD_MAP_SCREENSHOT = cv2.imread('new_parterns/screen_world_map_ready_01.png')
+
+
+def test_final_exit_already_main_city():
+    """TEST 20: Already MAIN_CITY after GROWTH_COMPLETE."""
+    print("TEST 20: Already MAIN_CITY")
+    print("-" * 60)
+
+    adapter = _mock_adapter([
+        LIVE_SCREENSHOT,    # [0] final exit: MAIN_CITY detected immediately
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Final exit ESC count: %d" % esc_count)
+
+    ok = (result == QuestResult.SUCCESS_MAIN_CITY and esc_count == 0)
+
+    print("  Expected: SUCCESS_MAIN_CITY, 0 ESC")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_already_world_map():
+    """TEST 21: Already WORLD_MAP after GROWTH_COMPLETE."""
+    print("TEST 21: Already WORLD_MAP")
+    print("-" * 60)
+
+    adapter = _mock_adapter([
+        WORLD_MAP_SCREENSHOT,  # [0] final exit: WORLD_MAP detected immediately
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Final exit ESC count: %d" % esc_count)
+
+    ok = (result == QuestResult.SUCCESS_WORLD_MAP and esc_count == 0)
+
+    print("  Expected: SUCCESS_WORLD_MAP, 0 ESC")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_one_esc_to_main_city():
+    """TEST 22: One ESC to MAIN_CITY."""
+    print("TEST 22: One ESC to MAIN_CITY")
+    print("-" * 60)
+
+    intermediate = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate[:] = (100, 50, 50)
+
+    adapter = _mock_adapter([
+        intermediate,       # [0] final exit step 1: neither terminal
+        LIVE_SCREENSHOT,    # [1] after ESC: MAIN_CITY detected
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Final exit ESC count: %d" % esc_count)
+
+    ok = (result == QuestResult.SUCCESS_MAIN_CITY and esc_count == 1)
+
+    print("  Expected: SUCCESS_MAIN_CITY, 1 ESC")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_one_esc_to_world_map():
+    """TEST 23: One ESC to WORLD_MAP."""
+    print("TEST 23: One ESC to WORLD_MAP")
+    print("-" * 60)
+
+    intermediate = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate[:] = (100, 50, 50)
+
+    adapter = _mock_adapter([
+        intermediate,       # [0] final exit step 1: neither terminal
+        WORLD_MAP_SCREENSHOT,  # [1] after ESC: WORLD_MAP detected
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Final exit ESC count: %d" % esc_count)
+
+    ok = (result == QuestResult.SUCCESS_WORLD_MAP and esc_count == 1)
+
+    print("  Expected: SUCCESS_WORLD_MAP, 1 ESC")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_multi_level_main_city():
+    """TEST 24: Multiple intermediate screens -> MAIN_CITY."""
+    print("TEST 24: Multiple intermediate screens -> MAIN_CITY")
+    print("-" * 60)
+
+    intermediate1 = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate1[:] = (100, 50, 50)
+    intermediate2 = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate2[:] = (80, 40, 40)
+
+    adapter = _mock_adapter([
+        intermediate1,      # [0] final exit step 1: neither
+        intermediate2,      # [1] after ESC1: neither
+        LIVE_SCREENSHOT,    # [2] after ESC2: MAIN_CITY
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Final exit ESC count: %d" % esc_count)
+
+    ok = (result == QuestResult.SUCCESS_MAIN_CITY and esc_count == 2)
+
+    print("  Expected: SUCCESS_MAIN_CITY, 2 ESC")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_multi_level_world_map():
+    """TEST 25: Multiple intermediate screens -> WORLD_MAP."""
+    print("TEST 25: Multiple intermediate screens -> WORLD_MAP")
+    print("-" * 60)
+
+    intermediate1 = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate1[:] = (100, 50, 50)
+    intermediate2 = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate2[:] = (80, 40, 40)
+
+    adapter = _mock_adapter([
+        intermediate1,      # [0] final exit step 1: neither
+        intermediate2,      # [1] after ESC1: neither
+        WORLD_MAP_SCREENSHOT,  # [2] after ESC2: WORLD_MAP
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Final exit ESC count: %d" % esc_count)
+
+    ok = (result == QuestResult.SUCCESS_WORLD_MAP and esc_count == 2)
+
+    print("  Expected: SUCCESS_WORLD_MAP, 2 ESC")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_no_blind_esc():
+    """TEST 26: Prove fresh screenshot/state verification between every ESC."""
+    print("TEST 26: No blind ESC (fresh screenshot between ESCs)")
+    print("-" * 60)
+
+    events = []
+
+    class TrackingAdapter:
+        def __init__(self, screenshots):
+            self.screenshots = list(screenshots)
+            self._idx = 0
+            self.click_log = []
+            self.key_log = []
+
+        def click(self, x, y):
+            self.click_log.append((x, y))
+
+        def send_key(self, key):
+            self.key_log.append(key)
+            events.append('esc')
+
+        def capture_game_area(self):
+            events.append('capture')
+            if self._idx < len(self.screenshots):
+                img = self.screenshots[self._idx]
+                self._idx += 1
+                return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            return np.zeros((652, 400, 3), dtype=np.uint8)
+
+    intermediate1 = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate1[:] = (100, 50, 50)
+    intermediate2 = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate2[:] = (80, 40, 40)
+
+    adapter = TrackingAdapter([
+        intermediate1,      # [0] final exit step 1: neither
+        intermediate2,      # [1] after ESC1: neither
+        LIVE_SCREENSHOT,    # [2] after ESC2: MAIN_CITY
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Events: %s" % events)
+    print("  Total ESCs: %d" % len(adapter.key_log))
+
+    # Verify: between any ESC and the next ESC, there must be a capture
+    ok = True
+    esc_indices = [i for i, e in enumerate(events) if e == 'esc']
+    for idx, esc_idx in enumerate(esc_indices):
+        if idx < len(esc_indices) - 1:
+            next_esc = esc_indices[idx + 1]
+            has_capture = any(events[j] == 'capture' for j in range(esc_idx + 1, next_esc))
+        else:
+            has_capture = any(events[j] == 'capture' for j in range(esc_idx + 1, len(events)))
+        if not has_capture:
+            ok = False
+            print("  FAIL: No capture between ESC at position %d and next ESC" % esc_idx)
+
+    ok = ok and result == QuestResult.SUCCESS_MAIN_CITY
+
+    print("  Fresh screenshot between ESCs: %s" % ("YES" if ok else "NO"))
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_guard_exhausted():
+    """TEST 27: Guard exhausted -> FAIL CLOSED."""
+    print("TEST 27: Guard exhausted -> FAIL CLOSED")
+    print("-" * 60)
+
+    intermediate = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate[:] = (100, 50, 50)
+
+    screenshots = [intermediate] * (FINAL_EXIT_MAX_STEPS + 2)
+
+    adapter = _mock_adapter(screenshots)
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Final exit ESC count: %d" % esc_count)
+
+    ok = (result == QuestResult.FINAL_EXIT_FAILED
+          and esc_count == FINAL_EXIT_MAX_STEPS)
+
+    print("  Expected: FINAL_EXIT_FAILED, %d ESC" % FINAL_EXIT_MAX_STEPS)
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_main_city_stops_immediately():
+    """TEST 28: MAIN_CITY terminal stops immediately, no forced WORLD_MAP."""
+    print("TEST 28: MAIN_CITY terminal stops immediately")
+    print("-" * 60)
+
+    adapter = _mock_adapter([
+        LIVE_SCREENSHOT,    # [0] final exit: MAIN_CITY detected immediately
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Final exit ESC count: %d" % esc_count)
+
+    ok = (result == QuestResult.SUCCESS_MAIN_CITY and esc_count == 0)
+
+    print("  No ESC after MAIN_CITY: %s" % ("YES" if ok else "NO"))
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_world_map_stops_immediately():
+    """TEST 29: WORLD_MAP terminal stops immediately, no forced MAIN_CITY."""
+    print("TEST 29: WORLD_MAP terminal stops immediately")
+    print("-" * 60)
+
+    adapter = _mock_adapter([
+        WORLD_MAP_SCREENSHOT,  # [0] final exit: WORLD_MAP detected immediately
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, esc_count = task._run_final_exit()
+
+    print("  Result: %s" % result.value)
+    print("  Final exit ESC count: %d" % esc_count)
+
+    ok = (result == QuestResult.SUCCESS_WORLD_MAP and esc_count == 0)
+
+    print("  No ESC after WORLD_MAP: %s" % ("YES" if ok else "NO"))
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_full_run_main_city():
+    """TEST 30: Full QuestTask.run() -> MAIN_CITY."""
+    print("TEST 30: Full QuestTask.run() -> MAIN_CITY")
+    print("-" * 60)
+
+    intermediate = np.zeros((652, 400, 3), dtype=np.uint8)
+    intermediate[:] = (100, 50, 50)
+
+    adapter = _mock_adapter([
+        LIVE_SCREENSHOT,    # [0] Slice 1: MAIN_CITY verified
+        LIVE_SCREENSHOT,    # [1] _open_quest: fresh main_city check + reward + quest button
+        DAILY_REWARD,       # [2] _open_quest post-click: QUEST_DAILY
+        DAILY_REWARD,       # [3] _wait_for_state: QUEST_DAILY
+        DAILY_REWARD,       # [4] chest analysis: DAILY_HAS_REWARD
+        POPUP_SCREENSHOT,   # [5] _wait_for_popup: popup detected
+        DAILY_REWARD,       # [6] _dismiss_popup: popup closed, QUEST_DAILY restored
+        DAILY_REWARD,       # [7] Slice 3 entry: QUEST_DAILY
+        GROWTH_REWARD,      # [8] post-tab: QUEST_GROWTH verify
+        GROWTH_NO_REWARD,   # [9] after Claim: Claim=0
+        intermediate,       # [10] final exit step 1: neither
+        LIVE_SCREENSHOT,    # [11] after ESC: MAIN_CITY
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, chest = task.run()
+
+    print("  Result: %s" % result.value)
+    print("  ESC presses: %d" % len(adapter.key_log))
+
+    ok = result == QuestResult.SUCCESS_MAIN_CITY
+
+    print("  Final state: MAIN_CITY")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+def test_final_exit_full_run_world_map():
+    """TEST 31: Full QuestTask.run() -> WORLD_MAP."""
+    print("TEST 31: Full QuestTask.run() -> WORLD_MAP")
+    print("-" * 60)
+
+    adapter = _mock_adapter([
+        LIVE_SCREENSHOT,    # [0] Slice 1: MAIN_CITY verified
+        LIVE_SCREENSHOT,    # [1] _open_quest: fresh main_city check + reward + quest button
+        DAILY_REWARD,       # [2] _open_quest post-click: QUEST_DAILY
+        DAILY_REWARD,       # [3] _wait_for_state: QUEST_DAILY
+        DAILY_REWARD,       # [4] chest analysis: DAILY_HAS_REWARD
+        POPUP_SCREENSHOT,   # [5] _wait_for_popup: popup detected
+        DAILY_REWARD,       # [6] _dismiss_popup: popup closed, QUEST_DAILY restored
+        DAILY_REWARD,       # [7] Slice 3 entry: QUEST_DAILY
+        GROWTH_REWARD,      # [8] post-tab: QUEST_GROWTH verify
+        GROWTH_NO_REWARD,   # [9] after Claim: Claim=0
+        WORLD_MAP_SCREENSHOT,  # [10] final exit: WORLD_MAP
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result, chest = task.run()
+
+    print("  Result: %s" % result.value)
+    print("  ESC presses: %d" % len(adapter.key_log))
+
+    ok = result == QuestResult.SUCCESS_WORLD_MAP
+
+    print("  Final state: WORLD_MAP")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
 # MAIN
 # ============================================================
 
@@ -1838,6 +2207,19 @@ if __name__ == "__main__":
         ("TEST 13: Multi-Group Full-List Search", test_growth_multigroup_full_list_search),
         ("TEST 14: False-Complete Regression", test_growth_false_complete_regression),
         ("TEST 15: Gift Order Enforcement", test_growth_gift_order_enforcement),
+        # Final exit tests
+        ("TEST 20: Already MAIN_CITY", test_final_exit_already_main_city),
+        ("TEST 21: Already WORLD_MAP", test_final_exit_already_world_map),
+        ("TEST 22: One ESC to MAIN_CITY", test_final_exit_one_esc_to_main_city),
+        ("TEST 23: One ESC to WORLD_MAP", test_final_exit_one_esc_to_world_map),
+        ("TEST 24: Multi-level MAIN_CITY", test_final_exit_multi_level_main_city),
+        ("TEST 25: Multi-level WORLD_MAP", test_final_exit_multi_level_world_map),
+        ("TEST 26: No Blind ESC", test_final_exit_no_blind_esc),
+        ("TEST 27: Guard Exhausted", test_final_exit_guard_exhausted),
+        ("TEST 28: MAIN_CITY Stops Immediately", test_final_exit_main_city_stops_immediately),
+        ("TEST 29: WORLD_MAP Stops Immediately", test_final_exit_world_map_stops_immediately),
+        ("TEST 30: Full run() MAIN_CITY", test_final_exit_full_run_main_city),
+        ("TEST 31: Full run() WORLD_MAP", test_final_exit_full_run_world_map),
     ]
 
     results = []
