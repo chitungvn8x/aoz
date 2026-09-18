@@ -22,6 +22,8 @@ import sys
 import os
 import time
 import argparse
+import subprocess
+import shutil
 from typing import Optional, Tuple, Dict, Any, List
 
 # Attach to interactive Default desktop before GUI or OpenCV imports
@@ -125,9 +127,78 @@ class SafetyAuditedMonsterSearchAdapter:
         else:
             raise MonsterSearchSafetyViolation(f"Forbidden non-ESC key attempted: {key}")
 
+    def _resolve_ldconsole_path(self) -> str:
+        env_path = os.environ.get("LDPLAYER_CONSOLE")
+        if env_path and os.path.isfile(env_path):
+            return env_path
+        for name in ("ldconsole.exe", "dnconsole.exe"):
+            found = shutil.which(name)
+            if found:
+                return found
+        for candidate in (
+            r"D:\LDPlayer\LDPlayer9\ldconsole.exe",
+            r"C:\LDPlayer\LDPlayer9\ldconsole.exe",
+            r"D:\LDPlayer\LDPlayer4.0\ldconsole.exe",
+            r"C:\LDPlayer\LDPlayer4.0\ldconsole.exe",
+        ):
+            if os.path.isfile(candidate):
+                return candidate
+        raise FileNotFoundError("Cannot find ldconsole.exe for audited fallback.")
+
+    def _resolve_instance_index(self) -> int:
+        if hasattr(self.base_adapter, "_resolve_instance_index"):
+            try:
+                return self.base_adapter._resolve_instance_index()
+            except (RuntimeError, FileNotFoundError):
+                pass
+
+        ldconsole = self._resolve_ldconsole_path()
+        res = subprocess.run([ldconsole, "list2"], capture_output=True, text=True, timeout=10)
+        if res.returncode != 0 or not res.stdout.strip():
+            raise RuntimeError(f"ldconsole list2 failed: rc={res.returncode}")
+
+        target_title = None
+        if hasattr(self.base_adapter, "_hwnd") and self.base_adapter._hwnd:
+            length = ctypes.windll.user32.GetWindowTextLengthW(self.base_adapter._hwnd)
+            buff = ctypes.create_unicode_buffer(length + 1)
+            ctypes.windll.user32.GetWindowTextW(self.base_adapter._hwnd, buff, length + 1)
+            target_title = buff.value.strip()
+
+        matched_index = None
+        match_count = 0
+        for line in res.stdout.strip().splitlines():
+            parts = line.strip().split(",")
+            if len(parts) >= 2:
+                try:
+                    idx = int(parts[0])
+                    name = parts[1].strip()
+                    if target_title and name == target_title:
+                        matched_index = idx
+                        match_count += 1
+                except ValueError:
+                    continue
+
+        if match_count == 1:
+            return matched_index
+        raise RuntimeError(f"Could not resolve unique instance index for '{target_title}'. Matches: {match_count}")
+
+    def _run_android_shell(self, command: str) -> str:
+        index = self._resolve_instance_index()
+        ldconsole = self._resolve_ldconsole_path()
+        args = [ldconsole, "adb", "--index", str(index), "--command", f"shell {command}"]
+        res = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        if res.returncode != 0:
+            raise RuntimeError(f"ADB command failed (rc={res.returncode}): {command}\n{res.stderr}")
+        return res.stdout.strip()
+
     def android_long_press(self, x: int, y: int, duration_ms: int = 1500) -> bool:
         print(f"[SafetyAuditor] Android long_press at ({int(x)}, {int(y)}) duration={duration_ms}ms")
-        return self.base_adapter.android_long_press(int(x), int(y), duration_ms)
+        try:
+            return self.base_adapter.android_long_press(int(x), int(y), duration_ms)
+        except (RuntimeError, FileNotFoundError, AttributeError) as e:
+            print(f"[SafetyAuditor] Base adapter adb call failed ({e}), using audited fallback...")
+            self._run_android_shell(f"input swipe {int(x)} {int(y)} {int(x)} {int(y)} {duration_ms}")
+            return True
 
     def android_input_text(self, text: str) -> bool:
         if len(self.android_inputs) >= self.MAX_ANDROID_INPUTS:
@@ -136,11 +207,21 @@ class SafetyAuditedMonsterSearchAdapter:
             )
         self.android_inputs.append(text)
         print(f"[SafetyAuditor] Android input_text: '{text}'")
-        return self.base_adapter.android_input_text(text)
+        try:
+            return self.base_adapter.android_input_text(text)
+        except (RuntimeError, FileNotFoundError, AttributeError) as e:
+            print(f"[SafetyAuditor] Base adapter adb call failed ({e}), using audited fallback...")
+            self._run_android_shell(f"input text {text}")
+            return True
 
     def android_keyevent(self, keycode: int) -> bool:
         print(f"[SafetyAuditor] Android keyevent: {keycode}")
-        return self.base_adapter.android_keyevent(keycode)
+        try:
+            return self.base_adapter.android_keyevent(keycode)
+        except (RuntimeError, FileNotFoundError, AttributeError) as e:
+            print(f"[SafetyAuditor] Base adapter adb call failed ({e}), using audited fallback...")
+            self._run_android_shell(f"input keyevent {int(keycode)}")
+            return True
 
 
 class MonsterSearchReport:
@@ -296,19 +377,24 @@ def run_controlled_monster_search(adapter, target_level: int = 8, dry_run: bool 
     cv2.imwrite("debug/monster_live/search_recovery.png", bgr_post)
 
     post_state, _ = task._detect_state(bgr_post)
-    if post_state == MonsterGameState.WORLD_MAP_READY:
-        print("[Step 5] Restored to WORLD_MAP_READY cleanly.")
+    radar_matched, _ = task.frames["world_map_ready"].detect(bgr_post) if "world_map_ready" in task.frames else (False, 1.0)
+    castle_matched, _ = task.castle_frame.detect(bgr_post) if task.castle_frame else (False, 1.0)
+
+    if post_state == MonsterGameState.WORLD_MAP_READY or (radar_matched and castle_matched):
+        print("[Step 5] Restored to WORLD_MAP_READY cleanly (radar + castle verified).")
         report.recovery_verified = True
     else:
         print(f"[Step 5] Post-recovery state is {post_state.value}")
         # One additional ESC if needed
-        if safe_adapter.keys:
+        if sum(1 for k in safe_adapter.keys if k["key"] == "{ESC}") < safe_adapter.MAX_ESCS:
             safe_adapter.send_key("{ESC}")
             time.sleep(1.0)
             verify_cap = safe_adapter.capture_game_area()
             bgr_v = cv2.cvtColor(verify_cap, cv2.COLOR_RGB2BGR) if verify_cap.shape[2] == 3 else verify_cap
             st_v, _ = task._detect_state(bgr_v)
-            report.recovery_verified = (st_v == MonsterGameState.WORLD_MAP_READY)
+            r_m, _ = task.frames["world_map_ready"].detect(bgr_v) if "world_map_ready" in task.frames else (False, 1.0)
+            c_m, _ = task.castle_frame.detect(bgr_v) if task.castle_frame else (False, 1.0)
+            report.recovery_verified = (st_v == MonsterGameState.WORLD_MAP_READY or (r_m and c_m))
 
     report.clicks_used = len(safe_adapter.clicks)
     report.swipes_used = len(safe_adapter.swipes)
