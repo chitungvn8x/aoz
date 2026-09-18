@@ -1,4 +1,4 @@
-﻿# AOZ Authority Policy V1
+# AOZ Authority Policy V1
 
 ## Purpose
 
@@ -178,3 +178,11 @@ Stop the affected action.
 Preserve evidence.
 Escalate to AOZ Manager.
 Do not guess.
+
+## Permission Optimization Rule
+
+For routine offline and read-only diagnostics, follow `.agents/policies/permission-optimization-policy.md`.
+Use fixed, dedicated inspection utilities instead of dynamic inline scripts.
+Auto-approved utilities must be strictly read-only with zero input simulation or file/Git mutations.
+Any live emulator interaction, shared-lock modification, or integration action strictly requires User L2 approval.
+
