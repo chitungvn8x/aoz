@@ -914,16 +914,34 @@ class QuestTask:
 
     def _run_slice3_growth_quest(self) -> QuestResult:
         """
-        Slice 3: Growth Quest processing with claim loop.
+        Slice 3: Growth Quest — process the CURRENT auto-expanded group only.
+
+        Business scope (FINAL):
+            Opening Growth Quest auto-expands one reward group.
+            Production Claims rewards from that CURRENT auto-expanded group.
+            When no Claim remains, Growth processing for THIS run is COMPLETE.
+            Remaining Growth rewards may be processed on a FUTURE QuestTask run.
+
+        GROWTH_COMPLETE means:
+            "The current auto-expanded Growth reward group for this Task run
+             has been processed and no Claim remains."
+            It does NOT mean all Growth reward groups are exhausted.
 
         Flow:
-        1. Verify QUEST_DAILY
-        2. Detect GROWTH_TAB_ACTION
-        3. Click Growth Quest tab exactly once
-        4. Verify QUEST_GROWTH
-        5. Phase A: Process current expanded group (claim all visible rewards)
-        6. Phase B: If group finished, check for next gift, expand, repeat
-        7. Loop guard prevents infinite clicking
+            1. Verify QUEST_DAILY
+            2. Detect GROWTH_TAB_ACTION
+            3. Click Growth tab ONCE
+            4. Verify QUEST_GROWTH
+            5. Loop: detect Claim → click → fresh screenshot → verify → repeat
+            6. When Claim=0 → return GROWTH_COMPLETE
+
+        Production must NOT:
+            - detect GROWTH_GROUP_HAS_REWARD
+            - click Gift
+            - expand another Growth group
+            - scan other groups
+            - scroll
+            - try to exhaust all Growth rewards
 
         Returns:
             QuestResult terminal state
@@ -962,16 +980,13 @@ class QuestTask:
             return QuestResult.TRANSITION_FAILED
         print(f"[QuestTask] QUEST_GROWTH verified (score={growth_score:.4f})")
 
-        # Step 5: Growth claim loop
-        # The game auto-expands the first group, so we enter Phase A directly.
+        # Step 5: Claim loop — process current expanded group only
         claim_click_count = 0
-        gift_click_count = 0
         loop_iterations = 0
 
         while loop_iterations < GROWTH_LOOP_MAX:
             loop_iterations += 1
 
-            # Phase A: Process current expanded group
             # Fresh detect Claim buttons
             claim_detected, claim_score, claim_boxes = self.detector.detect_growth_claim_action(screenshot)
 
@@ -996,45 +1011,11 @@ class QuestTask:
                 # Continue loop to re-detect Claims (lower ones shift up)
                 continue
 
-            # Phase B: No Claim detected — check if current group is finished
-            # Fresh detect gift icons
-            gift_matches = self.detector.detect_growth_group_has_reward(screenshot)
+            # No Claim detected — current group exhausted
+            print(f"[QuestTask] Growth processing COMPLETE after {claim_click_count} Claims")
+            return QuestResult.GROWTH_COMPLETE
 
-            if not gift_matches:
-                # No more rewards — Growth processing complete
-                print(f"[QuestTask] Growth processing COMPLETE after {claim_click_count} Claims, {gift_click_count} gift clicks")
-                return QuestResult.GROWTH_COMPLETE
-
-            # Click first/topmost remaining gift to expand next group
-            selected_gift = gift_matches[0]
-            if not selected_gift.center:
-                print("[QuestTask] Selected gift icon has no center")
-                return QuestResult.GROWTH_EXPAND_FAILED
-
-            print(f"[QuestTask] Clicking gift icon to expand next group: center={selected_gift.center}")
-            self.adapter.click(selected_gift.center[0], selected_gift.center[1])
-            gift_click_count += 1
-            time.sleep(2)
-
-            # Fresh screenshot and verify QUEST_GROWTH
-            screenshot = self._capture_screenshot()
-            growth_still, _ = self.detector.detect_quest_growth(screenshot)
-            if not growth_still:
-                print("[QuestTask] QUEST_GROWTH lost after gift click")
-                return QuestResult.GROWTH_STATE_LOST
-
-            # Re-detect Claim buttons after expansion
-            claim_detected_after, _, claim_boxes_after = self.detector.detect_growth_claim_action(screenshot)
-            if not claim_detected_after or len(claim_boxes_after) == 0:
-                # No Claim after gift expansion — FAIL CLOSED
-                # Gift click = attempt to expand next group; Claim must appear
-                print("[QuestTask] No Claim after gift expansion — FAIL CLOSED")
-                return QuestResult.GROWTH_EXPAND_FAILED
-
-            # Continue loop to claim the newly expanded group
-            print(f"[QuestTask] Claim detected after expansion: {len(claim_boxes_after)} button(s)")
-
-        # Loop guard exceeded
+        # Loop guard exceeded (technical emergency — should not happen in normal operation)
         print(f"[QuestTask] Growth loop guard exceeded ({GROWTH_LOOP_MAX} iterations)")
         return QuestResult.GROWTH_LOOP_EXCEEDED
 

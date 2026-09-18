@@ -1236,220 +1236,12 @@ def _mock_adapter(screenshots):
 
 
 # ============================================================
-# TEST 1: Single Claim then Growth Complete
 # ============================================================
-
-def test_growth_single_claim_then_complete():
-    print("TEST 1: Single Claim then Growth Complete")
-    print("-" * 60)
-
-    # Sequence:
-    # [0] DAILY_REWARD: QUEST_DAILY entry check
-    # [1] GROWTH_REWARD: post-tab QUEST_GROWTH verify
-    # [2] GROWTH_NO_REWARD: post-claim verify (GROWTH ok, no claim, no gift → COMPLETE)
-    adapter = _mock_adapter([
-        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
-        GROWTH_NO_REWARD,   # [2] post-claim: GROWTH ok, no claim, no gift → COMPLETE
-    ])
-
-    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-    result = task._run_slice3_growth_quest()
-
-    print("  Result: %s" % result.value)
-    print("  Clicks: %d" % len(adapter.click_log))
-
-    # Expect: tab click + 1 claim click = 2 clicks
-    # After claim, no Gift → GROWTH_COMPLETE
-    ok = (result == QuestResult.GROWTH_COMPLETE and len(adapter.click_log) == 2)
-    print("  Expected: GROWTH_COMPLETE, 2 clicks")
-    print("  Status: %s" % ("PASS" if ok else "FAIL"))
-    return ok
-
-
-# ============================================================
-# TEST 2: Multiple Claims then Growth Complete
-# ============================================================
-
-def test_growth_multiple_claims_then_complete():
-    print("TEST 2: Multiple Claims then Growth Complete")
-    print("-" * 60)
-
-    # Two rounds of Claim detection then no Claim/no Gift
-    adapter = _mock_adapter([
-        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
-        GROWTH_REWARD,      # [2] loop iter 0: Phase A – Claim detected, click → fresh [2] → GROWTH ok
-        GROWTH_NO_REWARD,   # [3] loop iter 1: Phase A – Claim detected, click → fresh [3] → GROWTH ok, no claim, no gift → COMPLETE
-    ])
-
-    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-    result = task._run_slice3_growth_quest()
-
-    print("  Result: %s" % result.value)
-    print("  Clicks: %d" % len(adapter.click_log))
-
-    # tab click + 2 claim clicks = 3 clicks
-    ok = (result == QuestResult.GROWTH_COMPLETE and len(adapter.click_log) == 3)
-    print("  Expected: GROWTH_COMPLETE, 3 clicks")
-    print("  Status: %s" % ("PASS" if ok else "FAIL"))
-    return ok
-
-
-# ============================================================
-# TEST 3: Claim then Gift then Claim (multi-group)
-# ============================================================
-
-def test_growth_claim_gift_claim():
-    print("TEST 3: Claim then Gift then Claim (multi-group)")
-    print("-" * 60)
-
-    # Claim → no more Claims, but Gift exists → click Gift → new Claims appear → Claim → done
-    # GROWTH_GIFT_ONLY: painted over claim region only, gift still visible
-    h, w = GROWTH_REWARD.shape[:2]
-    GROWTH_GIFT_ONLY = GROWTH_REWARD.copy()
-    cv2.rectangle(GROWTH_GIFT_ONLY, (int(0.77 * w), int(0.19 * h)), (int(0.98 * w), int(0.54 * h)), (50, 50, 50), -1)
-
-    adapter = _mock_adapter([
-        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
-        GROWTH_GIFT_ONLY,   # [2] post-claim: GROWTH ok, no claim, gift → click gift
-        GROWTH_REWARD,      # [3] post-gift: GROWTH ok, claim detected → continue
-        GROWTH_NO_REWARD,   # [4] post-claim: GROWTH ok, no claim, no gift → COMPLETE
-    ])
-
-    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-    result = task._run_slice3_growth_quest()
-
-    print("  Result: %s" % result.value)
-    print("  Clicks: %d" % len(adapter.click_log))
-
-    # tab(1) + claim(1) + gift(1) + claim(1) = 4
-    ok = (result == QuestResult.GROWTH_COMPLETE and len(adapter.click_log) == 4)
-    print("  Expected: GROWTH_COMPLETE, 4 clicks (1 tab + 2 claims + 1 gift)")
-    print("  Status: %s" % ("PASS" if ok else "FAIL"))
-    return ok
-
-
-# ============================================================
-# TEST 4: Growth Complete — no Claim, no Gift from start
-# ============================================================
-
-def test_growth_complete_nothing_to_claim():
-    print("TEST 4: Growth Complete — nothing to claim from start")
-    print("-" * 60)
-
-    # After tab click: no Claim, no Gift → GROWTH_COMPLETE immediately
-    adapter = _mock_adapter([
-        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        DAILY_REWARD,       # [1] post-tab: QUEST_GROWTH verify (DAILY_REWARD won't detect QUEST_GROWTH)
-    ])
-
-    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-    result = task._run_slice3_growth_quest()
-
-    print("  Result: %s" % result.value)
-    print("  Clicks: %d" % len(adapter.click_log))
-
-    # DAILY_REWARD doesn't detect QUEST_GROWTH → TRANSITION_FAILED at step 4
-    ok = (result == QuestResult.TRANSITION_FAILED and len(adapter.click_log) == 1)
-    print("  Expected: TRANSITION_FAILED (no QUEST_GROWTH), 1 click (tab)")
-    print("  Status: %s" % ("PASS" if ok else "FAIL"))
-    return ok
-
-
-# ============================================================
-# TEST 5: Loop Guard Exceeded
-# ============================================================
-
-def test_growth_loop_guard_exceeded():
-    print("TEST 5: Loop Guard Exceeded")
-    print("-" * 60)
-
-    # GROWTH_REWARD always has Claim -> loop keeps clicking until guard hits GROWTH_LOOP_MAX
-    adapter = _mock_adapter([
-        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
-    ] + [GROWTH_REWARD] * 250  # many growth screenshots so adapter never runs out
-    )
-
-    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-    result = task._run_slice3_growth_quest()
-
-    print("  Result: %s" % result.value)
-    print("  Clicks: %d" % len(adapter.click_log))
-
-    # tab(1) + GROWTH_LOOP_MAX claim clicks
-    expected_clicks = 1 + GROWTH_LOOP_MAX
-    ok = (result == QuestResult.GROWTH_LOOP_EXCEEDED and len(adapter.click_log) == expected_clicks)
-    print("  Expected: GROWTH_LOOP_EXCEEDED, %d clicks (1 tab + %d claims)" % (expected_clicks, GROWTH_LOOP_MAX))
-    print("  Status: %s" % ("PASS" if ok else "FAIL"))
-    return ok
-
-
-# ============================================================
-# TEST 6: QUEST_GROWTH Lost After Claim Click
-# ============================================================
-
-def test_growth_state_lost_after_claim():
-    print("TEST 6: QUEST_GROWTH Lost After Claim Click")
-    print("-" * 60)
-
-    # After Claim click, QUEST_GROWTH disappears → GROWTH_STATE_LOST
-    adapter = _mock_adapter([
-        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
-        DAILY_REWARD,       # [2] post-claim: no QUEST_GROWTH → GROWTH_STATE_LOST
-    ])
-
-    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-    result = task._run_slice3_growth_quest()
-
-    print("  Result: %s" % result.value)
-    print("  Clicks: %d" % len(adapter.click_log))
-
-    # tab(1) + claim(1) = 2 clicks, then state lost
-    ok = (result == QuestResult.GROWTH_STATE_LOST and len(adapter.click_log) == 2)
-    print("  Expected: GROWTH_STATE_LOST, 2 clicks")
-    print("  Status: %s" % ("PASS" if ok else "FAIL"))
-    return ok
-
-
-# ============================================================
-# TEST 7: QUEST_GROWTH Lost After Gift Click
-# ============================================================
-
-def test_growth_state_lost_after_gift():
-    print("TEST 7: QUEST_GROWTH Lost After Gift Click (via claim loop)")
-    print("-" * 60)
-
-    # Two claims succeed, third claim's verify fails → GROWTH_STATE_LOST
-    adapter = _mock_adapter([
-        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
-        GROWTH_REWARD,      # [2] loop iter 0: Phase A – Claim, click → fresh [2] GROWTH ok
-        DAILY_REWARD,       # [3] loop iter 1: Phase A – Claim, click → fresh [3] no GROWTH → LOST
-    ])
-
-    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-    result = task._run_slice3_growth_quest()
-
-    print("  Result: %s" % result.value)
-    print("  Clicks: %d" % len(adapter.click_log))
-
-    # tab(1) + 2 claim clicks = 3, then state lost on 2nd claim verify
-    ok = (result == QuestResult.GROWTH_STATE_LOST and len(adapter.click_log) == 3)
-    print("  Expected: GROWTH_STATE_LOST, 3 clicks")
-    print("  Status: %s" % ("PASS" if ok else "FAIL"))
-    return ok
-
-
-# ============================================================
-# TEST 8: Growth Complete via run() production path
+# TEST 7: Growth Complete via run() production path
 # ============================================================
 
 def test_growth_complete_production_path():
-    print("TEST 8: Growth Complete via run() production path")
+    print("TEST 7: Growth Complete via run() production path")
     print("-" * 60)
 
     adapter = _mock_adapter([
@@ -1458,10 +1250,10 @@ def test_growth_complete_production_path():
         DAILY_REWARD,       # [2] _open_quest post-click: QUEST_DAILY
         DAILY_REWARD,       # [3] _wait_for_state: QUEST_DAILY
         DAILY_REWARD,       # [4] chest analysis
-        POPUP_SCREENSHOT,   # [5] _wait_for_popup: POPUP detected → popup-positive
-        DAILY_REWARD,       # [6] _dismiss_popup post-ESC: QUEST_DAILY restored
+        POPUP_SCREENSHOT,   # [5] _wait_for_popup: POPUP detected
+        DAILY_REWARD,       # [6] _dismiss_popup post-ESC: QUEST_DAILY
         DAILY_REWARD,       # [7] _run_slice3 entry: QUEST_DAILY
-        DAILY_REWARD,       # [8] post-tab: QUEST_GROWTH verify — DAILY_REWARD won't detect GROWTH
+        DAILY_REWARD,       # [8] post-tab: QUEST_GROWTH verify — DAILY won't detect GROWTH
     ])
 
     task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
@@ -1478,9 +1270,34 @@ def test_growth_complete_production_path():
     print("  Clicks: %d" % len(adapter.click_log))
     print("  ESC presses: %d" % len(adapter.key_log))
 
-    # DAILY_REWARD doesn't detect QUEST_GROWTH → TRANSITION_FAILED
     ok = (result == QuestResult.TRANSITION_FAILED)
     print("  Expected: TRANSITION_FAILED (no QUEST_GROWTH on DAILY screenshot)")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+# ============================================================
+# TEST 8b: Growth Complete — nothing to claim from start
+# ============================================================
+
+def test_growth_complete_nothing_to_claim():
+    print("TEST 8b: Growth Complete -- nothing to claim from start")
+    print("-" * 60)
+
+    # After tab click: DAILY_REWARD won't detect QUEST_GROWTH -> TRANSITION_FAILED
+    adapter = _mock_adapter([
+        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
+        DAILY_REWARD,       # [1] post-tab: DAILY_REWARD won't detect QUEST_GROWTH
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result = task._run_slice3_growth_quest()
+
+    print("  Result: %s" % result.value)
+    print("  Clicks: %d" % len(adapter.click_log))
+
+    ok = (result == QuestResult.TRANSITION_FAILED and len(adapter.click_log) == 1)
+    print("  Expected: TRANSITION_FAILED (no QUEST_GROWTH), 1 click (tab)")
     print("  Status: %s" % ("PASS" if ok else "FAIL"))
     return ok
 
@@ -1490,7 +1307,7 @@ def test_growth_complete_production_path():
 # ============================================================
 
 def test_growth_loop_exceeded_production_path():
-    print("TEST 9: Growth Loop Exceeded via run() production path")
+    print("TEST 8: Growth Loop Exceeded via run() production path")
     print("-" * 60)
 
     adapter = _mock_adapter([
@@ -1503,7 +1320,7 @@ def test_growth_loop_exceeded_production_path():
         DAILY_REWARD,       # [6] _dismiss_popup post-ESC: QUEST_DAILY
         DAILY_REWARD,       # [7] _run_slice3 entry: QUEST_DAILY
         GROWTH_REWARD,      # [8] post-tab: QUEST_GROWTH verify
-    ] + [GROWTH_REWARD] * 250  # growth screenshots for infinite loop
+    ] + [GROWTH_REWARD] * 250
     )
 
     task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
@@ -1527,16 +1344,107 @@ def test_growth_loop_exceeded_production_path():
 
 
 # ============================================================
-# TEST 10: Same Claim Position — Fresh Screenshot Proof
+# TEST 9: Single Claim then Complete (FINAL business scope)
+# ============================================================
+
+def test_growth_single_claim_then_complete():
+    print("TEST 9: Single Claim then Growth Complete (FINAL scope)")
+    print("-" * 60)
+
+    # Business: Growth opens, Claim=1, click, Claim=0 -> GROWTH_COMPLETE
+    # Gift clicks: 0 (production must NOT detect/click gifts)
+    adapter = _mock_adapter([
+        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
+        GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
+        GROWTH_NO_REWARD,   # [2] post-claim: Claim=0 -> COMPLETE
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+    result = task._run_slice3_growth_quest()
+
+    print("  Result: %s" % result.value)
+    print("  Clicks: %d" % len(adapter.click_log))
+    print("  ESC presses: %d" % len(adapter.key_log))
+
+    claim_clicks = sum(1 for x, y in adapter.click_log if 195 <= y <= 360 and x > 300)
+    gift_clicks = sum(1 for x, y in adapter.click_log if x > 250 and 80 <= y <= 130)
+
+    print("  Claim clicks: %d (expected: 1)" % claim_clicks)
+    print("  Gift clicks: %d (expected: 0)" % gift_clicks)
+
+    ok = (result == QuestResult.GROWTH_COMPLETE
+          and claim_clicks == 1 and gift_clicks == 0
+          and len(adapter.click_log) == 2
+          and len(adapter.key_log) == 0)
+
+    print("  Expected: GROWTH_COMPLETE, 1 Claim, 0 Gift, 0 ESC")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+# ============================================================
+# TEST 10: Multiple Claims Current Group (FINAL business scope)
+# ============================================================
+
+def test_growth_multiple_claims_then_complete():
+    print("TEST 10: Multiple Claims Current Group (FINAL scope)")
+    print("-" * 60)
+
+    # Business: 5 Claims in current auto-expanded group
+    # After each: fresh screenshot, re-detect, continue
+    # After 5th: Claim=0 -> GROWTH_COMPLETE
+    # Gift clicks: 0
+    adapter = _mock_adapter([
+        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
+        GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
+        GROWTH_REWARD,      # [2] iter1: Claim -> click -> fresh [2] GROWTH ok
+        GROWTH_REWARD,      # [3] iter2: Claim -> click -> fresh [3] GROWTH ok
+        GROWTH_REWARD,      # [4] iter3: Claim -> click -> fresh [4] GROWTH ok
+        GROWTH_REWARD,      # [5] iter4: Claim -> click -> fresh [5] GROWTH ok
+        GROWTH_NO_REWARD,   # [6] iter5: Claim=0 -> COMPLETE
+    ])
+
+    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
+
+    import quest_task as qt
+    original_sleep = qt.time.sleep
+    qt.time.sleep = lambda x: None
+
+    result = task._run_slice3_growth_quest()
+
+    qt.time.sleep = original_sleep
+
+    print("  Result: %s" % result.value)
+    print("  Clicks: %d" % len(adapter.click_log))
+    print("  ESC presses: %d" % len(adapter.key_log))
+
+    claim_clicks = sum(1 for x, y in adapter.click_log if 195 <= y <= 360 and x > 300)
+    gift_clicks = sum(1 for x, y in adapter.click_log if x > 250 and 80 <= y <= 130)
+
+    print("  Claim clicks: %d (expected: 5)" % claim_clicks)
+    print("  Gift clicks: %d (expected: 0)" % gift_clicks)
+
+    ok = (result == QuestResult.GROWTH_COMPLETE
+          and claim_clicks == 5 and gift_clicks == 0
+          and len(adapter.click_log) == 6
+          and len(adapter.key_log) == 0)
+
+    print("  Expected: GROWTH_COMPLETE, 5 Claims, 0 Gift, 0 ESC")
+    print("  Status: %s" % ("PASS" if ok else "FAIL"))
+    return ok
+
+
+# ============================================================
+# TEST 11: Same-Position Claims (FINAL business scope)
 # ============================================================
 
 def test_growth_same_claim_position():
-    print("TEST 10: Same Claim Position -- Fresh Screenshot Proof")
+    print("TEST 11: Same-Position Claims (FINAL scope)")
     print("-" * 60)
 
     # Prove: fresh screenshot A -> Claim box = X -> click -> fresh screenshot B -> Claim box = SAME X
-    # The second Claim is allowed because it came from a NEW screenshot/detection.
     # Both GROWTH_REWARD screenshots have identical Claim positions (same source image).
+    # This proves fresh capture occurred and same-position claim is valid from new detection.
     adapter = _mock_adapter([
         DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
         GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
@@ -1550,13 +1458,6 @@ def test_growth_same_claim_position():
     print("  Result: %s" % result.value)
     print("  Clicks: %d" % len(adapter.click_log))
 
-    # The loop consumes screenshots in order:
-    # [1] for QUEST_GROWTH verify, then [2] after first claim click
-    # Both are GROWTH_REWARD, so claim boxes are identical
-    # This proves fresh capture occurred (adapter idx advanced from 1 to 2)
-    # and same-position claim is valid from a new detection
-
-    # Verify: exactly 1 claim click (tab + 1 claim = 2 total)
     claim_clicks = sum(1 for x, y in adapter.click_log if 195 <= y <= 360 and x > 300)
     tab_clicks = sum(1 for x, y in adapter.click_log if 42 <= y <= 68)
 
@@ -1575,185 +1476,66 @@ def test_growth_same_claim_position():
 
 
 # ============================================================
-# TEST 11: Multi-group 2/3/1 — Exact Action Sequence
+# TEST 12: Other Gifts Remain (FINAL business scope)
 # ============================================================
 
-def test_growth_multigroup_231():
-    print("TEST 11: Multi-group 2/3/1 -- Exact Action Sequence")
+def test_growth_other_gifts_remain():
+    print("TEST 12: Other Gifts Remain (FINAL scope)")
     print("-" * 60)
 
-    # Scenario:
-    # Group 1: 2 Claims -> Claim=0, Gift for Group 2 exists
-    # Group 2: 3 Claims -> Claim=0, Gift for Group 3 exists
-    # Group 3: 1 Claim  -> Claim=0, Gift=0 -> GROWTH_COMPLETE
-    #
-    # Expected action order:
-    # Claim, Claim, Gift, Claim, Claim, Claim, Gift, Claim
-    # Claim clicks = 6, Gift clicks = 2
+    # CRITICAL REGRESSION based on live evidence.
+    # After current group is exhausted: Claim=0
+    # Other Growth group Gift icons may still be visible.
+    # Production must NOT inspect/click them.
+    # Gift click count: 0
+    # Result: GROWTH_COMPLETE
 
     h, w = GROWTH_REWARD.shape[:2]
-    GROWTH_GIFT_ONLY = GROWTH_REWARD.copy()
-    cv2.rectangle(GROWTH_GIFT_ONLY, (int(0.77 * w), int(0.19 * h)), (int(0.98 * w), int(0.54 * h)), (50, 50, 50), -1)
-
-    # Screenshot consumption trace:
-    # [0] DAILY_REWARD      -> QUEST_DAILY check
-    # [1] GROWTH_REWARD     -> QUEST_GROWTH verify (screenshot = this)
-    # -- loop starts, screenshot = [1] --
-    # iter1: detect_claim([1]) -> yes -> click -> _capture [2] -> verify
-    # iter2: detect_claim([2]) -> yes -> click -> _capture [3] -> verify
-    # iter3: detect_claim([3]) -> no  -> gift  -> _capture [4] -> verify -> detect_claim([4])
-    # iter4: detect_claim([4]) -> yes -> click -> _capture [5] -> verify
-    # iter5: detect_claim([5]) -> yes -> click -> _capture [6] -> verify
-    # iter6: detect_claim([6]) -> yes -> click -> _capture [7] -> verify
-    # iter7: detect_claim([7]) -> no  -> gift  -> _capture [8] -> verify -> detect_claim([8])
-    # iter8: detect_claim([8]) -> yes -> click -> _capture [9] -> verify
-    # iter9: detect_claim([9]) -> no  -> no gift -> GROWTH_COMPLETE
+    GIFT_ONLY = GROWTH_REWARD.copy()
+    cv2.rectangle(GIFT_ONLY, (int(0.77 * w), int(0.19 * h)), (int(0.98 * w), int(0.54 * h)), (50, 50, 50), -1)
 
     adapter = _mock_adapter([
-        DAILY_REWARD,       # [0]
-        GROWTH_REWARD,      # [1] post-tab
-        GROWTH_REWARD,      # [2] Group 1 claim 2
-        GROWTH_GIFT_ONLY,   # [3] Group 1 done
-        GROWTH_REWARD,      # [4] Group 2 start
-        GROWTH_REWARD,      # [5] Group 2 claim 2
-        GROWTH_REWARD,      # [6] Group 2 claim 3
-        GROWTH_GIFT_ONLY,   # [7] Group 2 done
-        GROWTH_REWARD,      # [8] Group 3 start
-        GROWTH_NO_REWARD,   # [9] Group 3 done
+        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
+        GIFT_ONLY,          # [1] post-tab: QUEST_GROWTH verify, Claim=0, Gift visible
     ])
 
     task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-
-    import quest_task as qt
-    original_sleep = qt.time.sleep
-    qt.time.sleep = lambda x: None
-
     result = task._run_slice3_growth_quest()
-
-    qt.time.sleep = original_sleep
 
     print("  Result: %s" % result.value)
     print("  Clicks: %d" % len(adapter.click_log))
     print("  ESC presses: %d" % len(adapter.key_log))
 
-    # Classify clicks by coordinates
-    claim_clicks = 0
-    gift_clicks = 0
-    tab_clicks = 0
+    gift_clicks = sum(1 for x, y in adapter.click_log if x > 250 and 80 <= y <= 130)
+    claim_clicks = sum(1 for x, y in adapter.click_log if 195 <= y <= 360 and x > 300)
 
-    for x, y in adapter.click_log:
-        if 42 <= y <= 68:
-            tab_clicks += 1
-        elif 195 <= y <= 360 and x > 300:
-            claim_clicks += 1
-        elif x > 250 and 80 <= y <= 130:
-            gift_clicks += 1
-
-    print("  Claim clicks: %d (expected: 6)" % claim_clicks)
-    print("  Gift clicks: %d (expected: 2)" % gift_clicks)
-    print("  Tab clicks: %d (expected: 1)" % tab_clicks)
-
-    # Verify action sequence
-    action_sequence = []
-    for x, y in adapter.click_log:
-        if 42 <= y <= 68:
-            action_sequence.append("TAB")
-        elif 195 <= y <= 360 and x > 300:
-            action_sequence.append("CLAIM")
-        elif x > 250 and 80 <= y <= 130:
-            action_sequence.append("GIFT")
-
-    print("  Action sequence: %s" % " -> ".join(action_sequence))
-    expected_sequence = ["TAB", "CLAIM", "CLAIM", "GIFT", "CLAIM", "CLAIM", "CLAIM", "GIFT", "CLAIM"]
-    print("  Expected:        %s" % " -> ".join(expected_sequence))
-
-    # Verify no gift click while claim exists
-    gift_before_claim = False
-    claim_seen = False
-    for action in action_sequence:
-        if action == "CLAIM":
-            claim_seen = True
-        elif action == "GIFT" and not claim_seen:
-            gift_before_claim = True
-
-    print("  No gift before claim: %s" % (not gift_before_claim))
+    print("  Gift clicks: %d (expected: 0)" % gift_clicks)
+    print("  Claim clicks: %d (expected: 0)" % claim_clicks)
 
     ok = (result == QuestResult.GROWTH_COMPLETE
-          and claim_clicks == 6 and gift_clicks == 2 and tab_clicks == 1
-          and len(adapter.key_log) == 0
-          and action_sequence == expected_sequence
-          and not gift_before_claim)
-
-    print("  Status: %s" % ("PASS" if ok else "FAIL"))
-    return ok
-
-
-# ============================================================
-# TEST 12: Gift Expansion Failure
-# ============================================================
-
-def test_growth_gift_expand_failure():
-    print("TEST 12: Gift Expansion Failure")
-    print("-" * 60)
-
-    # Scenario: Claim=0, Gift exists → click gift → fresh: QUEST_GROWTH=TRUE, Claim=0
-    # Expected: GROWTH_EXPAND_FAILED, Gift clicks=1, no retry, no fallback, no ESC
-
-    GROWTH_GIFT_ONLY = GROWTH_REWARD.copy()
-    h, w = GROWTH_GIFT_ONLY.shape[:2]
-    cv2.rectangle(GROWTH_GIFT_ONLY, (int(0.77 * w), int(0.19 * h)), (int(0.98 * w), int(0.54 * h)), (50, 50, 50), -1)
-
-    adapter = _mock_adapter([
-        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
-        GROWTH_GIFT_ONLY,   # [2] no claims, gift → click gift
-        GROWTH_GIFT_ONLY,   # [3] post-gift: GROWTH ok, still no claims → FAIL CLOSED
-    ])
-
-    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-    result = task._run_slice3_growth_quest()
-
-    print("  Result: %s" % result.value)
-    print("  Clicks: %d" % len(adapter.click_log))
-    print("  ESC presses: %d" % len(adapter.key_log))
-
-    # Classify clicks
-    gift_clicks = 0
-    for x, y in adapter.click_log:
-        if x > 250 and 80 <= y <= 130:
-            gift_clicks += 1
-
-    print("  Gift clicks: %d (expected: 1)" % gift_clicks)
-
-    ok = (result == QuestResult.GROWTH_EXPAND_FAILED
-          and gift_clicks == 1
+          and gift_clicks == 0 and claim_clicks == 0
+          and len(adapter.click_log) == 1
           and len(adapter.key_log) == 0)
 
-    print("  Expected: GROWTH_EXPAND_FAILED, 1 gift click, 0 ESC")
+    print("  Expected: GROWTH_COMPLETE, 0 Gift clicks (gifts visible but NOT clicked)")
     print("  Status: %s" % ("PASS" if ok else "FAIL"))
     return ok
 
 
 # ============================================================
-# TEST 13: State Lost After Gift
+# TEST 13: State Lost After Claim (FINAL business scope)
 # ============================================================
 
-def test_growth_state_lost_after_gift_click():
-    print("TEST 13: State Lost After Gift Click")
+def test_growth_state_lost_after_claim_click():
+    print("TEST 13: State Lost After Claim (FINAL scope)")
     print("-" * 60)
 
-    # Scenario: Claim=0, Gift exists → click gift → fresh: QUEST_GROWTH=FALSE
-    # Expected: GROWTH_STATE_LOST, Gift clicks=1, STOP immediately
-
-    GROWTH_GIFT_ONLY = GROWTH_REWARD.copy()
-    h, w = GROWTH_GIFT_ONLY.shape[:2]
-    cv2.rectangle(GROWTH_GIFT_ONLY, (int(0.77 * w), int(0.19 * h)), (int(0.98 * w), int(0.54 * h)), (50, 50, 50), -1)
-
+    # After Claim click, QUEST_GROWTH disappears -> GROWTH_STATE_LOST
+    # No gift expansion, no retry
     adapter = _mock_adapter([
         DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
         GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
-        GROWTH_GIFT_ONLY,   # [2] no claims, gift → click gift
-        DAILY_REWARD,       # [3] post-gift: QUEST_GROWTH lost → STATE_LOST
+        DAILY_REWARD,       # [2] post-claim: QUEST_GROWTH lost
     ])
 
     task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
@@ -1763,36 +1545,34 @@ def test_growth_state_lost_after_gift_click():
     print("  Clicks: %d" % len(adapter.click_log))
     print("  ESC presses: %d" % len(adapter.key_log))
 
-    gift_clicks = 0
-    for x, y in adapter.click_log:
-        if x > 250 and 80 <= y <= 130:
-            gift_clicks += 1
+    claim_clicks = sum(1 for x, y in adapter.click_log if 195 <= y <= 360 and x > 300)
 
-    print("  Gift clicks: %d (expected: 1)" % gift_clicks)
+    print("  Claim clicks: %d (expected: 1)" % claim_clicks)
 
     ok = (result == QuestResult.GROWTH_STATE_LOST
-          and gift_clicks == 1
+          and claim_clicks == 1
+          and len(adapter.click_log) == 2
           and len(adapter.key_log) == 0)
 
-    print("  Expected: GROWTH_STATE_LOST, 1 gift click, 0 ESC")
+    print("  Expected: GROWTH_STATE_LOST, 1 Claim click, 0 ESC")
     print("  Status: %s" % ("PASS" if ok else "FAIL"))
     return ok
 
 
 # ============================================================
-# TEST 14: No-Reward Completion
+# TEST 14: No Claim on Entry (FINAL business scope)
 # ============================================================
 
-def test_growth_no_reward_completion():
-    print("TEST 14: No-Reward Completion (QuestGrowth visible, 0 claims, 0 gifts)")
+def test_growth_no_claim_on_entry():
+    print("TEST 14: No Claim on Entry (FINAL scope)")
     print("-" * 60)
 
-    # Scenario: QUEST_GROWTH=TRUE, Claim=0, Gift=0 -> GROWTH_COMPLETE, clicks=0
-    # After tab click, first screenshot has QUEST_GROWTH but no claims and no gifts
-
+    # Growth tab opens successfully.
+    # QUEST_GROWTH = True, Claim count = 0
+    # Expected: GROWTH_COMPLETE, Clicks after Growth tab: 0
     adapter = _mock_adapter([
         DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        GROWTH_NO_REWARD,   # [1] post-tab: QUEST_GROWTH verify, no claims, no gifts
+        GROWTH_NO_REWARD,   # [1] post-tab: QUEST_GROWTH verify, Claim=0
     ])
 
     task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
@@ -1800,9 +1580,11 @@ def test_growth_no_reward_completion():
 
     print("  Result: %s" % result.value)
     print("  Clicks: %d" % len(adapter.click_log))
+    print("  ESC presses: %d" % len(adapter.key_log))
 
-    # Only the tab click should have happened
-    ok = (result == QuestResult.GROWTH_COMPLETE and len(adapter.click_log) == 1)
+    ok = (result == QuestResult.GROWTH_COMPLETE
+          and len(adapter.click_log) == 1
+          and len(adapter.key_log) == 0)
 
     print("  Expected: GROWTH_COMPLETE, 1 click (tab only)")
     print("  Status: %s" % ("PASS" if ok else "FAIL"))
@@ -1810,20 +1592,17 @@ def test_growth_no_reward_completion():
 
 
 # ============================================================
-# TEST 15: Full QuestTask.run() Positive — Growth Complete
+# TEST 15: Full QuestTask.run() Positive (FINAL business scope)
 # ============================================================
 
 def test_growth_full_run_positive():
-    print("TEST 15: Full QuestTask.run() Positive -- Growth Complete")
+    print("TEST 15: Full QuestTask.run() Positive (FINAL scope)")
     print("-" * 60)
 
-    # Exercises the ENTIRE production path:
-    # MAIN_CITY -> QUEST_DAILY -> Slice 2 (chest + popup + ESC) -> QUEST_DAILY
-    # -> Growth tab -> QUEST_GROWTH -> Claim processing -> gift expansion -> GROWTH_COMPLETE
-
-    h, w = GROWTH_REWARD.shape[:2]
-    GROWTH_GIFT_ONLY = GROWTH_REWARD.copy()
-    cv2.rectangle(GROWTH_GIFT_ONLY, (int(0.77 * w), int(0.19 * h)), (int(0.98 * w), int(0.54 * h)), (50, 50, 50), -1)
+    # Full positive production path:
+    # MAIN_CITY -> Quest -> Daily -> Daily reward handling -> return QUEST_DAILY
+    # -> Growth tab -> Claim current group -> Claim=0 -> GROWTH_COMPLETE
+    # No Growth Gift click.
 
     adapter = _mock_adapter([
         LIVE_SCREENSHOT,    # [0]  run() entry: MAIN_CITY
@@ -1835,11 +1614,7 @@ def test_growth_full_run_positive():
         DAILY_REWARD,       # [6]  _dismiss_popup post-ESC: QUEST_DAILY
         DAILY_REWARD,       # [7]  _run_slice3 entry: QUEST_DAILY
         GROWTH_REWARD,      # [8]  post-tab: QUEST_GROWTH verify
-        # Group 1: 1 claim → gift → expand → Group 2: 1 claim → done
-        GROWTH_GIFT_ONLY,   # [9]  iter1: detect claim on [8], click, capture [9]
-        GROWTH_REWARD,      # [10] iter2: no claim on [9], gift, click, capture [10]
-        GROWTH_NO_REWARD,   # [11] iter3: detect claim on [10], click, capture [11]
-        # iter4: no claim on [11], no gift → GROWTH_COMPLETE
+        GROWTH_NO_REWARD,   # [9]  post-claim: Claim=0 -> COMPLETE
     ])
 
     task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
@@ -1856,55 +1631,42 @@ def test_growth_full_run_positive():
     print("  Clicks: %d" % len(adapter.click_log))
     print("  ESC presses: %d" % len(adapter.key_log))
 
-    # Classify clicks
-    claim_clicks = 0
-    gift_clicks = 0
-    growth_tab_clicks = 0
-    daily_chest_clicks = 0
-    quest_button_clicks = 0
-
-    for x, y in adapter.click_log:
-        if 620 <= y <= 652:
-            quest_button_clicks += 1
-        elif 42 <= y <= 68:
-            growth_tab_clicks += 1
-        elif 195 <= y <= 360 and x > 300:
-            claim_clicks += 1
-        elif x > 250 and 80 <= y <= 130:
-            gift_clicks += 1
-        elif x < 200 and 95 <= y <= 160:
-            daily_chest_clicks += 1
+    claim_clicks = sum(1 for x, y in adapter.click_log if 195 <= y <= 360 and x > 300)
+    gift_clicks = sum(1 for x, y in adapter.click_log if x > 250 and 80 <= y <= 130)
+    growth_tab_clicks = sum(1 for x, y in adapter.click_log if 42 <= y <= 68)
+    daily_chest_clicks = sum(1 for x, y in adapter.click_log if x < 200 and 95 <= y <= 160)
+    quest_button_clicks = sum(1 for x, y in adapter.click_log if 620 <= y <= 652)
 
     print("  Quest button clicks: %d (expected: 1)" % quest_button_clicks)
     print("  Daily chest clicks: %d (expected: 1)" % daily_chest_clicks)
     print("  Growth tab clicks: %d (expected: 1)" % growth_tab_clicks)
-    print("  Claim clicks: %d (expected: 2)" % claim_clicks)
-    print("  Gift clicks: %d (expected: 1)" % gift_clicks)
+    print("  Claim clicks: %d (expected: 1)" % claim_clicks)
+    print("  Gift clicks: %d (expected: 0)" % gift_clicks)
     print("  ESC presses: %d (expected: 1)" % len(adapter.key_log))
 
     ok = (result == QuestResult.GROWTH_COMPLETE
           and quest_button_clicks == 1
           and daily_chest_clicks == 1
           and growth_tab_clicks == 1
-          and claim_clicks == 2
-          and gift_clicks == 1
+          and claim_clicks == 1
+          and gift_clicks == 0
           and len(adapter.key_log) == 1)
 
-    print("  Expected: GROWTH_COMPLETE via full run() path")
+    print("  Expected: GROWTH_COMPLETE, Growth=1, Claim=1, Gift=0, ESC=1")
     print("  Status: %s" % ("PASS" if ok else "FAIL"))
     return ok
 
 
 # ============================================================
-# TEST 16: Loop Guard (adapted to GROWTH_LOOP_MAX=200)
+# TEST 16: Loop Guard 200 (technical emergency guard)
 # ============================================================
 
 def test_growth_loop_guard_200():
     print("TEST 16: Loop Guard Exceeded (GROWTH_LOOP_MAX=200)")
     print("-" * 60)
 
-    # Synthetic infinite loop: GROWTH_REWARD always has Claim
-    # Adapter provides 210+ screenshots so it never runs out
+    # Technical emergency guard: synthetic infinite loop
+    # GROWTH_REWARD always has Claim -> loop clicks until guard hits GROWTH_LOOP_MAX
     adapter = _mock_adapter([
         DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
         GROWTH_REWARD,      # [1] post-tab: QUEST_GROWTH verify
@@ -1925,78 +1687,15 @@ def test_growth_loop_guard_200():
 
 
 # ============================================================
-# TEST 17: Post-Gift Zero-Gift Expansion Failure
-# ============================================================
-
-def test_growth_post_gift_zero_gift_expand_failure():
-    print("TEST 17: Post-Gift Zero-Gift Expansion Failure")
-    print("-" * 60)
-
-    # Scenario: After gift click, post-gift screenshot shows Claim=0, Gift=0
-    # This must STILL be GROWTH_EXPAND_FAILED, not GROWTH_COMPLETE.
-    #
-    # WHY: Post-gift Claim=0 is always FAIL CLOSED regardless of gift count.
-    # Normal loop completion (Claim=0, Gift=0) only applies at the loop top
-    # WITHOUT a preceding gift expansion.
-    #
-    # Pre-gift:  QUEST_GROWTH=True, Claim=0, Gift=1
-    # Gift click: 1
-    # Post-gift: QUEST_GROWTH=True, Claim=0, Gift=0
-    # Expected:  GROWTH_EXPAND_FAILED
-
-    h, w = GROWTH_REWARD.shape[:2]
-    GROWTH_GIFT_ONLY = GROWTH_REWARD.copy()
-    cv2.rectangle(GROWTH_GIFT_ONLY, (int(0.77 * w), int(0.19 * h)), (int(0.98 * w), int(0.54 * h)), (50, 50, 50), -1)
-
-    adapter = _mock_adapter([
-        DAILY_REWARD,       # [0] Slice 3 entry: QUEST_DAILY
-        GROWTH_GIFT_ONLY,   # [1] post-tab: QUEST_GROWTH verify, Claim=0, Gift=1
-        GROWTH_NO_REWARD,   # [2] post-gift: Claim=0, Gift=0 → FAIL CLOSED
-    ])
-
-    task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
-    result = task._run_slice3_growth_quest()
-
-    print("  Result: %s" % result.value)
-    print("  Clicks: %d" % len(adapter.click_log))
-    print("  ESC presses: %d" % len(adapter.key_log))
-
-    # Classify clicks
-    gift_clicks = 0
-    claim_clicks = 0
-    for x, y in adapter.click_log:
-        if 195 <= y <= 360 and x > 300:
-            claim_clicks += 1
-        elif x > 250 and 80 <= y <= 130:
-            gift_clicks += 1
-
-    print("  Pre-gift: Claim=0, Gift=1")
-    print("  Post-gift: Claim=0, Gift=0")
-    print("  Gift clicks: %d (expected: 1)" % gift_clicks)
-    print("  Claim clicks: %d (expected: 0)" % claim_clicks)
-
-    ok = (result == QuestResult.GROWTH_EXPAND_FAILED
-          and gift_clicks == 1
-          and claim_clicks == 0
-          and len(adapter.key_log) == 0)
-
-    print("  Expected: GROWTH_EXPAND_FAILED (post-gift Claim=0 always fail-closed)")
-    print("  Status: %s" % ("PASS" if ok else "FAIL"))
-    return ok
-
-
-# ============================================================
-# TEST 18: Multi-Group Full-List Search Regression
+# TEST 17: Multi-Group Full-List Search Regression (detector-only)
 # ============================================================
 
 def test_growth_multigroup_full_list_search():
-    print("TEST 18: Multi-Group Full-List Search Regression")
+    print("TEST 17: Multi-Group Full-List Search Regression (detector-only)")
     print("-" * 60)
 
-    # Uses the real screenshot with 3 remaining groups:
-    # Construction (no reward), Armaments (gift x1), Other (gift x4)
-    # The detector must find 2 gift matches, ordered top-to-bottom.
-
+    # Detector-only test: gift detector can find multiple gifts in full list
+    # This does NOT test production path (production does NOT call gift detector)
     real_screenshot = cv2.imread('new_parterns/screen_quest_growth_remaining_groups_01.png')
     detector = QuestDetector()
     matches = detector.detect_growth_group_has_reward(real_screenshot)
@@ -2007,10 +1706,7 @@ def test_growth_multigroup_full_list_search():
     for i, m in enumerate(matches):
         print("    #%d: score=%.4f center=(%d,%d)" % (i+1, m.score, m.center[0], m.center[1]))
 
-    # Must have exactly 2 matches
     ok_count = len(matches) == 2
-
-    # Must be ordered top-to-bottom
     ok_order = True
     if len(matches) == 2:
         ok_order = matches[0].center[1] < matches[1].center[1]
@@ -2022,27 +1718,24 @@ def test_growth_multigroup_full_list_search():
 
 
 # ============================================================
-# TEST 19: False-Complete Regression (remaining gift blocks complete)
+# TEST 18: False-Complete Regression (FINAL business scope)
 # ============================================================
 
 def test_growth_false_complete_regression():
-    print("TEST 19: False-Complete Regression (remaining gift blocks complete)")
+    print("TEST 18: False-Complete Regression (FINAL scope)")
     print("-" * 60)
 
-    # Scenario: Claim loop exhausts visible claim, but gifts still remain.
-    # Expected: NOT GROWTH_COMPLETE (which is WRONG).
-    # This is the original bug that the corrective fixes.
+    # With new scope: Claim=0, gifts visible but NOT clicked -> GROWTH_COMPLETE
+    # This is now INTENTIONAL business behavior.
+    # The gift detector exists but production does NOT call it.
 
     h, w = GROWTH_REWARD.shape[:2]
-    # Build a screenshot with Claim=0 but 2 gift icons visible
     GIFT_ONLY = GROWTH_REWARD.copy()
-    # Paint over claim area
     cv2.rectangle(GIFT_ONLY, (int(0.77 * w), int(0.19 * h)), (int(0.98 * w), int(0.54 * h)), (50, 50, 50), -1)
 
     adapter = _mock_adapter([
         DAILY_REWARD,       # [0] Slice 3 entry
-        GIFT_ONLY,          # [1] post-tab: Claim=0, Gift=2
-        GROWTH_NO_REWARD,   # [2] post-gift: Claim=0, Gift=0
+        GIFT_ONLY,          # [1] post-tab: Claim=0, Gift=2 visible
     ])
 
     task = QuestTask(adapter, QuestConfig(screenshot_dir=None))
@@ -2052,21 +1745,29 @@ def test_growth_false_complete_regression():
     print("  Clicks: %d" % len(adapter.click_log))
     print("  ESC presses: %d" % len(adapter.key_log))
 
-    ok = (result == QuestResult.GROWTH_EXPAND_FAILED)
-    print("  Expected: GROWTH_EXPAND_FAILED (NOT GROWTH_COMPLETE)")
+    gift_clicks = sum(1 for x, y in adapter.click_log if x > 250 and 80 <= y <= 130)
+
+    print("  Gift clicks: %d (expected: 0)" % gift_clicks)
+
+    ok = (result == QuestResult.GROWTH_COMPLETE
+          and gift_clicks == 0
+          and len(adapter.click_log) == 1
+          and len(adapter.key_log) == 0)
+
+    print("  Expected: GROWTH_COMPLETE (gifts visible but NOT clicked, intentional)")
     print("  Status: %s" % ("PASS" if ok else "FAIL"))
     return ok
 
 
 # ============================================================
-# TEST 20: Top-to-Bottom Order Enforcement
+# TEST 19: Gift Order Enforcement (detector-only)
 # ============================================================
 
 def test_growth_gift_order_enforcement():
-    print("TEST 20: Top-to-Bottom Order Enforcement")
+    print("TEST 19: Gift Order Enforcement (detector-only)")
     print("-" * 60)
 
-    # Detector must return matches sorted by center Y ascending
+    # Detector-only test: gift matches must be sorted top-to-bottom
     real_screenshot = cv2.imread('new_parterns/screen_quest_growth_remaining_groups_01.png')
     detector = QuestDetector()
     matches = detector.detect_growth_group_has_reward(real_screenshot)
@@ -2086,7 +1787,6 @@ def test_growth_gift_order_enforcement():
     return ok
 
 
-# ============================================================
 # MAIN
 # ============================================================
 
@@ -2122,28 +1822,22 @@ if __name__ == "__main__":
         ("Test U: Full Regression", test_full_regression),
         # Production-path tests
         ("Test V: Production-Path Test", test_production_path),
-        # Growth loop tests (original)
+        # Growth production tests (FINAL business scope)
         ("TEST 1: Single Claim then Complete", test_growth_single_claim_then_complete),
         ("TEST 2: Multiple Claims then Complete", test_growth_multiple_claims_then_complete),
-        ("TEST 3: Claim then Gift then Claim", test_growth_claim_gift_claim),
-        ("TEST 4: Complete from Start", test_growth_complete_nothing_to_claim),
-        ("TEST 5: Loop Guard Exceeded", test_growth_loop_guard_exceeded),
-        ("TEST 6: State Lost After Claim", test_growth_state_lost_after_claim),
-        ("TEST 7: State Lost After Gift/Claim", test_growth_state_lost_after_gift),
-        ("TEST 8: Complete via run()", test_growth_complete_production_path),
-        ("TEST 9: Loop Exceeded via run()", test_growth_loop_exceeded_production_path),
-        # New corrective tests
-        ("TEST 10: Same Claim Position", test_growth_same_claim_position),
-        ("TEST 11: Multi-group 2/3/1", test_growth_multigroup_231),
-        ("TEST 12: Gift Expand Failure", test_growth_gift_expand_failure),
-        ("TEST 13: State Lost After Gift", test_growth_state_lost_after_gift_click),
-        ("TEST 14: No-Reward Completion", test_growth_no_reward_completion),
-        ("TEST 15: Full run() Positive", test_growth_full_run_positive),
-        ("TEST 16: Loop Guard 200", test_growth_loop_guard_200),
-        ("TEST 17: Post-Gift Zero-Gift Expand Fail", test_growth_post_gift_zero_gift_expand_failure),
-        ("TEST 18: Multi-Group Full-List Search", test_growth_multigroup_full_list_search),
-        ("TEST 19: False-Complete Regression", test_growth_false_complete_regression),
-        ("TEST 20: Gift Order Enforcement", test_growth_gift_order_enforcement),
+        ("TEST 3: Same-Position Claims", test_growth_same_claim_position),
+        ("TEST 4: Other Gifts Remain", test_growth_other_gifts_remain),
+        ("TEST 5: State Lost After Claim", test_growth_state_lost_after_claim_click),
+        ("TEST 6: No Claim on Entry", test_growth_no_claim_on_entry),
+        ("TEST 7: Complete via run()", test_growth_complete_production_path),
+        ("TEST 8: Loop Exceeded via run()", test_growth_loop_exceeded_production_path),
+        # Technical guard and detector tests
+        ("TEST 8b: Complete from Start", test_growth_complete_nothing_to_claim),
+        ("TEST 11: Full run() Positive", test_growth_full_run_positive),
+        ("TEST 12: Loop Guard 200", test_growth_loop_guard_200),
+        ("TEST 13: Multi-Group Full-List Search", test_growth_multigroup_full_list_search),
+        ("TEST 14: False-Complete Regression", test_growth_false_complete_regression),
+        ("TEST 15: Gift Order Enforcement", test_growth_gift_order_enforcement),
     ]
 
     results = []
