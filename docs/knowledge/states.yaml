@@ -355,7 +355,7 @@ states:
       - MONSTER_SEARCH_BASE
     possible_next_states:
       - WORLD_MAP_READY
-      - "MONSTER_ACTION_MENU (unresolved candidate / pending worker review in Slice 2)"
+      - MONSTER_ATTACK_MENU
     false_positive_constraints: >
       Yellow pointer can be obscured by world map terrain; template matching focuses on pointer ROI.
     implementation_symbols:
@@ -366,8 +366,36 @@ states:
     evidence:
       - "monster_task.py:45, 102"
       - "patterns/Monster/frame_monster_search_found.png"
-    open_questions:
-      - "Slice 2 attack/rally dispatch execution pending worker review."
+    open_questions: []
+
+  MONSTER_ATTACK_MENU:
+    canonical_name: MONSTER_ATTACK_MENU
+    definition: >
+      Monster Action / Battle Reward popup card opened after clicking a located monster
+      entity on the world map, displaying monster details, rewards, and the Attack button.
+    status: DRAFT
+    task_owners:
+      - MonsterTask
+    detection:
+      method: "Template matching on patterns/Monster/monster_attack_button.png (score <= 0.15)"
+    required_landmarks:
+      - MONSTER_ATTACK_BUTTON
+    valid_predecessors:
+      - MONSTER_SEARCH_FOUND
+    possible_next_states:
+      - GATHER_FORMATION
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Rejects clicks below the button bottom edge (y > 450); verified blue button ROI is [147..252]x[426..449].
+    implementation_symbols:
+      - "live_validation_monster_attack.py: detect_monster_attack_button"
+    supporting_tests:
+      - test_live_validation_monster_attack.py
+    evidence:
+      - "live_validation_monster_attack.py:320-343, 510-563"
+      - "patterns/Monster/monster_attack_button.png"
+      - "debug/monster_attack/step1_monster_clicked.png"
+    open_questions: []
 
   MAIL_SCREEN:
     canonical_name: MAIL_SCREEN
