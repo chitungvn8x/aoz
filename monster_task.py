@@ -28,6 +28,9 @@ from gather_task import GatherFrame, GameState
 # Shared formation troop ratio utility
 from formation_ratio import calculate_fleet_ratio, apply_formation_ratio
 
+# Dedicated fleet tracking module
+from fleet_tracker import FleetTracker
+
 
 class MonsterResult(Enum):
     """Terminal results for the Monster task."""
@@ -40,6 +43,8 @@ class MonsterResult(Enum):
     UNKNOWN_STATE = "UNKNOWN_STATE"
     INVALID_LEVEL = "INVALID_LEVEL"
     MAIN_CITY_UNREACHABLE = "MAIN_CITY_UNREACHABLE"
+    OUT_OF_MOBILITY = "OUT_OF_MOBILITY"
+    QUEUE_FULL = "QUEUE_FULL"
 
 
 class MonsterGameState(Enum):
@@ -53,6 +58,8 @@ class MonsterGameState(Enum):
     FORMATION_SCREEN = "FORMATION_SCREEN"
     MONSTER_MARCHING = "MONSTER_MARCHING"
     UNKNOWN = "UNKNOWN"
+    QUEUE_FULL = "QUEUE_FULL"
+    OUT_OF_MOBILITY = "OUT_OF_MOBILITY"
 
 
 @dataclass
@@ -65,6 +72,13 @@ class MonsterConfig:
     poll_interval: float = 3.0
     max_dispatches: int = 1
     fleet_count: Optional[int] = None  # None/1=full troops; 2-10=split ratio 100/N%
+
+
+@dataclass
+class MonsterLoopResult:
+    """Result returned by Monster multi-dispatch loop."""
+    total_dispatches: int
+    terminal_reason: MonsterResult
 
 
 class MonsterTask:
@@ -136,6 +150,30 @@ class MonsterTask:
             self.no_troops_frame = GatherFrame("no_troops_available")
         except FileNotFoundError as e:
             print(f"[MonsterTask] Warning: Could not load no_troops_available frame: {e}")
+
+        # Load queue full frame
+        try:
+            self.frames["queue_full"] = GatherFrame("queue_full")
+        except FileNotFoundError as e:
+            print(f"[MonsterTask] Warning: Could not load queue_full frame: {e}")
+
+        # Load toast banner template (for out of mobility detection)
+        self.toast_template = None
+        toast_path = os.path.join("patterns", "Monster", "toast_exact.png")
+        if not os.path.exists(toast_path):
+            toast_path = os.path.join("patterns", "Monster", "toast_not_enough_mobility.png")
+        if os.path.exists(toast_path):
+            self.toast_template = cv2.imread(toast_path)
+            if self.toast_template is not None:
+                print(f"[MonsterTask] Loaded toast template: {self.toast_template.shape[1]}x{self.toast_template.shape[0]}")
+
+        # Load wheel icon template
+        self.wheel_template = None
+        wheel_path = os.path.join("patterns", "Monster", "wheel_icon_exact.png")
+        if os.path.exists(wheel_path):
+            self.wheel_template = cv2.imread(wheel_path)
+            if self.wheel_template is not None:
+                print(f"[MonsterTask] Loaded wheel template: {self.wheel_template.shape[1]}x{self.wheel_template.shape[0]}")
 
         # Attack button template path
         self.attack_button_path = os.path.join("patterns", "Monster", "monster_attack_button.png")
@@ -353,6 +391,69 @@ class MonsterTask:
                 return found, state
 
         return False, state
+
+    def _detect_out_of_mobility(self, screenshot: np.ndarray) -> Tuple[bool, str]:
+        """Detect out of mobility via toast banner or formation screen header reading.
+
+        Returns:
+            (detected: bool, reason: str)
+            reasons: "toast", "mobility_under_10", "ok", "not_detected"
+        """
+        # Method A: Toast banner check
+        if self.toast_template is not None:
+            # Region y: [130, 270], x: [120, 280]
+            roi_toast = screenshot[130:270, 120:280]
+            if (roi_toast.shape[0] >= self.toast_template.shape[0] and
+                    roi_toast.shape[1] >= self.toast_template.shape[1]):
+                res = cv2.matchTemplate(roi_toast, self.toast_template, cv2.TM_SQDIFF_NORMED)
+                min_val, _, _, _ = cv2.minMaxLoc(res)
+                if min_val <= 0.15:
+                    return True, "toast"
+
+        # Method B: Formation screen mobility metric (< 10)
+        # Region y: [64, 92], x: [260, 315]
+        roi_header = screenshot[64:92, 260:315]
+        if roi_header.size > 0:
+            B = roi_header[:, :, 0]
+            G = roi_header[:, :, 1]
+            R = roi_header[:, :, 2]
+            blue_mask = (B > 160) & (R < 100) & (G < 100)
+            col_sums = np.sum(blue_mask, axis=0)
+            if np.any(col_sums > 0):
+                # Text formatted as <cost>/<remaining>, slash is around x=280..284
+                # ROI starts at x=260, so x=285 is relative index 25
+                indices_after_slash = np.where(col_sums[25:] > 0)[0]
+                if len(indices_after_slash) > 0:
+                    max_x_rel = indices_after_slash[-1] + 25
+                    max_x = 260 + max_x_rel
+                    if max_x < 293:
+                        return True, "mobility_under_10"
+                    else:
+                        return False, "ok"
+                return True, "mobility_under_10"
+
+        return False, "not_detected"
+
+    def _detect_queue_full(self, screenshot: np.ndarray) -> bool:
+        """Detect Queue Full popup dialog using GatherFrame."""
+        if "queue_full" in self.frames and self.frames["queue_full"] is not None:
+            detected, _ = self.frames["queue_full"].detect(screenshot)
+            return bool(detected)
+        return False
+
+    def _handle_queue_full(self) -> MonsterResult:
+        """Handle Queue Full dialog by pressing ESC and recovering to WORLD_MAP_READY."""
+        print("[MonsterTask] Handling QUEUE_FULL: pressing ESC")
+        self._press_esc()
+        recovered, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=5.0)
+        if not recovered:
+            print("[MonsterTask] Not recovered to WORLD_MAP_READY after ESC. Clicking top-left safe corner (10, 10).")
+            self.adapter.click(10, 10)
+            time.sleep(0.5)
+            recovered, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=5.0)
+            if not recovered:
+                self._ensure_world_map()
+        return MonsterResult.QUEUE_FULL
 
     def _open_resource_search(self):
         """Open Resource Search from World Map Ready.
@@ -737,7 +838,7 @@ class MonsterTask:
             time.sleep(poll_interval)
         return False
 
-    def _handle_attack_and_march(self) -> MonsterResult:
+    def _handle_attack_and_march(self, wait_march: bool = True) -> MonsterResult:
         """
         Execute full attack, formation verification, set out, and march monitoring to completion.
         """
@@ -787,24 +888,38 @@ class MonsterTask:
         # 4. Click Attack Button
         print(f"[MonsterTask] Clicking Attack button at ({atk_cx}, {atk_cy})")
         self.adapter.click(atk_cx, atk_cy)
-        time.sleep(1.5)
 
-        # 5. Formation Screen Verification
+        # 5. Formation Screen Verification / Queue Full Check
         start_form = time.time()
         form_matched = False
         set_out_center = None
+        sc = None
         while time.time() - start_form < 4.0:
             sc = self._capture_screenshot()
+            if self._detect_queue_full(sc):
+                print("[MonsterTask] QUEUE_FULL detected after Attack.")
+                return self._handle_queue_full()
             form_matched, form_score, set_out_center = self._detect_formation_screen(sc)
             if form_matched:
                 break
             time.sleep(0.3)
 
         if not form_matched or not set_out_center:
+            if sc is not None and self._detect_queue_full(sc):
+                print("[MonsterTask] QUEUE_FULL detected after Attack.")
+                return self._handle_queue_full()
             print("[MonsterTask] Formation screen not detected. Aborting.")
             self._press_esc()
             self._ensure_world_map()
             return MonsterResult.TRANSITION_FAILED
+
+        # 5b. Out of Mobility Check on Formation Screen
+        oom_detected, oom_reason = self._detect_out_of_mobility(sc)
+        if oom_detected:
+            print(f"[MonsterTask] OUT_OF_MOBILITY detected ({oom_reason}). Aborting.")
+            self._press_esc()
+            self._ensure_world_map()
+            return MonsterResult.OUT_OF_MOBILITY
 
         # 6. Check NO_TROOPS_AVAILABLE
         if self.no_troops_frame:
@@ -843,14 +958,22 @@ class MonsterTask:
         # 8. Click Set Out
         print(f"[MonsterTask] Clicking Set Out at {set_out_center}")
         self._click_set_out(set_out_center)
-        time.sleep(2.0)
 
-
-        # 8. Verify Dispatch Transition
+        # 8b. Verify Dispatch Transition & Queue Full / Out of Mobility Guards
         start_disp = time.time()
         dispatched = False
         while time.time() - start_disp < 10.0:
             sc = self._capture_screenshot()
+            if self._detect_queue_full(sc):
+                print("[MonsterTask] QUEUE_FULL detected after Set Out.")
+                return self._handle_queue_full()
+            oom_detected, oom_reason = self._detect_out_of_mobility(sc)
+            if oom_detected:
+                print(f"[MonsterTask] OUT_OF_MOBILITY detected after Set Out ({oom_reason}). Aborting.")
+                self._press_esc()
+                self._ensure_world_map()
+                return MonsterResult.OUT_OF_MOBILITY
+
             st, _ = self._detect_state(sc)
             radar_m, _ = self.frames["world_map_ready"].detect(sc) if "world_map_ready" in self.frames else (False, 1.0)
             if st == MonsterGameState.WORLD_MAP_READY or radar_m:
@@ -863,6 +986,11 @@ class MonsterTask:
             self._press_esc()
             self._ensure_world_map()
             return MonsterResult.TRANSITION_FAILED
+
+        if not wait_march:
+            print("[MonsterTask] Fleet dispatched successfully. Returning immediately (wait_march=False).")
+            self.last_world_state = MonsterGameState.WORLD_MAP_READY
+            return MonsterResult.SUCCESS
 
         # 9. Wait for March Completion
         march_timeout = getattr(self.config, "march_timeout", 120.0)
@@ -882,9 +1010,13 @@ class MonsterTask:
         else:
             return MonsterResult.TRANSITION_FAILED
 
-    def run(self) -> MonsterResult:
+    def run(self, wait_march: bool = True) -> MonsterResult:
         """
         Run the complete Monster attack task.
+
+        Args:
+            wait_march: If True, waits for march round-trip completion (standard run).
+                        If False, returns SUCCESS as soon as fleet dispatch is verified.
 
         Returns:
             MonsterResult indicating the outcome
@@ -955,7 +1087,7 @@ class MonsterTask:
                 self.last_world_state = MonsterGameState.MONSTER_SEARCH_FOUND
                 if getattr(self.config, "search_only", False):
                     return MonsterResult.FOUND
-                return self._handle_attack_and_march()
+                return self._handle_attack_and_march(wait_march=wait_march)
 
             # Not found at this level
             print(f"[MonsterTask] Not found at level {self.current_level}")
@@ -983,3 +1115,66 @@ class MonsterTask:
         # Should not reach here
         self.last_world_state = MonsterGameState.UNKNOWN
         return MonsterResult.UNKNOWN_STATE
+
+    def run_dispatch(self) -> MonsterResult:
+        """
+        Execute single search -> attack -> formation -> set out -> dispatch verification.
+
+        Returns MonsterResult.SUCCESS immediately when fleet has set out without waiting for march return.
+        """
+        return self.run(wait_march=False)
+
+    def run_loop(self, max_dispatches: Optional[int] = None) -> MonsterLoopResult:
+        """
+        Coordinate the multi-dispatch monster attack loop.
+
+        Runs repeated dispatches until:
+        - max_dispatches reached (returns SUCCESS)
+        - OUT_OF_MOBILITY encountered (stops immediately)
+        - QUEUE_FULL or NO_TROOPS: waits for active fleet return via FleetTracker; if returned, resumes loop
+        - Unrecoverable error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.): stops and returns terminal reason
+        """
+        limit = max_dispatches if max_dispatches is not None else getattr(self.config, 'max_dispatches', None)
+        fleet_count = getattr(self.config, 'fleet_count', None)
+        tracker = getattr(self, 'fleet_tracker', None) or FleetTracker()
+        dispatch_count = 0
+
+        while True:
+            if limit is not None and dispatch_count >= limit:
+                return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.SUCCESS)
+
+            if fleet_count is not None:
+                self.current_fleet_index = (dispatch_count % fleet_count) + 1
+
+            result = self.run_dispatch()
+
+            if result == MonsterResult.OUT_OF_MOBILITY:
+                print(f"[MonsterLoop] Out of mobility after {dispatch_count} dispatches.")
+                return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+
+            elif result in (MonsterResult.QUEUE_FULL, MonsterResult.NO_TROOPS):
+                print(f"[MonsterLoop] {result.value}: Checking active fleets...")
+                sc = self._capture_screenshot()
+                active = tracker.count_active_fleets(sc)
+                if active > 0:
+                    print(f"[MonsterLoop] Waiting for at least 1 of {active} active fleets to return...")
+                    timeout = getattr(self.config, 'march_timeout', 180.0)
+                    returned, remaining = tracker.wait_for_fleet_return(self.adapter, initial_count=active, timeout=timeout)
+                    if returned:
+                        print(f"[MonsterLoop] Fleet returned! Active fleets now {remaining}. Continuing loop.")
+                        continue
+                    else:
+                        print("[MonsterLoop] Timeout waiting for fleet return.")
+                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+                else:
+                    print(f"[MonsterLoop] Zero active fleets and {result.value}. Ending loop.")
+                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+
+            elif result == MonsterResult.SUCCESS:
+                dispatch_count += 1
+                print(f"[MonsterLoop] Dispatch #{dispatch_count} complete.")
+                time.sleep(1.0)
+
+            else:
+                # Terminal error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.)
+                return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
