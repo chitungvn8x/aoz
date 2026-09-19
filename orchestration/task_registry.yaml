@@ -1590,11 +1590,11 @@ tasks:
     schema_version: "1.0.0"
     task_id: MONSTER-E2E-SLICE5-001
     title: "MonsterTask End-to-End Happy Path Consolidation (MAIN_CITY -> WORLD_MAP -> SEARCH -> ATTACK -> FORMATION -> MARCH -> WORLD_MAP_READY)"
-    state: READY_FOR_IMPLEMENTATION
+    state: READY_FOR_INTEGRATION
     resume_state: null
     priority: HIGH
     created_at: "2026-09-19T04:03:00Z"
-    updated_at: "2026-09-19T04:03:00Z"
+    updated_at: "2026-09-19T04:43:00Z"
     manager: aoz-manager
     worker: aoz-monster-worker
     objective: "Consolidate all battle-tested logic from Slices 1 through 4 into MonsterTask.run() in monster_task.py, enabling a single unified call to execute the complete monster hunting lifecycle with neutral return recovery, verified via offline test suite and controlled live validation."
@@ -1661,7 +1661,12 @@ tasks:
         - "Fail-closed: if unexpected popups appear, abort and restore WORLD_MAP_READY."
     approvals:
       pending: []
-      granted: []
+      granted:
+        - approval_id: APP-MONSTER-E2E-LIVE-001
+          type: LIVE_TEST_RUN
+          granted_by: user
+          timestamp: "2026-09-19T04:33:30Z"
+          scope: "Execute controlled live validation of MonsterTask.run() (Monster Level 8 hunt and march) on LDPlayer Farm_1"
     landmarks:
       required: []
       confirmed:
@@ -1678,24 +1683,51 @@ tasks:
     shared_locks:
       requested: []
       granted: []
-    live_test: null
+    live_test:
+      session_id: "SESSION-MONSTER-E2E-001"
+      result: PASS
+      duration_sec: 65.52
+      report_ref: "monster_e2e_validation_report.md"
     quality_gates:
-      implementation: PENDING
-      tests: PENDING
-      docs: PENDING
+      implementation: PASS
+      tests: PASS
+      docs: PASS
       application: NOT_APPLICABLE
-      git_preflight: PENDING
+      git_preflight: PASS
       integration: PENDING
       regression: PENDING
-    evidence: []
+    evidence:
+      - type: LIVE_VALIDATION_REPORT
+        ref: "monster_e2e_validation_report.md"
+        summary: "Live validation on Farm_1 completed with 6/8 clicks, 0 swipes, 0 ESCs, 48.1s march round-trip, SUCCESS result, WORLD_MAP_READY restored."
+      - type: UNIT_TEST_SUITE
+        ref: "test_monster_task_e2e.py"
+        summary: "134 unit tests passed (117 test_monster_task.py + 9 test_monster_task_e2e.py + 8 test_live_validation_monster_e2e.py)."
+      - type: GIT_COMMIT
+        ref: "ef18c29"
+        summary: "feat(monster): consolidate Slice 5 happy path into MonsterTask.run() (#MONSTER-E2E-SLICE5-001)"
     doc_delta:
-      concepts: []
-      states: []
-      actions: []
-      landmarks: []
+      concepts:
+        - MONSTER_TASK_E2E
+      states:
+        - MONSTER_SEARCH_BASE
+        - MONSTER_SEARCH_FOUND
+        - MONSTER_ATTACK_MENU
+        - MONSTER_MARCHING
+      actions:
+        - MONSTER_CLICK_ENTITY
+        - MONSTER_CLICK_ATTACK
+        - MONSTER_DISPATCH_SET_OUT
+        - MONSTER_MONITOR_MARCH_RETURN
+        - MONSTER_TASK_E2E
+      landmarks:
+        - MONSTER_SEARCH_BASE
+        - MONSTER_SEARCH_FOUND
+        - MONSTER_ATTACK_BUTTON
+        - FORMATION_SCREEN
       components: []
       adrs: []
-      summary: "MonsterTask Slice 5 initialized for end-to-end happy path consolidation."
+      summary: "Slice 5 consolidated happy path actions, states, and documentation integrated into canonical knowledge base."
     blockers: []
     history:
       - from_state: NEW
@@ -1715,6 +1747,42 @@ tasks:
         timestamp: "2026-09-19T04:03:20Z"
         actor: aoz-manager
         reason: "Ready for worker implementation."
+        trigger_message_id: null
+      - from_state: READY_FOR_IMPLEMENTATION
+        to_state: IMPLEMENTING
+        timestamp: "2026-09-19T04:04:00Z"
+        actor: aoz-manager
+        reason: "Worker started implementation and tests consolidation."
+        trigger_message_id: null
+      - from_state: IMPLEMENTING
+        to_state: WAITING_APPROVAL
+        timestamp: "2026-09-19T04:14:00Z"
+        actor: aoz-manager
+        reason: "Offline unit tests (134/134) passed. Awaiting User L2 approval for controlled live test run on emulator."
+        trigger_message_id: null
+      - from_state: WAITING_APPROVAL
+        to_state: VALIDATING
+        timestamp: "2026-09-19T04:33:30Z"
+        actor: user
+        reason: "User approved live test run on LDPlayer Farm_1."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: DOC_REVIEW
+        timestamp: "2026-09-19T04:41:00Z"
+        actor: aoz-manager
+        reason: "Live test passed with result SUCCESS. Submitting doc delta."
+        trigger_message_id: null
+      - from_state: DOC_REVIEW
+        to_state: GIT_PREFLIGHT
+        timestamp: "2026-09-19T04:42:00Z"
+        actor: aoz-doc-agent
+        reason: "DOC_CHECK PASS issued. Actions and states verified in knowledge base."
+        trigger_message_id: null
+      - from_state: GIT_PREFLIGHT
+        to_state: READY_FOR_INTEGRATION
+        timestamp: "2026-09-19T04:43:00Z"
+        actor: aoz-git-manager
+        reason: "GIT_PREFLIGHT PASS. Working tree clean, commit ef18c29 verified."
         trigger_message_id: null
     application_contract:
       affected: false

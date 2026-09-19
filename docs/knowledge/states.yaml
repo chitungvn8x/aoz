@@ -817,3 +817,123 @@ states:
       - "patterns/Navigator/frame_event_menu.png"
     open_questions:
       - "Deprecating event_menu as a navigation landmark due to seasonal graphic churn."
+
+  MONSTER_SEARCH_BASE:
+    canonical_name: MONSTER_SEARCH_BASE
+    definition: >
+      Radar search dialog displaying Monster Report tab with level selection input,
+      level increase/decrease buttons, and Go search button.
+    status: ACCEPTED
+    task_owners:
+      - MonsterTask
+    detection:
+      method: "Template matching on Auto-Kill landmark icon"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - MONSTER_SEARCH_BASE
+    valid_from:
+      - WORLD_MAP_READY
+      - RESOURCE_SEARCH_BASE
+    possible_next_states:
+      - MONSTER_SEARCH_FOUND
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Requires Auto-Kill icon detection at normalized score <= 0.15.
+    implementation_symbols:
+      - "monster_task.py: MonsterGameState.MONSTER_SEARCH_BASE"
+      - "monster_task.py: MonsterTask._verify_monster_search_base"
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_task_e2e.py
+    evidence:
+      - "monster_task.py:450-480"
+      - "patterns/Monster/frame_monster_search_base.pickle"
+
+  MONSTER_SEARCH_FOUND:
+    canonical_name: MONSTER_SEARCH_FOUND
+    definition: >
+      World map view centered on target monster following radar scan,
+      marked by the distinctive cyan indicator arrow pointing to the monster.
+    status: ACCEPTED
+    task_owners:
+      - MonsterTask
+    detection:
+      method: "Cyan arrow template match + HSV color filtering"
+      confidence_threshold: "Normalized SQDIFF <= 0.15 and Cyan hue 80-100"
+    required_landmarks:
+      - MONSTER_SEARCH_FOUND
+    valid_from:
+      - MONSTER_SEARCH_BASE
+    possible_next_states:
+      - MONSTER_ATTACK_MENU
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Requires camera settle delay and cyan color confirmation.
+    implementation_symbols:
+      - "monster_task.py: MonsterGameState.MONSTER_SEARCH_FOUND"
+      - "monster_task.py: MonsterTask._detect_cyan_arrow_location"
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_task_e2e.py
+    evidence:
+      - "monster_task.py:620-670"
+      - "patterns/Monster/frame_monster_search_found.pickle"
+
+  MONSTER_ATTACK_MENU:
+    canonical_name: MONSTER_ATTACK_MENU
+    definition: >
+      Monster action popup card showing monster level, type, loot preview,
+      and blue Attack button.
+    status: ACCEPTED
+    task_owners:
+      - MonsterTask
+    detection:
+      method: "Template matching on monster_attack_button.png"
+      confidence_threshold: "Normalized SQDIFF <= 0.15 at center (200, 438)"
+    required_landmarks:
+      - MONSTER_ATTACK_BUTTON
+    valid_from:
+      - MONSTER_SEARCH_FOUND
+    possible_next_states:
+      - FORMATION_SCREEN
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Attack button must appear in center column (x: 180-220, y: 420-460).
+    implementation_symbols:
+      - "monster_task.py: MonsterGameState.MONSTER_ATTACK_MENU"
+      - "monster_task.py: MonsterTask._detect_monster_attack_button"
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_task_e2e.py
+    evidence:
+      - "monster_task.py:690-720"
+      - "patterns/Monster/monster_attack_button.png"
+
+  MONSTER_MARCHING:
+    canonical_name: MONSTER_MARCHING
+    definition: >
+      Active fleet march on world map traveling to target monster, engaging in combat,
+      and returning to city. Monitored until fleet returns and WORLD_MAP_READY is clean.
+    status: ACCEPTED
+    task_owners:
+      - MonsterTask
+    detection:
+      method: "Active march monitoring loop on WORLD_MAP_READY with radar verification"
+      confidence_threshold: "Round-trip timing > 45s and radar present"
+    required_landmarks:
+      - WORLD_MAP_READY
+    valid_from:
+      - FORMATION_SCREEN
+    possible_next_states:
+      - WORLD_MAP_READY
+    false_positive_constraints: >
+      Must exceed minimum travel duration (15s minimum, 45s typical) before declaring complete.
+    implementation_symbols:
+      - "monster_task.py: MonsterGameState.MONSTER_MARCHING"
+      - "monster_task.py: MonsterTask._wait_for_march_completion"
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_task_e2e.py
+    evidence:
+      - "monster_task.py:750-780"
+
