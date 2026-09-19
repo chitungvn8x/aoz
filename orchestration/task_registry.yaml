@@ -1367,6 +1367,197 @@ tasks:
       status: NOT_APPLICABLE
       backward_compatible: true
 
+  MONSTER-MARCH-SLICE4-001:
+    protocol: AOZ_TASK_STATE_V1
+    schema_version: "1.0.0"
+    task_id: MONSTER-MARCH-SLICE4-001
+    title: "MonsterTask Controlled March, Dispatch Monitoring & Return Recovery (FORMATION -> SET_OUT -> MARCHING -> RETURN -> WORLD_MAP_READY)"
+    state: READY_FOR_INTEGRATION
+    resume_state: null
+    priority: HIGH
+    created_at: "2026-09-19T03:25:00Z"
+    updated_at: "2026-09-19T03:42:30Z"
+    manager: aoz-manager
+    worker: aoz-monster-worker
+    objective: "Implement and offline-verify the controlled March execution, dispatch transition detection, active march queue monitoring, and neutral return recovery to WORLD_MAP_READY for MonsterTask, followed by User L2 approval for live emulator execution."
+    scope:
+      allowed:
+        - "live_validation_monster_march.py"
+        - "test_live_validation_monster_march.py"
+        - "monster_task.py"
+        - "test_monster_task.py"
+        - "detect Formation screen and click Set Out button"
+        - "verify march dispatched transition to WORLD_MAP_READY"
+        - "monitor march queue status until troops return"
+        - "send ESC sequence for clean recovery if unexpected state"
+      forbidden:
+        - "unauthorized live game interaction without explicit User L2 approval"
+        - "unbounded polling loops without timeout"
+        - "modifying shared-locked files (ldplayer_adapter.py, patterns/Gather/*)"
+        - "unbounded clicks / swipes / keys"
+    context:
+      context_pack_ref: null
+      concepts:
+        - FORMATION_SCREEN
+        - SET_OUT_BUTTON
+        - MARCH_DISPATCHED
+        - MARCH_RETURN_RECOVERY
+        - WORLD_MAP_READY
+      states:
+        - MonsterGameState.FORMATION_SCREEN
+        - MonsterGameState.WORLD_MAP_READY
+        - MonsterResult.SUCCESS
+        - MonsterResult.TRANSITION_FAILED
+      actions:
+        - MonsterTask._click_set_out
+        - MonsterTask._wait_for_march_completion
+      landmarks:
+        - gather_formation / set_out button (FORMATION_SCREEN)
+        - world_map_ready / world_map_castle (WORLD_MAP_READY)
+      owned_files:
+        - live_validation_monster_march.py
+        - test_live_validation_monster_march.py
+        - monster_task.py
+        - test_monster_task.py
+      shared_components:
+        - ldplayer_adapter.py
+        - gather_task.py (GatherFrame, GameState.GATHER_FORMATION)
+        - patterns/Gather/frame_gather_formation.pickle
+      adrs:
+        - ADR-0003-fail-closed-live-test-safety
+      safety_rules:
+        - "Action budget: max 8 clicks, max 1 swipe, max 4 ESCs."
+        - "March dispatch consumes stamina (10) and live troops; requires explicit User L2 approval before execution."
+        - "Polling timeout: max 120s for march travel, battle, and return to city."
+        - "Fail-closed: if unexpected popups (e.g. Queue Full, Stamina Low) appear, abort and restore WORLD_MAP_READY."
+    approvals:
+      pending: []
+      granted:
+        - approval_id: APP-MONSTER-MARCH-001
+          approval_type: LIVE_TEST
+          granted_by: user
+          granted_at: "2026-09-19T03:34:13Z"
+          scope: "Execute live_validation_monster_march.py against LDPlayer Farm_1: complete search Lv.8 -> entity click -> Attack -> Formation -> click Set Out (March) -> monitor march return -> verify neutral recovery at WORLD_MAP_READY."
+    landmarks:
+      required: []
+      confirmed:
+        - name: MONSTER_SEARCH_BASE
+          detector: "Auto-Kill landmark (score <= 0.15)"
+        - name: MONSTER_SEARCH_FOUND
+          detector: "cyan arrow multi-match + color verification (score <= 0.15)"
+        - name: MONSTER_ATTACK_BUTTON
+          detector: "monster_attack_button.png template match (score <= 0.15) at center (200, 438)"
+        - name: FORMATION_SCREEN
+          detector: "gather_formation frame + set_out box"
+        - name: WORLD_MAP_READY
+          detector: "radar + castle templates"
+    shared_locks:
+      requested: []
+      granted: []
+    live_test:
+      status: PASS
+      timestamp: "2026-09-19T03:40:53Z"
+      target_emulator: "LDPlayer Farm_1 (HWND=67882)"
+      configured_level: 8
+      clicks_used: 3
+      swipes_used: 0
+      escs_used: 0
+      fresh_captures: 23
+      march_duration_sec: 48.1
+      recovery_verified: true
+      report_file: "monster_march_validation_report.md"
+    quality_gates:
+      implementation: PASS
+      tests: PASS
+      docs: PASS
+      application: NOT_APPLICABLE
+      git_preflight: PASS
+      integration: PENDING
+      regression: PENDING
+    evidence:
+      - gate: implementation
+        status: PASS
+        timestamp: "2026-09-19T03:26:20Z"
+        details: "Created live_validation_monster_march.py with SafetyAuditedMonsterMarchAdapter, dispatch verification, active march polling monitor, and clean recovery."
+        artifacts:
+          - live_validation_monster_march.py
+      - gate: tests
+        status: PASS
+        timestamp: "2026-09-19T03:28:48Z"
+        details: "Unit tests 9/9 PASS in test_live_validation_monster_march.py covering bounds, dry-run mode, march mode, and fail-closed handling."
+        artifacts:
+          - test_live_validation_monster_march.py
+      - gate: live_test
+        status: PASS
+        timestamp: "2026-09-19T03:40:53Z"
+        details: "Live test completed on Farm_1: Lv.8 march dispatched via Set Out (Click #3), monitored round-trip (48.1s), restored WORLD_MAP_READY cleanly."
+        artifacts:
+          - monster_march_validation_report.md
+          - debug/monster_march/step1_monster_clicked.png
+          - debug/monster_march/step2_formation_verified.png
+          - debug/monster_march/step3_march_dispatched.png
+      - gate: docs
+        status: PASS
+        timestamp: "2026-09-19T03:42:00Z"
+        details: "Canonical knowledge updated: MONSTER_DISPATCH_SET_OUT, MONSTER_MONITOR_MARCH_RETURN in actions.yaml; MONSTER_MARCHING, GATHER_FORMATION in states.yaml."
+        artifacts:
+          - docs/knowledge/actions.yaml
+          - docs/knowledge/states.yaml
+    doc_delta:
+      concepts: []
+      states:
+        - MONSTER_MARCHING
+        - GATHER_FORMATION
+      actions:
+        - MONSTER_DISPATCH_SET_OUT
+        - MONSTER_MONITOR_MARCH_RETURN
+      landmarks: []
+      components: []
+      adrs: []
+      summary: "MonsterTask Slice 4 live execution validated 100% PASS on Farm_1; canonical states and actions updated."
+    blockers: []
+    history:
+      - from_state: NEW
+        to_state: READY_FOR_IMPLEMENTATION
+        timestamp: "2026-09-19T03:25:00Z"
+        actor: aoz-manager
+        reason: "User requested continuation with MonsterTask Slice 4."
+        trigger_message_id: null
+      - from_state: READY_FOR_IMPLEMENTATION
+        to_state: IMPLEMENTING
+        timestamp: "2026-09-19T03:26:00Z"
+        actor: aoz-manager
+        reason: "Implementing live_validation_monster_march.py and test_live_validation_monster_march.py."
+        trigger_message_id: null
+      - from_state: IMPLEMENTING
+        to_state: VALIDATING
+        timestamp: "2026-09-19T03:27:00Z"
+        actor: aoz-manager
+        reason: "Running unit test suite for MonsterTask Slice 4."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: WAITING_APPROVAL
+        timestamp: "2026-09-19T03:29:00Z"
+        actor: aoz-manager
+        reason: "Offline unit tests 9/9 PASS; execution paused pending User L2 approval for live march on LDPlayer Farm_1."
+        trigger_message_id: null
+      - from_state: WAITING_APPROVAL
+        to_state: VALIDATING
+        timestamp: "2026-09-19T03:34:13Z"
+        actor: user
+        reason: "User granted explicit L2 approval APP-MONSTER-MARCH-001 for live march."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: READY_FOR_INTEGRATION
+        timestamp: "2026-09-19T03:42:30Z"
+        actor: aoz-manager
+        reason: "Live validation on Farm_1 passed 100%, docs updated and DOC_CHECK passed."
+        trigger_message_id: null
+    application_contract:
+      affected: false
+      status: NOT_APPLICABLE
+      backward_compatible: true
+
 
 
 

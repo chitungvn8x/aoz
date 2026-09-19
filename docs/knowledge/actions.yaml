@@ -339,6 +339,52 @@ actions:
       - "patterns/Monster/monster_attack_button.png"
       - "User L2 approval APP-MONSTER-LANDMARK-001"
 
+  MONSTER_DISPATCH_SET_OUT:
+    canonical_name: MONSTER_DISPATCH_SET_OUT
+    definition: >
+      Clicks the 'Set Out' button at (333, 623) on the Formation screen to dispatch the selected army
+      against the target monster. Consumes stamina (10) and live troops.
+    status: CONFIRMED
+    allowed_from_states:
+      - GATHER_FORMATION
+    expected_transition: MONSTER_MARCHING
+    interaction_type: "Click on Set Out button ROI (333, 623)"
+    safety_class: TROOP_DISPATCH
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "live_validation_monster_march.py: run_controlled_monster_march"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_gather_formation.pickle
+    supporting_tests:
+      - test_live_validation_monster_march.py
+    evidence:
+      - "monster_march_validation_report.md"
+      - "debug/monster_march/step2_formation_verified.png"
+      - "User L2 approval APP-MONSTER-MARCH-001"
+
+  MONSTER_MONITOR_MARCH_RETURN:
+    canonical_name: MONSTER_MONITOR_MARCH_RETURN
+    definition: >
+      Polls and monitors the active monster march on the world map until the fleet returns to the city
+      (typically 45-60s) or until the safety timeout (120s) expires.
+    status: CONFIRMED
+    allowed_from_states:
+      - MONSTER_MARCHING
+    expected_transition: WORLD_MAP_READY
+    interaction_type: "Periodic screen capture and world map stability verification"
+    safety_class: SAFE_MONITORING
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "live_validation_monster_march.py: run_controlled_monster_march"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_live_validation_monster_march.py
+    evidence:
+      - "monster_march_validation_report.md"
+      - "debug/monster_march/step3_march_dispatched.png"
+
   OPEN_MAIL_SCREEN:
     canonical_name: OPEN_MAIL_SCREEN
     definition: >
