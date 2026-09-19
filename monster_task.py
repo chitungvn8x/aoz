@@ -20,7 +20,7 @@ import os
 from enum import Enum
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Dict, Any, List
 
 # Reuse GatherFrame from gather_task
 from gather_task import GatherFrame, GameState
@@ -28,8 +28,10 @@ from gather_task import GatherFrame, GameState
 
 class MonsterResult(Enum):
     """Terminal results for the Monster task."""
+    SUCCESS = "SUCCESS"
     FOUND = "FOUND"
     MONSTER_NOT_FOUND = "MONSTER_NOT_FOUND"
+    NO_TROOPS = "NO_TROOPS"
     TRANSITION_FAILED = "TRANSITION_FAILED"
     TIMEOUT = "TIMEOUT"
     UNKNOWN_STATE = "UNKNOWN_STATE"
@@ -44,29 +46,41 @@ class MonsterGameState(Enum):
     RESOURCE_SEARCH_BASE = "RESOURCE_SEARCH_BASE"
     MONSTER_SEARCH_BASE = "MONSTER_SEARCH_BASE"
     MONSTER_SEARCH_FOUND = "MONSTER_SEARCH_FOUND"
+    MONSTER_ATTACK_MENU = "MONSTER_ATTACK_MENU"
+    FORMATION_SCREEN = "FORMATION_SCREEN"
+    MONSTER_MARCHING = "MONSTER_MARCHING"
     UNKNOWN = "UNKNOWN"
 
 
 @dataclass
 class MonsterConfig:
     """Configuration for the Monster task."""
-    configured_level: int  # 1-35
+    configured_level: int = 8  # 1-35
     screenshot_dir: Optional[str] = None
+    search_only: bool = False
+    march_timeout: float = 120.0
+    poll_interval: float = 3.0
+    max_dispatches: int = 1
 
 
 class MonsterTask:
     """
-    Monster search task (Slice 1).
+    Monster task - End-to-end happy path consolidation (Slice 5).
 
     Flow:
-    1. Ensure WORLD_MAP_READY
+    1. Ensure WORLD_MAP_READY (from MAIN_CITY or unknown popup)
     2. Open Resource Search
     3. Select Monster Report
     4. Verify MONSTER_SEARCH_BASE (Auto-Kill landmark)
     5. Set configured_level via direct input
     6. Click Go
-    7. Detect FOUND (yellow arrow) or decrease level and retry
-    8. Stop at FOUND or MONSTER_NOT_FOUND
+    7. Detect FOUND (cyan arrow) or decrease level and retry
+    8. Click Monster entity -> open Monster Action Card
+    9. Click Attack button -> open Formation screen
+    10. Verify Formation screen & check NO_TROOPS_AVAILABLE guard
+    11. Click Set Out button to dispatch march
+    12. Monitor active march until round-trip completes and city recovers
+    13. Return MonsterResult.SUCCESS
     """
 
     def __init__(self, adapter, config: MonsterConfig):
@@ -105,6 +119,22 @@ class MonsterTask:
             )
         except FileNotFoundError as e:
             print(f"[MonsterTask] Warning: Could not load monster_search_found: {e}")
+
+        # Load formation frame
+        try:
+            self.frames["gather_formation"] = GatherFrame("gather_formation")
+        except FileNotFoundError as e:
+            print(f"[MonsterTask] Warning: Could not load gather_formation frame: {e}")
+
+        # Load no troops frame
+        self.no_troops_frame = None
+        try:
+            self.no_troops_frame = GatherFrame("no_troops_available")
+        except FileNotFoundError as e:
+            print(f"[MonsterTask] Warning: Could not load no_troops_available frame: {e}")
+
+        # Attack button template path
+        self.attack_button_path = os.path.join("patterns", "Monster", "monster_attack_button.png")
 
         # Load castle for composite WORLD_MAP_READY
         try:
@@ -218,6 +248,17 @@ class MonsterTask:
             detected, score = self._detect_msf_multimatch(screenshot)
             if detected:
                 return MonsterGameState.MONSTER_SEARCH_FOUND, score
+
+        # Formation screen
+        if "gather_formation" in self.frames and self.frames["gather_formation"] is not None:
+            detected, score = self.frames["gather_formation"].detect(screenshot)
+            if detected:
+                return MonsterGameState.FORMATION_SCREEN, score
+
+        # Monster Attack button (Action Card)
+        atk_matched, atk_score, _ = self._detect_monster_attack_button(screenshot)
+        if atk_matched:
+            return MonsterGameState.MONSTER_ATTACK_MENU, atk_score
 
         # 2. MONSTER_SEARCH_BASE (Auto-Kill)
         if "monster_search_base" in self.frames:
@@ -579,9 +620,242 @@ class MonsterTask:
         else:
             return state, score
 
+    def _detect_cyan_arrow_location(self, screenshot: np.ndarray) -> Tuple[bool, float, int, int]:
+        """Find cyan arrow multi-match location and return (found, score, cx, cy)."""
+        frame = self.frames.get("monster_search_found")
+        if frame is None or getattr(frame, "ref_pattern", None) is None:
+            return False, 1.0, 200, 265
+
+        h, w = screenshot.shape[:2]
+        template = frame.ref_pattern
+        th, tw = template.shape[:2]
+
+        try:
+            result = cv2.matchTemplate(screenshot, template, cv2.TM_SQDIFF_NORMED)
+        except Exception:
+            return False, 1.0, 200, 265
+
+        hsv = cv2.cvtColor(screenshot, cv2.COLOR_BGR2HSV)
+        locations = np.where(result <= 0.06)
+
+        best_score = 1.0
+        best_cx, best_cy = 200, 265
+        found = False
+
+        for y, x in zip(locations[0], locations[1]):
+            score = float(result[y, x])
+            match_cx = x + tw // 2
+            match_cy = y + th // 2
+
+            if match_cy < 180 or match_cy > 350:
+                continue
+            if match_cx < 120 or match_cx > 280:
+                continue
+
+            y1s = max(0, y)
+            y2s = min(h, y + th)
+            x1s = max(0, x)
+            x2s = min(w, x + tw)
+            patch_hsv = hsv[y1s:y2s, x1s:x2s]
+
+            cyan_mask = cv2.inRange(patch_hsv, np.array([88, 100, 200]), np.array([100, 255, 255]))
+            patch_pixels = patch_hsv.shape[0] * patch_hsv.shape[1]
+            if patch_pixels == 0:
+                continue
+            cyan_ratio = cv2.countNonZero(cyan_mask) / patch_pixels
+
+            if cyan_ratio > 0.18 and score < best_score:
+                best_score = score
+                best_cx = match_cx
+                best_cy = match_cy
+                found = True
+
+        return bool(found), float(best_score if found else 1.0), best_cx, best_cy
+
+    def _calculate_monster_entity_point(self, arrow_cx: int, arrow_cy: int, offset_y: int = 45) -> Tuple[int, int]:
+        """Calculate monster entity click target point from cyan arrow location."""
+        target_x = max(10, min(arrow_cx, 390))
+        target_y = max(10, min(arrow_cy + offset_y, 642))
+        return int(target_x), int(target_y)
+
+    def _detect_monster_attack_button(self, screenshot: np.ndarray, threshold: float = 0.15) -> Tuple[bool, float, Tuple[int, int]]:
+        """Detect Monster Attack button on Monster Action Card."""
+        if not hasattr(self, "attack_button_path") or not os.path.exists(self.attack_button_path):
+            return False, 1.0, (200, 438)
+        tmpl = cv2.imread(self.attack_button_path)
+        if tmpl is None:
+            return False, 1.0, (200, 438)
+        if screenshot.shape[0] < tmpl.shape[0] or screenshot.shape[1] < tmpl.shape[1]:
+            return False, 1.0, (200, 438)
+        res = cv2.matchTemplate(screenshot, tmpl, cv2.TM_SQDIFF_NORMED)
+        min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+        th, tw = tmpl.shape[:2]
+        cx = min_loc[0] + tw // 2
+        cy = min_loc[1] + th // 2
+        matched = (min_val <= threshold and cy <= 450)
+        return bool(matched), float(min_val), (cx, cy)
+
+    def _detect_formation_screen(self, screenshot: np.ndarray, threshold: float = 0.15) -> Tuple[bool, float, Optional[Tuple[int, int]]]:
+        """Detect Formation screen and return (detected, score, set_out_center)."""
+        frame = self.frames.get("gather_formation")
+        if frame is None:
+            return False, 1.0, (333, 623)
+        detected, score = frame.detect(screenshot)
+        set_out_center = (333, 623)
+        if hasattr(frame, "boxes") and "set_out" in frame.boxes:
+            box = frame.boxes["set_out"]
+            h, w = screenshot.shape[:2]
+            cx = int((box[0][0] + box[1][0]) / 2 * w)
+            cy = int((box[0][1] + box[1][1]) / 2 * h)
+            set_out_center = (cx, cy)
+        return bool(detected and score <= threshold), float(score), set_out_center
+
+    def _click_set_out(self, set_out_center: Tuple[int, int]) -> bool:
+        """Click the Set Out button on Formation screen."""
+        self.adapter.click(set_out_center[0], set_out_center[1])
+        return True
+
+    def _wait_for_march_completion(self, march_timeout: float = 120.0, poll_interval: float = 3.0) -> bool:
+        """Poll active march until fleet returns to city or timeout expires."""
+        start_time = time.time()
+        while time.time() - start_time < march_timeout:
+            elapsed = time.time() - start_time
+            sc = self._capture_screenshot()
+            st, _ = self._detect_state(sc)
+            if elapsed > 15.0:
+                if st == MonsterGameState.WORLD_MAP_READY:
+                    radar_ok = True
+                    if "world_map_ready" in self.frames and self.frames["world_map_ready"] is not None:
+                        radar_ok, _ = self.frames["world_map_ready"].detect(sc)
+                    if radar_ok and elapsed > 45.0:
+                        print(f"[MonsterTask] March round-trip completed in {elapsed:.1f}s")
+                        return True
+            time.sleep(poll_interval)
+        return False
+
+    def _handle_attack_and_march(self) -> MonsterResult:
+        """
+        Execute full attack, formation verification, set out, and march monitoring to completion.
+        """
+        # 1. Settle delay after camera pan to monster
+        time.sleep(1.0)
+        screenshot = self._capture_screenshot()
+        found_arrow, _, arrow_cx, arrow_cy = self._detect_cyan_arrow_location(screenshot)
+        if not found_arrow:
+            arrow_cx, arrow_cy = 200, 265
+
+        # 2. Click monster entity
+        monster_x, monster_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, offset_y=45)
+        print(f"[MonsterTask] Clicking monster entity at ({monster_x}, {monster_y})")
+        self.adapter.click(monster_x, monster_y)
+        time.sleep(1.5)
+
+        # 3. Detect Monster Action Card / Attack Button
+        start_card = time.time()
+        atk_matched = False
+        atk_cx, atk_cy = 200, 438
+        while time.time() - start_card < 2.5:
+            sc = self._capture_screenshot()
+            atk_matched, atk_score, (atk_cx, atk_cy) = self._detect_monster_attack_button(sc)
+            if atk_matched:
+                break
+            time.sleep(0.3)
+
+        if not atk_matched:
+            alt_x, alt_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, offset_y=72)
+            print(f"[MonsterTask] Card not detected. Retrying click at badge ({alt_x}, {alt_y})")
+            self.adapter.click(alt_x, alt_y)
+            time.sleep(1.5)
+            start_card2 = time.time()
+            while time.time() - start_card2 < 2.0:
+                sc = self._capture_screenshot()
+                atk_matched, atk_score, (atk_cx, atk_cy) = self._detect_monster_attack_button(sc)
+                if atk_matched:
+                    break
+                time.sleep(0.3)
+
+        if not atk_matched:
+            print("[MonsterTask] MONSTER_ATTACK_BUTTON not detected. Aborting.")
+            self._press_esc()
+            self._ensure_world_map()
+            return MonsterResult.TRANSITION_FAILED
+
+        # 4. Click Attack Button
+        print(f"[MonsterTask] Clicking Attack button at ({atk_cx}, {atk_cy})")
+        self.adapter.click(atk_cx, atk_cy)
+        time.sleep(1.5)
+
+        # 5. Formation Screen Verification
+        start_form = time.time()
+        form_matched = False
+        set_out_center = None
+        while time.time() - start_form < 4.0:
+            sc = self._capture_screenshot()
+            form_matched, form_score, set_out_center = self._detect_formation_screen(sc)
+            if form_matched:
+                break
+            time.sleep(0.3)
+
+        if not form_matched or not set_out_center:
+            print("[MonsterTask] Formation screen not detected. Aborting.")
+            self._press_esc()
+            self._ensure_world_map()
+            return MonsterResult.TRANSITION_FAILED
+
+        # 6. Check NO_TROOPS_AVAILABLE
+        if self.no_troops_frame:
+            sc = self._capture_screenshot()
+            no_troops, _ = self.no_troops_frame.detect(sc)
+            if no_troops:
+                print("[MonsterTask] NO_TROOPS_AVAILABLE detected. Aborting.")
+                self._press_esc()
+                self._ensure_world_map()
+                return MonsterResult.NO_TROOPS
+
+        # 7. Click Set Out
+        print(f"[MonsterTask] Clicking Set Out at {set_out_center}")
+        self._click_set_out(set_out_center)
+        time.sleep(2.0)
+
+        # 8. Verify Dispatch Transition
+        start_disp = time.time()
+        dispatched = False
+        while time.time() - start_disp < 10.0:
+            sc = self._capture_screenshot()
+            st, _ = self._detect_state(sc)
+            radar_m, _ = self.frames["world_map_ready"].detect(sc) if "world_map_ready" in self.frames else (False, 1.0)
+            if st == MonsterGameState.WORLD_MAP_READY or radar_m:
+                dispatched = True
+                break
+            time.sleep(0.5)
+
+        if not dispatched:
+            print("[MonsterTask] Dispatch transition failed. Formation still open?")
+            self._press_esc()
+            self._ensure_world_map()
+            return MonsterResult.TRANSITION_FAILED
+
+        # 9. Wait for March Completion
+        march_timeout = getattr(self.config, "march_timeout", 120.0)
+        poll_interval = getattr(self.config, "poll_interval", 3.0)
+        returned = self._wait_for_march_completion(march_timeout, poll_interval)
+        if not returned:
+            print("[MonsterTask] Warning: March round-trip wait reached timeout ceiling.")
+
+        # 10. Final recovery verification
+        self._ensure_world_map()
+        sc_final = self._capture_screenshot()
+        st_final, _ = self._detect_state(sc_final)
+        if st_final == MonsterGameState.WORLD_MAP_READY or returned:
+            print("[MonsterTask] Monster attack lifecycle completed successfully.")
+            self.last_world_state = MonsterGameState.WORLD_MAP_READY
+            return MonsterResult.SUCCESS
+        else:
+            return MonsterResult.TRANSITION_FAILED
+
     def run(self) -> MonsterResult:
         """
-        Run the complete Monster search task (Slice 1).
+        Run the complete Monster attack task.
 
         Returns:
             MonsterResult indicating the outcome
@@ -650,7 +924,9 @@ class MonsterTask:
             if result_state == MonsterGameState.MONSTER_SEARCH_FOUND:
                 print(f"[MonsterTask] FOUND at level {self.current_level} (score={score:.4f})")
                 self.last_world_state = MonsterGameState.MONSTER_SEARCH_FOUND
-                return MonsterResult.FOUND
+                if getattr(self.config, "search_only", False):
+                    return MonsterResult.FOUND
+                return self._handle_attack_and_march()
 
             # Not found at this level
             print(f"[MonsterTask] Not found at level {self.current_level}")
