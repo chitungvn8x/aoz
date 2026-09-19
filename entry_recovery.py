@@ -118,7 +118,7 @@ class EntryRecovery:
         self.close_patterns: List[Tuple[str, np.ndarray]] = []
         shared_dir = os.path.join(pattern_dir, "Shared")
         if os.path.exists(shared_dir):
-            for pat_name in ["x1.png", "x2.png", "x3.png", "close_x_gold.png", "close_x_silver.png", "close_x_white.png"]:
+            for pat_name in ["x1.png", "x2.png", "x3.png", "x4.png", "close_x_gold.png", "close_x_silver.png", "close_x_white.png"]:
                 pat_path = os.path.join(shared_dir, pat_name)
                 if os.path.exists(pat_path):
                     img = cv2.imread(pat_path)
