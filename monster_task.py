@@ -25,6 +25,9 @@ from typing import Optional, Tuple, Dict, Any, List
 # Reuse GatherFrame from gather_task
 from gather_task import GatherFrame, GameState
 
+# Shared formation troop ratio utility
+from formation_ratio import calculate_fleet_ratio, apply_formation_ratio
+
 
 class MonsterResult(Enum):
     """Terminal results for the Monster task."""
@@ -61,6 +64,7 @@ class MonsterConfig:
     march_timeout: float = 120.0
     poll_interval: float = 3.0
     max_dispatches: int = 1
+    fleet_count: Optional[int] = None  # None/1=full troops; 2-10=split ratio 100/N%
 
 
 class MonsterTask:
@@ -812,10 +816,35 @@ class MonsterTask:
                 self._ensure_world_map()
                 return MonsterResult.NO_TROOPS
 
-        # 7. Click Set Out
+        # 7. Apply formation troop ratio (if multi-fleet dispatch configured)
+        fleet_count = getattr(self.config, 'fleet_count', None)
+        if fleet_count is not None:
+            current_index = getattr(self, 'current_fleet_index', 1)
+            ratio_percent = calculate_fleet_ratio(
+                fleet_count=fleet_count,
+                current_fleet_index=current_index,
+            )
+            if ratio_percent is not None:
+                print(f"[MonsterTask] Applying formation ratio {ratio_percent}% (fleet {current_index}/{fleet_count})")
+                apply_formation_ratio(self.adapter, ratio_percent)
+                time.sleep(0.5)
+                proof_dir = getattr(self.config, 'screenshot_dir', None)
+                if proof_dir:
+                    try:
+                        os.makedirs(proof_dir, exist_ok=True)
+                        proof_path = os.path.join(proof_dir, f"proof_formation_ratio_{ratio_percent}.png")
+                        cv2.imwrite(proof_path, self._capture_screenshot())
+                        print(f"[MonsterTask] Saved ratio proof: {proof_path}")
+                    except Exception as e:
+                        print(f"[MonsterTask] Could not save proof screenshot: {e}")
+            else:
+                print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops")
+
+        # 8. Click Set Out
         print(f"[MonsterTask] Clicking Set Out at {set_out_center}")
         self._click_set_out(set_out_center)
         time.sleep(2.0)
+
 
         # 8. Verify Dispatch Transition
         start_disp = time.time()
