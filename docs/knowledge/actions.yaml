@@ -657,3 +657,121 @@ actions:
       - navigator_flow_test.py
     evidence:
       - "aooutils/Navigator.py:67-95"
+
+  MONSTER_CLICK_ENTITY:
+    canonical_name: MONSTER_CLICK_ENTITY
+    definition: >
+      Clicks the monster entity positioned 45 pixels vertically below the detected
+      cyan arrow indicator center to summon the monster action card.
+    status: ACCEPTED
+    allowed_from_states:
+      - MONSTER_SEARCH_FOUND
+    expected_transition: MONSTER_ATTACK_MENU
+    interaction_type: "Click at (arrow_cx, arrow_cy + 45)"
+    safety_class: REVERSIBLE_UI
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "monster_task.py: MonsterTask._click_monster_entity"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_task_e2e.py
+    evidence:
+      - "monster_task.py:670-690"
+
+  MONSTER_CLICK_ATTACK:
+    canonical_name: MONSTER_CLICK_ATTACK
+    definition: >
+      Clicks the blue Attack button on the monster action card to transition
+      to the fleet formation screen.
+    status: ACCEPTED
+    allowed_from_states:
+      - MONSTER_ATTACK_MENU
+    expected_transition: FORMATION_SCREEN
+    interaction_type: "Click at detected template center (200, 438)"
+    safety_class: REVERSIBLE_UI
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "monster_task.py: MonsterTask._detect_monster_attack_button"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Monster/monster_attack_button.png
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_task_e2e.py
+    evidence:
+      - "monster_task.py:690-730"
+
+  MONSTER_DISPATCH_SET_OUT:
+    canonical_name: MONSTER_DISPATCH_SET_OUT
+    definition: >
+      Clicks the Set Out button on the formation screen to launch the fleet
+      against the selected monster.
+    status: ACCEPTED
+    allowed_from_states:
+      - FORMATION_SCREEN
+    expected_transition: WORLD_MAP_READY
+    interaction_type: "Click at Set Out center (333, 623)"
+    safety_class: RESOURCE_DISPATCH
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "monster_task.py: MonsterTask._click_set_out"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Gather/frame_gather_formation.pickle
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_task_e2e.py
+    evidence:
+      - "monster_task.py:730-760"
+
+  MONSTER_MONITOR_MARCH_RETURN:
+    canonical_name: MONSTER_MONITOR_MARCH_RETURN
+    definition: >
+      Monitors active fleet on world map until battle concludes, fleet returns to city,
+      and WORLD_MAP_READY is cleanly restored.
+    status: ACCEPTED
+    allowed_from_states:
+      - WORLD_MAP_READY
+    expected_transition: WORLD_MAP_READY
+    interaction_type: "Periodic screen capture and state verification (3s poll interval)"
+    safety_class: SAFE_MONITORING
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "monster_task.py: MonsterTask._wait_for_march_completion"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_task_e2e.py
+    evidence:
+      - "monster_task.py:760-785"
+
+  MONSTER_TASK_E2E:
+    canonical_name: MONSTER_TASK_E2E
+    definition: >
+      Executes unified MonsterTask run loop: verifies entry state, opens radar search,
+      sets target level, scans, detects cyan arrow, clicks monster, clicks attack,
+      verifies formation, dispatches march, monitors round-trip, and restores WORLD_MAP_READY.
+    status: ACCEPTED
+    allowed_from_states:
+      - MAIN_CITY
+      - WORLD_MAP_READY
+    expected_transition: WORLD_MAP_READY
+    interaction_type: "Autonomous state machine traversal with fail-closed recovery"
+    safety_class: FULL_TASK_LIFECYCLE
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "monster_task.py: MonsterTask.run"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Monster/*
+      - patterns/Gather/*
+    supporting_tests:
+      - test_monster_task.py
+      - test_monster_task_e2e.py
+      - test_live_validation_monster_e2e.py
+    evidence:
+      - "monster_task.py:850-957"
+
