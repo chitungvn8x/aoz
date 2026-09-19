@@ -1,0 +1,68 @@
+schema_version: "1.0.0"
+task_id: MONSTER-MARCH-SLICE4-001
+context_pack_id: CTX-MONSTER-MARCH-SLICE4-001
+generated_at: "2026-09-19T03:26:00Z"
+generated_by: aoz-doc-agent
+
+task_definition:
+  title: "MonsterTask Controlled March, Dispatch Monitoring & Return Recovery"
+  objective: "Implement and offline-verify the controlled March execution, dispatch transition detection, active march queue monitoring, and neutral return recovery to WORLD_MAP_READY for MonsterTask, followed by User L2 approval for live emulator execution."
+  owner: aoz-monster-worker
+  priority: HIGH
+
+canonical_concepts:
+  - id: FORMATION_SCREEN
+    definition: "Troop deployment screen displayed prior to march dispatch, featuring troop sliders, commander hero cards, and the Set Out button."
+  - id: SET_OUT_BUTTON
+    definition: "Teal rectangular button located at bottom right (333, 623) on Formation screen used to dispatch troops into the world map."
+  - id: MARCH_DISPATCHED
+    definition: "State immediately following Set Out click where Formation screen closes and active march line appears on the World Map."
+  - id: MARCH_RETURN_RECOVERY
+    definition: "Monitoring period during which troops travel to monster, engage in combat, and withdraw back to the player city, liberating the march queue."
+  - id: WORLD_MAP_READY
+    definition: "World map interface ready for interaction with visible radar icon and castle graphic."
+
+states:
+  - state_name: FORMATION_SCREEN
+    detector: "GatherFrame('gather_formation') with score <= 0.15"
+    valid_predecessors:
+      - MONSTER_ATTACK_MENU
+    valid_successors:
+      - WORLD_MAP_READY
+  - state_name: WORLD_MAP_READY
+    detector: "Composite detection requiring radar (score <= 0.15) and castle"
+    valid_predecessors:
+      - FORMATION_SCREEN
+      - MARCHING
+    valid_successors:
+      - MONSTER_SEARCH_BASE
+
+actions:
+  - action_name: CLICK_SET_OUT
+    description: "Clicks the Set Out button at (333, 623) on Formation screen to dispatch march."
+    source_state: FORMATION_SCREEN
+    target_state: WORLD_MAP_READY
+    safety_class: RESOURCE_CONSUMING
+  - action_name: WAIT_FOR_MARCH_COMPLETION
+    description: "Monitors active march status / queue liberation up to safety timeout (120s)."
+    source_state: WORLD_MAP_READY
+    target_state: WORLD_MAP_READY
+    safety_class: SAFE_INSPECTION
+
+owned_files:
+  - live_validation_monster_march.py
+  - test_live_validation_monster_march.py
+  - monster_task.py
+  - test_monster_task.py
+
+shared_components:
+  - ldplayer_adapter.py (READ_ONLY / SHARED_LOCKED)
+  - gather_task.py (REFERENCE_IMPLEMENTATION)
+  - patterns/Gather/frame_gather_formation.pickle (SHARED_LOCKED)
+
+safety_rules:
+  - "Max mouse clicks: 6"
+  - "Max swipes: 1"
+  - "Max ESC keys: 4"
+  - "March dispatch requires explicit User L2 approval (spends 10 stamina, dispatches live army)."
+  - "Strict fail-closed: if Queue Full or insufficient stamina occurs, abort and recover via ESC."
