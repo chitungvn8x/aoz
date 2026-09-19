@@ -22,6 +22,9 @@ from typing import Optional, Tuple
 # Shared formation troop ratio utility
 from formation_ratio import calculate_fleet_ratio, apply_formation_ratio
 
+# Shared Entry State recovery and ads dismissal module
+from entry_recovery import EntryRecovery, EntryState
+
 
 class GatherResult(Enum):
     """Terminal results for the Gather task."""
@@ -592,7 +595,7 @@ class GatherTask:
         Ensure we are on the World Map Ready state.
 
         If on Main City, click the map button.
-        If on other states, try to recover.
+        If on other states, try to recover using EntryRecovery (ESC + close X buttons).
 
         Returns:
             (success, current_state)
@@ -613,20 +616,22 @@ class GatherTask:
             found, state = self._wait_for_state(GameState.WORLD_MAP_READY)
             return found, state
 
-        # Try pressing ESC to recover
-        for _ in range(3):
-            self._press_esc()
-            time.sleep(0.5)
-            screenshot = self._capture_screenshot()
-            state = self._detect_state(screenshot)
-            if state == GameState.WORLD_MAP_READY:
-                return True, state
-            if state == GameState.MAIN_CITY:
-                # Click map button
-                self.adapter.click(50, 620)
-                time.sleep(1)
-                found, state = self._wait_for_state(GameState.WORLD_MAP_READY)
-                return found, state
+        # Delegate modal/ads recovery to EntryRecovery
+        recovery = EntryRecovery(
+            adapter=self.adapter,
+            capture_fn=self._capture_screenshot,
+            sleep_fn=time.sleep,
+        )
+        if hasattr(self, "frames"):
+            for name in ["world_map_ready", "world_map_castle", "main_city_map_menu"]:
+                if name in self.frames and self.frames[name] is not None:
+                    recovery.frames[name] = self.frames[name]
+
+        success, _ = recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, max_attempts=3)
+        screenshot = self._capture_screenshot()
+        state = self._detect_state(screenshot)
+        if success or state == GameState.WORLD_MAP_READY:
+            return True, GameState.WORLD_MAP_READY
 
         return False, state
 
