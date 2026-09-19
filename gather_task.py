@@ -19,6 +19,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Tuple
 
+# Shared formation troop ratio utility
+from formation_ratio import calculate_fleet_ratio, apply_formation_ratio
+
 
 class GatherResult(Enum):
     """Terminal results for the Gather task."""
@@ -66,6 +69,7 @@ class GatherConfig:
     poll_interval: float = 0.5  # seconds between state checks
     transition_timeout: float = 10.0  # seconds to wait for transition
     screenshot_dir: Optional[str] = None  # directory for debug screenshots
+    fleet_count: Optional[int] = None  # None/1=full troops; 2-10=split ratio 100/N%
 
 
 class GatherFrame:
@@ -565,7 +569,23 @@ class GatherTask:
             print("[GatherTask] ERROR: SET_OUT_BOX_NOT_FOUND in gather_formation frame")
             return False
 
+        # Apply formation troop ratio if multi-fleet dispatch is configured
+        fleet_count = getattr(self.config, 'fleet_count', None)
+        if fleet_count is not None:
+            current_index = self.successful_dispatches + 1
+            ratio_percent = calculate_fleet_ratio(
+                fleet_count=fleet_count,
+                current_fleet_index=current_index,
+            )
+            if ratio_percent is not None:
+                print(f"[GatherTask] Applying formation ratio {ratio_percent}% (fleet {current_index}/{fleet_count})")
+                apply_formation_ratio(self.adapter, ratio_percent)
+                time.sleep(0.5)
+            else:
+                print(f"[GatherTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops")
+
         return frame.click_box("set_out", self.adapter, screenshot)
+
 
     def _ensure_world_map(self) -> Tuple[bool, Optional[GameState]]:
         """
