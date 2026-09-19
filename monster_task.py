@@ -84,7 +84,7 @@ class MonsterTask:
 
         # Load frames
         self.frames = {}
-        frame_names = ["world_map_ready", "resource_search"]
+        frame_names = ["world_map_ready", "resource_search", "main_city_map_menu"]
         for name in frame_names:
             try:
                 self.frames[name] = GatherFrame(name)
@@ -146,9 +146,9 @@ class MonsterTask:
 
         return screenshot
 
-    def _detect_msf_multimatch(self, screenshot, threshold=0.15,
-                                cyan_thresh=0.10, y_min=150, y_max=420,
-                                x_min=50, x_max=370):
+    def _detect_msf_multimatch(self, screenshot, threshold=0.06,
+                                cyan_thresh=0.18, y_min=180, y_max=350,
+                                x_min=120, x_max=280):
         """Detect MONSTER_SEARCH_FOUND using full-image multi-match + cyan ratio.
 
         Instead of ROI-based matching (which produces false positives from blue
@@ -246,6 +246,16 @@ class MonsterTask:
             if detected:
                 return MonsterGameState.RESOURCE_SEARCH_BASE, score
 
+        # 5. MAIN_CITY (map menu)
+        if "main_city_map_menu" in self.frames:
+            detected, score = self.frames["main_city_map_menu"].detect(screenshot)
+            if detected:
+                return MonsterGameState.MAIN_CITY, score
+
+        # Radar fallback (when camera is panned on World Map away from Castle)
+        if radar_detected:
+            return MonsterGameState.WORLD_MAP_READY, radar_score
+
         return MonsterGameState.UNKNOWN, 1.0
 
     def _wait_for_state(self, target_state, timeout=10.0, interval=0.3):
@@ -272,13 +282,30 @@ class MonsterTask:
         if state == MonsterGameState.WORLD_MAP_READY:
             return True, state
 
-        # Try pressing ESC to go back
+        if state == MonsterGameState.MAIN_CITY:
+            if "main_city_map_menu" in self.frames:
+                self.frames["main_city_map_menu"].click_box("click", self.adapter, screenshot)
+            else:
+                self.adapter.click(20, 622)
+            time.sleep(1.5)
+            found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=6.0)
+            return found, state
+
+        # Try pressing ESC to go back / clear dialog
         for _ in range(3):
             self._press_esc()
             screenshot = self._capture_screenshot()
             state, score = self._detect_state(screenshot)
             if state == MonsterGameState.WORLD_MAP_READY:
                 return True, state
+            if state == MonsterGameState.MAIN_CITY:
+                if "main_city_map_menu" in self.frames:
+                    self.frames["main_city_map_menu"].click_box("click", self.adapter, screenshot)
+                else:
+                    self.adapter.click(20, 622)
+                time.sleep(1.5)
+                found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=6.0)
+                return found, state
 
         return False, state
 
