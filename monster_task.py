@@ -31,6 +31,9 @@ from formation_ratio import calculate_fleet_ratio, apply_formation_ratio
 # Dedicated fleet tracking module
 from fleet_tracker import FleetTracker
 
+# Shared Entry State recovery and ads dismissal module
+from entry_recovery import EntryRecovery, EntryState
+
 
 class MonsterResult(Enum):
     """Terminal results for the Monster task."""
@@ -358,7 +361,7 @@ class MonsterTask:
         time.sleep(0.5)
 
     def _ensure_world_map(self):
-        """Ensure we're on World Map Ready."""
+        """Ensure we're on World Map Ready using EntryRecovery."""
         screenshot = self._capture_screenshot()
         state, score = self._detect_state(screenshot)
 
@@ -374,21 +377,21 @@ class MonsterTask:
             found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=6.0)
             return found, state
 
-        # Try pressing ESC to go back / clear dialog
-        for _ in range(3):
-            self._press_esc()
-            screenshot = self._capture_screenshot()
-            state, score = self._detect_state(screenshot)
-            if state == MonsterGameState.WORLD_MAP_READY:
-                return True, state
-            if state == MonsterGameState.MAIN_CITY:
-                if "main_city_map_menu" in self.frames:
-                    self.frames["main_city_map_menu"].click_box("click", self.adapter, screenshot)
-                else:
-                    self.adapter.click(20, 622)
-                time.sleep(1.5)
-                found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=6.0)
-                return found, state
+        # Delegate modal/ads recovery to EntryRecovery
+        recovery = EntryRecovery(
+            adapter=self.adapter,
+            capture_fn=self._capture_screenshot,
+            sleep_fn=time.sleep,
+        )
+        for name in ["world_map_ready", "world_map_castle", "main_city_map_menu"]:
+            if name in self.frames and self.frames[name] is not None:
+                recovery.frames[name] = self.frames[name]
+
+        success, _ = recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, max_attempts=4)
+        screenshot = self._capture_screenshot()
+        state, score = self._detect_state(screenshot)
+        if success or state == MonsterGameState.WORLD_MAP_READY:
+            return True, MonsterGameState.WORLD_MAP_READY
 
         return False, state
 
