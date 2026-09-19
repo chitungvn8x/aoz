@@ -97,11 +97,11 @@ LIVE_TEST_NAMING_PATTERNS = [
 
 
 def is_aoz_path(path: str) -> bool:
-    """Check if path is strictly inside D:\\Automation AI Tool\\AOZ*"""
+    """Check if path is strictly inside D:\\Automation AI Tool\\AOZ* or Gemini brain artifact dir"""
     if not path or not isinstance(path, str):
         return False
     norm = os.path.normpath(path).lower()
-    return norm.startswith(r"d:\automation ai tool\aoz")
+    return norm.startswith(r"d:\automation ai tool\aoz") or norm.startswith(r"c:\users\chitu\.gemini\antigravity\brain")
 
 
 def is_aoz_context(workspace_paths: list, cwd: str, target_file: str = "") -> bool:
