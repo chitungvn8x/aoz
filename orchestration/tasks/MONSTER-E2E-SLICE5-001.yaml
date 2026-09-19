@@ -2,11 +2,11 @@ protocol: AOZ_TASK_STATE_V1
 schema_version: "1.0.0"
 task_id: MONSTER-E2E-SLICE5-001
 title: "MonsterTask End-to-End Happy Path Consolidation (MAIN_CITY -> WORLD_MAP -> SEARCH -> ATTACK -> FORMATION -> MARCH -> WORLD_MAP_READY)"
-state: READY_FOR_INTEGRATION
+state: COMPLETE
 resume_state: null
 priority: HIGH
 created_at: "2026-09-19T04:03:00Z"
-updated_at: "2026-09-19T04:43:00Z"
+updated_at: "2026-09-19T05:46:00Z"
 manager: aoz-manager
 worker: aoz-monster-worker
 objective: "Consolidate all battle-tested logic from Slices 1 through 4 into MonsterTask.run() in monster_task.py, enabling a single unified call to execute the complete monster hunting lifecycle with neutral return recovery, verified via offline test suite and controlled live validation."
@@ -106,8 +106,8 @@ quality_gates:
   docs: PASS
   application: NOT_APPLICABLE
   git_preflight: PASS
-  integration: PENDING
-  regression: PENDING
+  integration: PASS
+  regression: PASS
 evidence:
   - type: LIVE_VALIDATION_REPORT
     ref: "monster_e2e_validation_report.md"
@@ -195,6 +195,18 @@ history:
     timestamp: "2026-09-19T04:43:00Z"
     actor: aoz-git-manager
     reason: "GIT_PREFLIGHT PASS. Working tree clean, commit ef18c29 verified."
+    trigger_message_id: null
+  - from_state: READY_FOR_INTEGRATION
+    to_state: INTEGRATING
+    timestamp: "2026-09-19T05:44:00Z"
+    actor: aoz-git-manager
+    reason: "Merged feature/monster-task and feature/multi-agent-bootstrap into integration/aoz."
+    trigger_message_id: null
+  - from_state: INTEGRATING
+    to_state: COMPLETE
+    timestamp: "2026-09-19T05:46:00Z"
+    actor: aoz-manager
+    reason: "Post-merge regression test suite clean (134/134 PASS). Task finalized."
     trigger_message_id: null
 application_contract:
   affected: false
