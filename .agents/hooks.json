@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python scripts/aoz_approval_hook.py",
+            "command": "python \"D:\\Automation AI Tool\\AOZ_ORCHESTRATION\\.agents\\scripts\\aoz_approval_hook.py\"",
             "timeout": 15
           }
         ]
