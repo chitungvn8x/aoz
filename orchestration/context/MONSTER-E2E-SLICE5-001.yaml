@@ -1,0 +1,91 @@
+﻿schema_version: "1.0.0"
+task_id: MONSTER-E2E-SLICE5-001
+context_pack_id: CTX-MONSTER-E2E-SLICE5-001
+generated_at: "2026-09-19T04:03:00Z"
+generated_by: aoz-manager
+
+task_definition:
+  title: "MonsterTask End-to-End Happy Path Consolidation"
+  objective: "Consolidate all battle-tested logic from Slices 1 through 4 into MonsterTask.run() in monster_task.py, enabling a single unified call to execute the complete monster hunting lifecycle with neutral return recovery, verified via offline test suite and controlled live validation."
+  owner: aoz-monster-worker
+  priority: HIGH
+
+canonical_concepts:
+  - id: MONSTER_TASK_E2E
+    definition: "Unified single-call execution of MonsterTask from any entry state (MAIN_CITY or WORLD_MAP_READY), locating target level monster, launching fleet, monitoring battle, and recovering cleanly to WORLD_MAP_READY."
+  - id: MONSTER_SEARCH_BASE
+    definition: "Radar search panel displaying Monster Report icon and level selection slider/input."
+  - id: MONSTER_SEARCH_FOUND
+    definition: "World map state where camera has panned and settled over the target monster, identified by the cyan indicator arrow."
+  - id: MONSTER_ATTACK_MENU
+    definition: "Monster action card displaying target details, loot table, and the blue Attack button."
+  - id: FORMATION_SCREEN
+    definition: "Troop deployment screen displayed prior to march dispatch, featuring troop sliders, commander hero cards, and the Set Out button."
+  - id: MONSTER_MARCHING
+    definition: "Active fleet march on world map traveling to target monster, engaging in combat, and withdrawing to city."
+  - id: WORLD_MAP_READY
+    definition: "World map interface ready for interaction with visible radar icon and castle graphic."
+
+states:
+  - state_name: MAIN_CITY
+    detector: "GatherFrame('main_city') with score <= 0.15"
+    valid_successors:
+      - WORLD_MAP_READY
+  - state_name: WORLD_MAP_READY
+    detector: "Composite detection requiring radar (score <= 0.15) and castle"
+    valid_successors:
+      - MONSTER_SEARCH_BASE
+  - state_name: MONSTER_SEARCH_BASE
+    detector: "frame_monster_search_base (Auto-Kill icon score <= 0.15)"
+    valid_successors:
+      - MONSTER_SEARCH_FOUND
+  - state_name: MONSTER_SEARCH_FOUND
+    detector: "Cyan arrow multi-match + HSV color verification (score <= 0.15)"
+    valid_successors:
+      - MONSTER_ATTACK_MENU
+  - state_name: MONSTER_ATTACK_MENU
+    detector: "monster_attack_button.png template match at center (200, 438)"
+    valid_successors:
+      - FORMATION_SCREEN
+  - state_name: FORMATION_SCREEN
+    detector: "GatherFrame('gather_formation') + set_out box"
+    valid_successors:
+      - MONSTER_MARCHING
+  - state_name: MONSTER_MARCHING
+    detector: "Active march monitoring loop on WORLD_MAP_READY"
+    valid_successors:
+      - WORLD_MAP_READY
+
+actions:
+  - action_name: ENSURE_WORLD_MAP
+    description: "Navigates from MAIN_CITY or unknown popup to clean WORLD_MAP_READY."
+  - action_name: SEARCH_MONSTER
+    description: "Opens radar, selects Monster Report, sets target level, and executes scan."
+  - action_name: CLICK_MONSTER_ENTITY
+    description: "Clicks monster entity 45px below cyan arrow center."
+  - action_name: CLICK_ATTACK
+    description: "Clicks Attack button on monster action card."
+  - action_name: HANDLE_FORMATION
+    description: "Verifies formation screen, checks NO_TROOPS guard, and clicks Set Out."
+  - action_name: WAIT_FOR_MARCH_COMPLETION
+    description: "Monitors active fleet until troops return and restores WORLD_MAP_READY."
+
+owned_files:
+  - monster_task.py
+  - test_monster_task.py
+  - live_validation_monster_e2e.py
+  - test_live_validation_monster_e2e.py
+
+shared_components:
+  - ldplayer_adapter.py (READ_ONLY / SHARED_LOCKED)
+  - gather_task.py (REFERENCE_IMPLEMENTATION)
+  - patterns/Gather/frame_gather_formation.pickle (SHARED_LOCKED)
+  - patterns/Monster/monster_attack_button.png (LANDMARK)
+
+safety_rules:
+  - "Max mouse clicks: 8 per monster cycle"
+  - "Max horizontal swipes: 1 per monster cycle"
+  - "Max ESC keys: 4"
+  - "Live march dispatch requires explicit User L2 approval."
+  - "Timeout ceiling: 120s max for march round-trip."
+  - "Strict fail-closed: if NO_TROOPS_AVAILABLE or popup occurs, abort and recover via ESC."

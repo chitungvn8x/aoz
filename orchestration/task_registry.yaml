@@ -1585,6 +1585,142 @@ tasks:
       status: NOT_APPLICABLE
       backward_compatible: true
 
+  MONSTER-E2E-SLICE5-001:
+    protocol: AOZ_TASK_STATE_V1
+    schema_version: "1.0.0"
+    task_id: MONSTER-E2E-SLICE5-001
+    title: "MonsterTask End-to-End Happy Path Consolidation (MAIN_CITY -> WORLD_MAP -> SEARCH -> ATTACK -> FORMATION -> MARCH -> WORLD_MAP_READY)"
+    state: READY_FOR_IMPLEMENTATION
+    resume_state: null
+    priority: HIGH
+    created_at: "2026-09-19T04:03:00Z"
+    updated_at: "2026-09-19T04:03:00Z"
+    manager: aoz-manager
+    worker: aoz-monster-worker
+    objective: "Consolidate all battle-tested logic from Slices 1 through 4 into MonsterTask.run() in monster_task.py, enabling a single unified call to execute the complete monster hunting lifecycle with neutral return recovery, verified via offline test suite and controlled live validation."
+    scope:
+      allowed:
+        - "monster_task.py"
+        - "test_monster_task.py"
+        - "live_validation_monster_e2e.py"
+        - "test_live_validation_monster_e2e.py"
+      forbidden:
+        - "modifying shared-locked files (ldplayer_adapter.py, patterns/Gather/*)"
+        - "live emulator interaction without explicit User L2 approval"
+        - "unbounded polling loops without timeout"
+    context:
+      context_pack_ref: orchestration/context/MONSTER-E2E-SLICE5-001.yaml
+      concepts:
+        - MONSTER_TASK_E2E
+        - MONSTER_SEARCH_BASE
+        - MONSTER_SEARCH_FOUND
+        - MONSTER_ATTACK_MENU
+        - FORMATION_SCREEN
+        - MONSTER_MARCHING
+        - WORLD_MAP_READY
+      states:
+        - MonsterGameState.MAIN_CITY
+        - MonsterGameState.WORLD_MAP_READY
+        - MonsterGameState.MONSTER_SEARCH_BASE
+        - MonsterGameState.MONSTER_SEARCH_FOUND
+        - MonsterGameState.MONSTER_ATTACK_MENU
+        - MonsterGameState.FORMATION_SCREEN
+        - MonsterResult.SUCCESS
+        - MonsterResult.MONSTER_NOT_FOUND
+        - MonsterResult.NO_TROOPS
+        - MonsterResult.TRANSITION_FAILED
+      actions:
+        - MonsterTask._click_monster_entity
+        - MonsterTask._click_attack
+        - MonsterTask._handle_formation
+        - MonsterTask._click_set_out
+        - MonsterTask._wait_for_march_completion
+        - MonsterTask.run
+      landmarks:
+        - MONSTER_SEARCH_BASE
+        - MONSTER_SEARCH_FOUND
+        - MONSTER_ATTACK_BUTTON
+        - FORMATION_SCREEN
+        - WORLD_MAP_READY
+      owned_files:
+        - monster_task.py
+        - test_monster_task.py
+        - live_validation_monster_e2e.py
+        - test_live_validation_monster_e2e.py
+      shared_components:
+        - ldplayer_adapter.py
+        - gather_task.py
+        - patterns/Gather/frame_gather_formation.pickle
+        - patterns/Monster/monster_attack_button.png
+      adrs:
+        - ADR-0003-fail-closed-live-test-safety
+      safety_rules:
+        - "Action budget: max 8 clicks, max 1 swipe, max 4 ESCs per monster cycle."
+        - "March dispatch requires explicit User L2 approval."
+        - "Polling timeout: max 120s for active march return."
+        - "Fail-closed: if unexpected popups appear, abort and restore WORLD_MAP_READY."
+    approvals:
+      pending: []
+      granted: []
+    landmarks:
+      required: []
+      confirmed:
+        - name: MONSTER_SEARCH_BASE
+          detector: "Auto-Kill landmark (score <= 0.15)"
+        - name: MONSTER_SEARCH_FOUND
+          detector: "cyan arrow multi-match + color verification (score <= 0.15)"
+        - name: MONSTER_ATTACK_BUTTON
+          detector: "monster_attack_button.png template match (score <= 0.15) at center (200, 438)"
+        - name: FORMATION_SCREEN
+          detector: "gather_formation frame + set_out box"
+        - name: WORLD_MAP_READY
+          detector: "radar + castle templates"
+    shared_locks:
+      requested: []
+      granted: []
+    live_test: null
+    quality_gates:
+      implementation: PENDING
+      tests: PENDING
+      docs: PENDING
+      application: NOT_APPLICABLE
+      git_preflight: PENDING
+      integration: PENDING
+      regression: PENDING
+    evidence: []
+    doc_delta:
+      concepts: []
+      states: []
+      actions: []
+      landmarks: []
+      components: []
+      adrs: []
+      summary: "MonsterTask Slice 5 initialized for end-to-end happy path consolidation."
+    blockers: []
+    history:
+      - from_state: NEW
+        to_state: CONTEXT_PENDING
+        timestamp: "2026-09-19T04:03:00Z"
+        actor: aoz-manager
+        reason: "User requested continuation into Slice 5."
+        trigger_message_id: null
+      - from_state: CONTEXT_PENDING
+        to_state: CONTEXT_READY
+        timestamp: "2026-09-19T04:03:10Z"
+        actor: aoz-manager
+        reason: "Context pack generated at orchestration/context/MONSTER-E2E-SLICE5-001.yaml."
+        trigger_message_id: null
+      - from_state: CONTEXT_READY
+        to_state: READY_FOR_IMPLEMENTATION
+        timestamp: "2026-09-19T04:03:20Z"
+        actor: aoz-manager
+        reason: "Ready for worker implementation."
+        trigger_message_id: null
+    application_contract:
+      affected: false
+      status: NOT_APPLICABLE
+      backward_compatible: true
+
 
 
 
