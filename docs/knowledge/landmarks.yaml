@@ -240,6 +240,25 @@ landmarks:
     open_questions:
       - "Validation in integration baseline following Phase 3 merge."
 
+  MONSTER_ATTACK_BUTTON:
+    canonical_name: MONSTER_ATTACK_BUTTON
+    target_states:
+      - MONSTER_ATTACK_MENU
+    semantic: "Blue rectangular Attack button rendered on the Monster Action Card / Battle Reward Popup."
+    status: USER_CONFIRMED
+    detection_assets:
+      - patterns/Monster/monster_attack_button.png
+    code_references:
+      - "live_validation_monster_attack.py: detect_monster_attack_button"
+    tasks:
+      - MonsterTask
+    evidence:
+      - "live_validation_monster_attack.py:320-343, 510-563"
+      - "patterns/Monster/monster_attack_button.png (106x24 BGR)"
+      - "User L2 approval APP-MONSTER-LANDMARK-001"
+      - "debug/monster_attack/step1_monster_clicked.png"
+    open_questions: []
+
   MAIL_NOTIFICATION_BADGE:
     canonical_name: MAIL_NOTIFICATION_BADGE
     target_states:

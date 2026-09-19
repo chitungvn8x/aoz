@@ -296,6 +296,49 @@ actions:
       - "monster_task.py:240-265"
       - "Phase 2C Authoritative Review: Section 8 (Special Review F)"
 
+  CLICK_MONSTER_ENTITY:
+    canonical_name: CLICK_MONSTER_ENTITY
+    definition: >
+      Clicks the located monster entity directly below the settled cyan pointer arrow on the world map.
+    status: DRAFT
+    allowed_from_states:
+      - MONSTER_SEARCH_FOUND
+    expected_transition: MONSTER_ATTACK_MENU
+    interaction_type: "Coordinate click at (arrow_cx, arrow_cy + offset_y)"
+    safety_class: SAFE_NAVIGATION
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "live_validation_monster_attack.py: calculate_monster_entity_point"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_live_validation_monster_attack.py
+    evidence:
+      - "live_validation_monster_attack.py:259-265, 503-539"
+
+  CLICK_MONSTER_ATTACK:
+    canonical_name: CLICK_MONSTER_ATTACK
+    definition: >
+      Clicks the blue Attack button on the Monster Action Card / Battle Reward Popup to open the Formation screen.
+    status: DRAFT
+    allowed_from_states:
+      - MONSTER_ATTACK_MENU
+    expected_transition: GATHER_FORMATION
+    interaction_type: "Click on Attack button center (cx, cy)"
+    safety_class: SAFE_NAVIGATION
+    task_owner: MonsterTask
+    implementation_symbols:
+      - "live_validation_monster_attack.py: detect_monster_attack_button"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Monster/monster_attack_button.png
+    supporting_tests:
+      - test_live_validation_monster_attack.py
+    evidence:
+      - "live_validation_monster_attack.py:320-343, 541-563"
+      - "patterns/Monster/monster_attack_button.png"
+      - "User L2 approval APP-MONSTER-LANDMARK-001"
+
   OPEN_MAIL_SCREEN:
     canonical_name: OPEN_MAIL_SCREEN
     definition: >

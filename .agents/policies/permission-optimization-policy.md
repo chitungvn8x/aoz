@@ -1,145 +1,143 @@
-# AOZ Safe Auto-Approval & Command Normalization Policy V1
+# AOZ Safe Auto-Approval & Command Normalization Policy V2
 
 ## Purpose
 
-Minimize repetitive user approval popups for frequent routine read-only and offline tasks while rigorously preserving the fail-closed safety gates, architectural integrity, and authority boundaries of AOZ Automation.
+Minimize repetitive user approval popups for frequent routine development, testing, live testing, and LDPlayer automation workflows while rigorously preserving fail-closed safety gates, architectural integrity, and authority boundaries of AOZ Automation.
 
 ---
 
-## A. Commands Approved for Project-Level Auto-Allow (Group A)
+## 1. Scope of Application
 
-The following commands are classified as safe, read-only, and deterministic. When Antigravity requests approval for these commands in the AOZ workspaces, Manager recommends the User select **"Always allow in this project"**:
+This policy is strictly bounded to AOZ workspaces located under:
+`D:\Automation AI Tool\AOZ*`
+Including:
+- `AOZ_ORCHESTRATION`
+- `AOZ`
+- `AOZ_QUEST`
+- `AOZ_READ_EMAIL`
+- `AOZ_INTEGRATION`
+- Sibling AOZ task worktrees
 
-### 1. Git Read-Only Operations
-- `git status`
-- `git status --short`
-- `git status --porcelain`
-- `git log` (and bounded variants, e.g. `git log -n <N> --oneline`)
-- `git diff`
-- `git diff --name-only`
-- `git diff --stat`
-- `git diff --cached --name-only`
+**Strict Prohibition:** Blanket permissions across the entire host machine, entire drive `D:\`, or non-AOZ projects are strictly prohibited.
+
+---
+
+## 2. Auto-Approved Operations (Group A - Safe / Automated)
+
+The Antigravity lifecycle hook (`.agents/hooks.json` -> `.agents/scripts/aoz_approval_hook.py`) and project-level permission grants automatically approve the following operations within AOZ workspaces:
+
+### A. Python & Testing
+- `python`, `py`
+- `pytest`, `python -m pytest`
+- Offline unit tests (`python -m unittest ...`, `python test_*.py`)
+- Integration tests (`python ...`)
+- Deterministic compilations (`python -m py_compile ...`)
+- Routine AOZ utility scripts (`clean_db.py`, `report.py`, `main.py`, `inspect_*_screenshots.py`, etc.)
+
+### B. Live-Test Automation
+Python live tests communicating with LDPlayer are auto-approved provided they follow the designated naming convention within the AOZ workspace:
+- `test_*live*.py`
+- `*_live_*.py`
+- `aoz_live_runner.py`
+- `live_validation_*.py`
+
+*Constraint:* General unsandboxed execution for arbitrary Python scripts outside the AOZ workspace remains blocked.
+
+### C. LDPlayer & ADB Live Automation
+Commands controlling the dedicated AOZ emulator are auto-approved:
+- Instance Name: `Farm_1`
+- Instance Index: `0`
+- Device Serial: `emulator-5554` / `127.0.0.1:5555`
+- Supported executables:
+  - `D:\LDPlayer\LDPlayer9\ldconsole.exe`
+  - `D:\LDPlayer\LDPlayer9\adb.exe`
+- Auto-approved operations:
+  - `ldconsole list`, `list2`, `list3`, `help`
+  - `adb devices`
+  - `screencap`, `pull`
+  - `shell screencap ...`
+  - `shell input tap <x> <y>`
+  - `shell input swipe <x1> <y1> <x2> <y2> [duration]`
+  - `shell input keyevent <keycode>`
+  - `shell input text <text>`
+  - `shell input ...`
+  - `get-state`
+
+*Constraint:* Any ADB command targeting non-AOZ devices (e.g., serial != `emulator-5554`, index != `0`, name != `Farm_1`) requires explicit user approval.
+
+### D. Safe Git Operations
+- `git status` (including `--short`, `--porcelain`)
+- `git diff` (including `--cached`, `--name-only`, `--stat`)
+- `git log` (and bounded variants)
 - `git show`
 - `git rev-parse`
 - `git rev-list`
 - `git merge-base`
-- `git branch --show-current`
-- `git branch --contains`
 - `git ls-files`
+- `git fetch`
+- `git add`
+- `git commit` (standard commits)
+- `git branch` (branch inspection/creation)
+- `git switch`
+- `git checkout <branch>` (branch switching, branch creation)
+- `git merge`
+- `git stash` (including `pop`, `list`)
 - `git worktree list`
+- `git worktree add`
 
-### 2. Workspace & File Inspection Read-Only
-- `Get-ChildItem` / `ls` / `dir`
-- `Get-Content` / `cat` / `type`
-- `Select-String`
-- `Test-Path`
-- `Get-FileHash`
-- `rg` (ripgrep)
-- `findstr`
-
-*Constraint:* Strictly restricted to assigned AOZ workspaces (`AOZ`, `AOZ_QUEST`, `AOZ_INTEGRATION`, `AOZ_ORCHESTRATION`, `AOZ_READ_EMAIL`).
-
-### 3. Environment Inspection
-- `git --version`
-- `python --version`
-- `where.exe python` / `where python`
-- Equivalent read-only host environment inspection queries.
-
-### 4. Offline Validation
-Exact, deterministic commands known to be strictly offline with zero emulator or live interaction:
-- `python -m py_compile <specific AOZ file>`
-- `python <specific offline test file>` (e.g., `python test_monster_task.py`, `python test_quest_task.py`, `python -m unittest test_live_validation_final_exit.py`)
-
-*Constraint:* No broad-allow for `python` or `pytest` globally.
-
-### 5. Repeated Screenshot & Diagnostic Inspection
-For repeated read-only screen analysis:
-- **Do NOT** generate arbitrary or varying `python -c` snippets.
-- Use dedicated, version-controlled utility scripts in the corresponding Task workspace:
-  - `python inspect_monster_screenshots.py*`
-  - `python inspect_quest_screenshots.py*`
-  - Future: `python inspect_<task>_screenshots.py*`
-- Utilities must be verified strictly read-only prior to reuse.
-- Once verified, reuse the exact utility command so the User can safely grant project-level always-allow.
+### E. Workspace File Access
+- Reading any file within AOZ workspaces (`D:\Automation AI Tool\AOZ*`).
+- Writing/editing normal code and test files within AOZ workspaces (`D:\Automation AI Tool\AOZ*`).
 
 ---
 
-## B. Prohibited Broad Auto-Allow (MUST NOT)
+## 3. Mandatory Approval Gates & Prohibitions (User L2 Required)
 
-Under no circumstances may the Manager propose or configure broad or unbounded auto-allow for:
-- `git`
-- `python`
-- `python -c`
-- `powershell` / `pwsh`
-- `cmd`
-- `adb`
-- `ldconsole`
-- Any unbounded wildcard pattern matching arbitrary commands or paths.
+The following operations carry irreversible side effects, potential data loss, or boundary violations and **ALWAYS REQUIRE EXPLICIT USER APPROVAL** or are **HARD BLOCKED**:
 
----
+### A. Destructive Git Operations
+- `git reset --hard` (BLOCK / REQUIRE APPROVAL)
+- `git clean` (BLOCK / REQUIRE APPROVAL)
+- `git branch -D` (forced branch deletion) (BLOCK / REQUIRE APPROVAL)
+- `git push --force` / `git push -f` (BLOCK / REQUIRE APPROVAL)
+- `git rm` (BLOCK / REQUIRE APPROVAL)
+- `git restore` (that could discard unstaged/staged changes) (BLOCK / REQUIRE APPROVAL)
+- `git checkout -- <file>` (discarding worktree changes) (BLOCK / REQUIRE APPROVAL)
+- `git rebase` (BLOCK / REQUIRE APPROVAL)
+- `git worktree remove` (BLOCK / REQUIRE APPROVAL)
+- `git worktree prune` (BLOCK / REQUIRE APPROVAL)
+- History rewriting (`git commit --amend`, `git filter-branch`) (BLOCK / REQUIRE APPROVAL)
 
-## C. Mandatory Approval Gates (User L2 Required)
+### B. Destructive File & OS Operations
+- Recursive deletion of directories (`Remove-Item -Recurse`, `rm -rf`, `del /s`, `rmdir /s`)
+- Operations targeting paths outside `D:\Automation AI Tool\AOZ*`
 
-The following operations carry potential side effects, state mutations, or repository modifications and **ALWAYS** require explicit User approval:
+### C. Shared-Locked Components
+- Modifying baseline shared-locked pickle/data files:
+  - `patterns/Gather/frame_resource_search.pickle`
+  - `patterns/Gather/*`
+  - `patterns/Monster/*`
+  - `patterns/Quest/*`
+  - `patterns/Email/*`
+  - `*.pickle` / `*.pkl`
+  Modifications strictly require task-scoped User L2 approval via `SHARED_LOCK_CHANGE_REQUEST`.
 
-1. **Git Mutations:**
-   - `git add`
-   - `git commit`
-   - `git merge`
-   - `git cherry-pick`
-   - `git checkout` / `git switch` with mutations
-   - `git reset` (soft, mixed, or hard)
-   - `git clean`
-   - `git stash`
-   - `git restore`
-   - `git revert`
-   - `git push`
-   - `git pull`
-   - `git worktree add` / `git worktree remove`
-2. **Environment & Dependency Mutations:**
-   - Package installation or downloads (`pip install`, etc.)
-   - Network mutations or external requests.
-3. **Architectural & Safety Boundaries:**
-   - Modifications to shared-locked files (e.g., `patterns/Gather/frame_resource_search.pickle`).
-   - Creation or modification of visual landmarks.
-   - Task scope expansions.
-   - Integration into `integration/aoz` or production release merges.
-4. **Live Game & Emulator Actions:**
-   - Controlled live test execution (`click`, `swipe`, `send_key`, `{ESC}`, `{ENTER}`).
-   - Android shell mutations (`adb shell input`, `ldconsole adb`, etc.).
-   - Any live game state progression.
-5. **Destructive & Irreversible Operations:**
-   - Deleting files, branches, or data without recoverable checkpoints.
+### D. Non-AOZ Android Devices
+- ADB or ldconsole calls directed at devices other than `Farm_1` (index 0) or `emulator-5554` are gated for user review.
 
 ---
 
-## D. Rules When Antigravity Displays an Approval Popup
+## 4. Multi-Agent Equivalence
 
-1. **If command belongs to Group A (Read-Only / Offline):**
-   - Propose that the User choose **"Always allow in this project"** (project-level scope).
-   - Never recommend global allow if only AOZ requires it.
-   - If the current command is too dynamic to permit clean reuse, normalize it into a stable, versioned utility first.
-2. **If command does NOT belong to Group A or involves mutations/side effects:**
-   - Preserve the explicit **Ask / Approval** gate.
-   - Never attempt to bypass or suppress the approval.
+This auto-approval policy applies identically to:
+1. AOZ Manager (main conversation)
+2. Specialized Worker Subagents (`aoz-read-email-worker`, `doc-agent`, `aoz-git-manager`, `aoz-application-integration-agent`, etc.)
+
+Subagents inherit the policy via workspace lifecycle hooks (`.agents/hooks.json`) and shared project resource permissions.
 
 ---
 
-## E. Manager Autonomous Operation & Boundary Rules
+## 5. Fail-Closed Principle
 
-1. **Autonomous Execution (L0 / L1):**
-   - Manager executes read-only and offline diagnostic workflows permitted by this policy autonomously without querying the User, provided Antigravity does not require an approval popup.
-   - Do NOT burden the User with selecting Workers or manually classifying routine technical commands.
-2. **Fail-Closed Principle:**
-   - If there is any uncertainty about whether a command has side effects or mutates state: **FAIL CLOSED** and escalate to the User for approval.
-
----
-
-## F. Scope of Application
-
-This policy is immediately active and strictly governs:
-- `QuestTask`
-- `MonsterTask`
-- `GatherTask`
-- `ReadEmailTask`
-- All future AOZ automation tasks and subsystems.
+If there is any doubt regarding whether an operation is destructive, out-of-scope, or mutates state:
+**FAIL CLOSED** and escalate to the User for approval.

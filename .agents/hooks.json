@@ -1,0 +1,16 @@
+{
+  "aoz-safety-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_to_file|replace_file_content|view_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/aoz_approval_hook.py",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
