@@ -2,11 +2,11 @@ protocol: AOZ_TASK_STATE_V1
 schema_version: "1.0.0"
 task_id: MONSTER-ATTACK-SLICE3-001
 title: "MonsterTask Controlled Attack & Formation Validation (MONSTER_SEARCH_FOUND -> ATTACK_MENU -> FORMATION -> SET_OUT)"
-state: READY_FOR_INTEGRATION
+state: COMPLETE
 resume_state: null
 priority: HIGH
 created_at: "2026-09-18T16:25:00Z"
-updated_at: "2026-09-19T03:08:15Z"
+updated_at: "2026-09-19T03:20:00Z"
 manager: aoz-manager
 worker: aoz-monster-worker
 objective: "Design, offline-verify, and live-validate the controlled Attack & Formation flow from MONSTER_SEARCH_FOUND through monster entity click, Attack menu detection/click, Formation screen detection, and Set Out / March action (or controlled dry-run stop before March) with safe recovery to WORLD_MAP_READY."
@@ -111,8 +111,8 @@ quality_gates:
   docs: PASS
   application: NOT_APPLICABLE
   git_preflight: PASS
-  integration: PENDING
-  regression: PENDING
+  integration: PASS
+  regression: PASS
 evidence:
   - gate: implementation
     status: PASS
@@ -149,6 +149,19 @@ evidence:
     details: "Committed to feature/monster-task: 650da08 feat(monster): live-validate controlled attack and formation flow on LDPlayer Farm_1."
     artifacts:
       - 650da08
+  - gate: integration
+    status: PASS
+    timestamp: "2026-09-19T03:12:43Z"
+    details: "Cleanly merged feature/monster-task (8c901a7, 93cbdfd) and feature/multi-agent-bootstrap (fd080b7) into integration/aoz."
+    artifacts:
+      - 8c901a7
+      - fd080b7
+      - 93cbdfd
+  - gate: regression
+    status: PASS
+    timestamp: "2026-09-19T03:19:46Z"
+    details: "Post-merge regression suite verified 100% clean: 228/228 passed across monster (125), read-email, and quest (103) tasks."
+    artifacts: []
 doc_delta:
   concepts:
     - MONSTER_ATTACK_MENU
@@ -161,7 +174,7 @@ doc_delta:
     - MONSTER_ATTACK_BUTTON
   components: []
   adrs: []
-  summary: "MonsterTask Slice 3 Attack & Formation validation executed with 100% PASS on LDPlayer Farm_1; registered landmark MONSTER_ATTACK_BUTTON, state MONSTER_ATTACK_MENU, and actions CLICK_MONSTER_ENTITY and CLICK_MONSTER_ATTACK."
+  summary: "MonsterTask Slice 3 Attack & Formation validation executed with 100% PASS on LDPlayer Farm_1, integrated cleanly into integration/aoz, and verified by 228/228 post-merge regression suite."
 blockers: []
 history:
   - from_state: NEW
@@ -223,6 +236,18 @@ history:
     timestamp: "2026-09-19T03:08:15Z"
     actor: aoz-manager
     reason: "Live test executed 100% PASS on Farm_1; 125/125 tests PASS; DOC_CHECK PASS; Git preflight PASS."
+    trigger_message_id: null
+  - from_state: READY_FOR_INTEGRATION
+    to_state: INTEGRATING
+    timestamp: "2026-09-19T03:10:22Z"
+    actor: aoz-manager
+    reason: "Merged feature/monster-task and feature/multi-agent-bootstrap into integration/aoz."
+    trigger_message_id: null
+  - from_state: INTEGRATING
+    to_state: COMPLETE
+    timestamp: "2026-09-19T03:20:00Z"
+    actor: aoz-manager
+    reason: "Post-merge regression clean with 228/228 tests passing across all integrated subsystems."
     trigger_message_id: null
 application_contract:
   affected: false
