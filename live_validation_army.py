@@ -221,12 +221,12 @@ def main():
             # Click quick_menu_arrow -> open panel
             step = 2
             print("\n[Step 2] Click frame_quick_menu_arrow to open Army panel")
-            # compute click via frame center
+            # compute click via relative offset (0.65,0.50) inside ref_box ((0.0025,0.3712),(0.0575,0.4371))
             frame = task.frames["frame_quick_menu_arrow"]
             h, w = bgr1.shape[:2]
-            from army_task import _center_absolute
-            cx, cy = _center_absolute(frame.ref_box, (w, h))
-            print(f"  quick_menu_arrow ref_box {frame.ref_box} -> click ({cx},{cy}) in {w}x{h}")
+            from army_task import _strip_absolute
+            cx, cy = _strip_absolute(frame.ref_box, (0.65, 0.50), (w, h))
+            print(f"  quick_menu_arrow ref_box {frame.ref_box} -> click ({cx},{cy}) offset (0.65,0.50) in {w}x{h}")
             # verify budget
             if len(adapter.clicks) >= MAX_CLICKS:
                 print("  Click budget exceeded -> STOP")

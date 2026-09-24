@@ -216,6 +216,9 @@ class ArmyFrame:
         if region.size == 0:
             return False, 1.0
         try:
+            # Resize region to pattern size like entry_recovery/capture_no_troops_template (handles 1px rounding)
+            if region.shape[1] != self.ref_pattern.shape[1] or region.shape[0] != self.ref_pattern.shape[0]:
+                region = cv2.resize(region, (self.ref_pattern.shape[1], self.ref_pattern.shape[0]))
             # Direct BGR matchTemplate like SimpleFrame, threshold 0.15, no grayscale/RGB swap
             res = cv2.matchTemplate(region, self.ref_pattern, cv2.TM_SQDIFF_NORMED)
             score = float(res.min())
@@ -494,7 +497,7 @@ class ArmyTask:
         if state != ArmyState.ENTRY:
             # fail-closed: not in ENTRY
             return False
-        ok = self._click_frame_center("frame_quick_menu_arrow", screenshot)
+        ok = self._click_strip_offset("frame_quick_menu_arrow", (0.65, 0.50), screenshot)
         if not ok:
             return False
         time.sleep(0.8)
