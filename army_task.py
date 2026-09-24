@@ -500,8 +500,8 @@ class ArmyTask:
         ok = self._click_strip_offset("frame_quick_menu_arrow", (0.65, 0.50), screenshot)
         if not ok:
             return False
-        time.sleep(0.8)
-        # verify ARMY_MENU_OPEN
+        time.sleep(1.2)
+        # verify ARMY_MENU_OPEN (gear header 31x31, ref_box ((0.5325,0.1227),(0.61,0.1702)), threshold 0.15 BGR+resize)
         screenshot2 = self._capture()
         state2 = self._detect_state(screenshot2)
         return state2 == ArmyState.ARMY_MENU_OPEN
@@ -632,16 +632,15 @@ class ArmyTask:
         return ok
 
     def _close_army_menu(self) -> bool:
-        """Close via ESC / island/castle neutral. Verify ENTRY."""
+        """Close via ESC / neutral tap. Verify ENTRY. Panel needs time to fully retract."""
         self._press_esc()
-        time.sleep(0.5)
+        time.sleep(1.5)  # panel retract fully per user note
         ss = self._capture()
         state = self._detect_state(ss)
         if state == ArmyState.ENTRY:
             return True
-        # fallback neutral click (if island via ESC not enough, try ESC again)
         self._press_esc()
-        time.sleep(0.4)
+        time.sleep(1.2)
         ss2 = self._capture()
         state2 = self._detect_state(ss2)
         return state2 == ArmyState.ENTRY
