@@ -497,7 +497,7 @@ class ArmyTask:
         if state != ArmyState.ENTRY:
             # fail-closed: not in ENTRY
             return False
-        ok = self._click_strip_offset("frame_quick_menu_arrow", (0.65, 0.50), screenshot)
+        ok = self._click_strip_offset("frame_quick_menu_arrow", (0.90, 0.50), screenshot)
         if not ok:
             return False
         time.sleep(1.2)
