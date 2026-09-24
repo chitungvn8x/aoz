@@ -22,6 +22,9 @@ try:
 except ImportError:
     _HAS_CV2 = False
 
+from entry_recovery import EntryState
+from adaptive_entry_guard import AdaptiveEntryRecovery, create_entry_recovery
+
 # ---------------------------------------------------------------------------
 # Config / Contract
 # ---------------------------------------------------------------------------
@@ -130,6 +133,131 @@ TROOP_EVEN_OFFSETS: Dict[int, Tuple[float, float]] = {
     2: (0.8039, 0.5111),
 }
 
+# frame_collect_button search boxes: the thu-nhan badge shifts per facility
+# column AND per row (same pattern PNG). Pickle ref_box = barracks col2
+# (captured landmark). All measured on debug/army_collection/02_panel.png via
+# full-image matchTemplate (TM_SQDIFF_NORMED):
+#   row1 col1 green "Thu nhận"  0.0714 at ((0.0675,0.25),(0.1725,0.2761))
+#   row1 col2 (pickle)          0.3393 -> yellow "Đang nhận rồi..." (in
+#                                progress, NOT thu-nhan; box kept for when it
+#                                turns green thu-nhan on a later run)
+#   row1 col3 green "Thu nhận"  0.0949 at ((0.4625,0.25),(0.5675,0.2761));
+#     B<->R swapped 0.1259 at same spot (WORSE) -> NO color swap adopted.
+#   row2 col3 green "Thu nhận"  0.1574 at ((0.4625,0.3651),(0.5675,0.3912))
+#     ("Thăng chức binh sĩ" card, second recruit row - the 3rd thu-nhan the
+#     user sees; native score JUST above 0.15 due to helmet/arrow background)
+#   militia "Lượt miễn phí"     0.2093 (green text but NOT a thu-nhan)
+#   vehicle row "Đang nhận rồi" 0.33-0.47 (yellow in-progress, NOT thu-nhan;
+#     excluded fail-closed - no vehicle facility label landmark either)
+#   entry/close/detail negatives >= 0.33 at every box (fail-closed).
+#   row2 col1 (mech card, grid-aligned badge pos px (27,238,69,255) =
+#     ((0.0675,0.3651),(0.1725,0.3912))): previously 0.5093 "Chưa xây
+#     dựng" on army_collection captures (still 0.4758 there -> no hit),
+#     but on debug/army_full run it was BUILT (lv11) and showed a green
+#     thu-nhan: 0.1062 on 02_panel AND 03_after_collect_01 AND
+#     03_collect_stable (native 42x17, no resize). This run only 1 of 2
+#     visible badges was collected because the box was missing from the
+#     table -> ADDED (measured positive; army_collection 0.4758 /
+#     entry/close >=0.45 stay fail-closed non-hits).
+COLLECT_REF_BOXES: Tuple[Tuple[Tuple[float, float], Tuple[float, float]], ...] = (
+    ((0.0675, 0.25), (0.1725, 0.2761)),   # row1 col1 barracks
+    ((0.265, 0.25), (0.37, 0.2761)),      # row1 col2 barracks (pickle ref_box)
+    ((0.4625, 0.25), (0.5675, 0.2761)),   # row1 col3 mech workshop (measured)
+    ((0.4625, 0.3651), (0.5675, 0.3912)), # row2 col3 mech column (measured 0.1574)
+    ((0.0675, 0.3651), (0.1725, 0.3912)), # row2 col1 mech (measured 0.1062 army_full)
+)
+# Boxes with x1 >= this bound are the mech column (col3 x1 = 0.4625).
+# Facility attribution uses facility_from_box() (same 4-slot grid as
+# slot-idle: y1>0.30 => row2 mech e.g. row2 col1/col3 badges, else
+# x1>=0.4 => col3 mech) - identical results for every box currently in
+# COLLECT_REF_BOXES (r2c1/r2c3 mech via the y1 gate despite x1 < 0.4).
+COLLECT_MECH_X1_MIN = 0.4
+# Collect-specific match threshold: the row2-col3 thu-nhan measures 0.1574
+# (helmet/arrow background) while the nearest NON-target green badge measures
+# 0.2093 and entry/close negatives >= 0.33. 0.16 admits all THREE real
+# thu-nhan badges with >= 0.049 margin to the nearest wrong-click candidate
+# (fail-closed preserved). ArmyFrame.detect()/detect_all() defaults stay 0.15
+# for backward compatibility; only detect_collect_targets() passes 0.16.
+COLLECT_MATCH_THRESHOLD = 0.16
+
+# ---------------------------------------------------------------------------
+# Slot-idle 4-card grid (user-authoritative army panel layout)
+# ---------------------------------------------------------------------------
+# Layout (exactly 4 recruitment building SLOTS):
+#   Row 1: [barracks r1c1] [barracks r1c2] [mech r1c3]
+#   Row 2: [mech r2c1]  (Xuong co khi at FIRST column of row 2)
+# Measured with full-image matchTemplate patterns/Army/frame_slot_idle.png
+# (TM_SQDIFF_NORMED <= 0.16) on 400x652 debug captures:
+#   r1c1 px (14,165,81,180) score 0.0012 on 03_after_collect_01 +
+#        02_after_arrow (0.3399 on 02_panel - that shot r1c1 shows thu-nhan)
+#   r1c2 px (93,165,160,180) score 0.0648 on all three captures
+#   r1c3 px (171,165,238,180) MEASURED full-image 0.0642 (pre-existing idle).
+#        Was DERIVED as px 172 (col pitch 0.1975 from r1c1/r1c2 hits); the
+#        1px x-error made the box score 0.1827 > 0.16 and MISSED a real idle
+#        card that was present BEFORE collect on debug/army_full/02_panel.png
+#        ("Dang nhan roi" on Xưởng cơ giới row1 col3) -> run collected 2 and
+#        recruited 2 while 3 were expected. Column x1 measured 14/93/171 px
+#        = 0.035/0.2325/0.4275 (pitch 79px then 78px). Score with the fixed
+#        box: 0.0642 on every army_full panel capture (02_panel,
+#        03_after_collect_01/02, 03_settle_rescan_1, 03_collect_stable,
+#        14_after_esc_panel_r1c2/r2c1) and 0.0664 on army_collection
+#        03_after_collect_02..04; entry/close/detail negatives stay >= 0.41.
+#   r2c1 px (14,240,81,255) DERIVED - row pitch 75px = 0.115 measured from
+#        r2c3 idle hit y=240 vs row1 y=165 and collect row pitch
+#        (0.3651-0.25); measured idle 0.0206/0.0785 on army_full captures
+# NOTE: off-grid idle matches at row2 are NOT recruitment slots and stay
+# excluded: row2 col2 "Xưởng công nghệ" px (93,240) 0.0787 and row2 col3
+# "Thăng chức binh sĩ" px (171,240) 0.0752 (the earlier "mech col3 r2"
+# note mis-attributed the latter; row2 mech is col1). Both show the same
+# yellow bar on every army_full capture -> outside the user 4-slot layout.
+SLOT_IDLE_REF_BOXES: Tuple[Tuple[Tuple[float, float], Tuple[float, float]], ...] = (
+    ((0.035, 0.2531), (0.2025, 0.2761)),   # r1c1 barracks (measured 0.0012)
+    ((0.2325, 0.2531), (0.4, 0.2761)),     # r1c2 barracks (measured 0.0648)
+    ((0.4275, 0.2531), (0.595, 0.2761)),    # r1c3 mech      (measured px 171)
+    ((0.035, 0.3681), (0.2025, 0.3911)),   # r2c1 mech      (derived row pitch)
+)
+# Slot identity per box index + facility attribution per user layout.
+SLOT_IDLE_SLOT_IDS: Tuple[str, ...] = ("r1c1", "r1c2", "r1c3", "r2c1")
+SLOT_IDLE_FACILITY: Dict[str, str] = {
+    "r1c1": "barracks",
+    "r1c2": "barracks",
+    "r1c3": "mech",
+    "r2c1": "mech",
+}
+# Recruit order: all barracks boxes (r1c1 then r1c2) then mech (r1c3 then r2c1).
+SLOT_IDLE_RECRUIT_ORDER: Tuple[str, ...] = SLOT_IDLE_SLOT_IDS
+# Boxes with x1 >= this bound in row1 are the mech column (r1c3 x1 = 0.4275).
+SLOT_IDLE_MECH_X1_MIN = 0.4
+# y1 > this bound => row 2 (row2 mech is col1, so x1 gating alone is not
+# enough for row2 - the single row2 slot r2c1 is mech).
+SLOT_IDLE_ROW2_Y1_MIN = 0.30
+# Chiêu-mộ section vertical gate (row1 y1 = 0.2531, row2 y1 = 0.3681).
+SLOT_IDLE_Y1_MIN, SLOT_IDLE_Y1_MAX = 0.24, 0.40
+SLOT_IDLE_MATCH_THRESHOLD = 0.16
+
+
+def facility_from_box(box) -> str:
+    """Grid facility attribution shared by slot-idle AND collect boxes.
+
+    x1/y1 gating on the 4-slot card grid: y1 > 0.30 => row 2 (row2 mech is
+    col1; also covers the row2 col3 collect badge); else x1 >= 0.4 => mech
+    col3, otherwise barracks col1/col2. Results for the existing
+    COLLECT_REF_BOXES are unchanged (r2c3 stays mech).
+    """
+    (x1, y1), _ = box
+    if y1 > SLOT_IDLE_ROW2_Y1_MIN:
+        return "mech"
+    return "mech" if x1 >= SLOT_IDLE_MECH_X1_MIN else "barracks"
+
+
+def slot_idle_slot_id(box) -> Optional[str]:
+    """Box identity -> slot id (r1c1/r1c2/r1c3/r2c1); None if off-grid."""
+    key = (tuple(box[0]), tuple(box[1]))
+    for slot_id, b in zip(SLOT_IDLE_SLOT_IDS, SLOT_IDLE_REF_BOXES):
+        if (tuple(b[0]), tuple(b[1])) == key:
+            return slot_id
+    return None
+
 
 # ---------------------------------------------------------------------------
 # Helpers for normalized coordinate math (no absolute coords)
@@ -186,6 +314,7 @@ class ArmyFrame:
         if not os.path.exists(pickle_path):
             raise FileNotFoundError(f"Pickle not found: {pickle_path}")
         if _HAS_CV2:
+            # Preserve BGR exactly like entry_recovery.SimpleFrame - cv2.imread returns BGR, no conversion
             self.pattern = cv2.imread(pattern_path)
         else:
             self.pattern = None
@@ -199,12 +328,25 @@ class ArmyFrame:
             raise ValueError(f"No ref_box in {pickle_path}")
         # pattern crop: already correct; keep as ref_pattern
         self.ref_pattern = self.pattern
+        # Multi-position search (frame_collect_button only): thu-nhan badge
+        # sits at a different column per facility; alt boxes from COLLECT_REF_BOXES.
+        # frame_slot_idle deliberately keeps ref_box-only detect(): the multi-box
+        # 4-slot grid is exposed via ArmyTask.detect_idle_slot_hits() instead,
+        # so callers that click frame.ref_box (live_validation_army) can never
+        # receive a score from one slot and click another slot's center.
+        self.alt_ref_boxes: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+        if name == "frame_collect_button":
+            self.alt_ref_boxes = [b for b in COLLECT_REF_BOXES if b != self.ref_box]
+        # Box that last positively matched (set by detect, cleared on miss).
+        # click_center prefers it so collect clicks land on the real thu-nhan.
+        self.matched_ref_box: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None
 
-    def detect(self, screenshot, threshold: float = 0.15):
+    def _match_box(self, screenshot, box, threshold: float) -> Tuple[bool, float]:
+        """Crop one normalized box, resize to pattern, BGR TM_SQDIFF_NORMED."""
         if not _HAS_CV2 or self.pattern is None:
             return False, 1.0
         h, w = screenshot.shape[:2]
-        (x1, y1), (x2, y2) = self.ref_box
+        (x1, y1), (x2, y2) = box
         rx1 = max(0, min(int(x1 * w), w - 1))
         ry1 = max(0, min(int(y1 * h), h - 1))
         rx2 = max(rx1 + 1, min(int(x2 * w), w))
@@ -213,15 +355,64 @@ class ArmyFrame:
         if region.size == 0:
             return False, 1.0
         try:
+            if region.shape[1] != self.ref_pattern.shape[1] or region.shape[0] != self.ref_pattern.shape[0]:
+                region = cv2.resize(region, (self.ref_pattern.shape[1], self.ref_pattern.shape[0]))
             res = cv2.matchTemplate(region, self.ref_pattern, cv2.TM_SQDIFF_NORMED)
             score = float(res.min())
             return score <= threshold, score
         except Exception:
             return False, 1.0
 
+    def detect(self, screenshot, threshold: float = 0.15):
+        """BGR true-color detection like entry_recovery.SimpleFrame: no grayscale/RGB/BGR swap.
+        Primary ref_box tried first, then alt boxes (barracks/mech columns/rows) in order,
+        returns on FIRST hit (backward compatible). Threshold default stays 0.15.
+        On miss matched_ref_box is cleared (fail-closed: never claim ready /
+        never click thu-nhan without a positive detect on THIS screenshot).
+        """
+        det, score = self._match_box(screenshot, self.ref_box, threshold)
+        if det:
+            self.matched_ref_box = self.ref_box
+            return True, score
+        best = score
+        for box in self.alt_ref_boxes:
+            d2, s2 = self._match_box(screenshot, box, threshold)
+            if d2:
+                self.matched_ref_box = box
+                return True, s2
+            if s2 < best:
+                best = s2
+        self.matched_ref_box = None
+        return False, best
+
+    def detect_all(self, screenshot, threshold: float = 0.15
+                   ) -> List[Tuple[Tuple[Tuple[float, float], Tuple[float, float]], float]]:
+        """Match ALL boxes in (ref_box + alt_ref_boxes) at <= threshold.
+
+        Returns ordered list of (box, score) positives (ref_box first, then
+        alt order). Does NOT mutate matched_ref_box (pure query) - the panel
+        can show several thu-nhan badges at once (barracks col + mech col +
+        second recruit row); callers that must click all of them use this
+        instead of detect() first-hit short-circuit. Fail-closed: only boxes
+        positively matching on THIS screenshot are returned.
+        """
+        hits: List[Tuple[Tuple[Tuple[float, float], Tuple[float, float]], float]] = []
+        seen = set()
+        boxes = [self.ref_box] + [b for b in self.alt_ref_boxes if b != self.ref_box]
+        for box in boxes:
+            key = (tuple(box[0]), tuple(box[1]))
+            if key in seen:
+                continue
+            seen.add(key)
+            det, score = self._match_box(screenshot, box, threshold)
+            if det:
+                hits.append((box, score))
+        return hits
+
     def click_center(self, adapter, screenshot) -> bool:
         h, w = screenshot.shape[:2]
-        cx, cy = _center_absolute(self.ref_box, (w, h))
+        box = self.matched_ref_box if self.matched_ref_box is not None else self.ref_box
+        cx, cy = _center_absolute(box, (w, h))
         adapter.click(cx, cy)
         return True
 
@@ -306,6 +497,10 @@ class ArmyTask:
         self.training_slots: List[Dict[str, Any]] = []
         self._facility_context: Optional[str] = None  # "barracks" | "mech"
 
+        # shared entry-recovery (MAIN_CITY origin) - lazy, cached
+        self._entry_recovery: Optional[AdaptiveEntryRecovery] = None
+        self._entry_substate: Optional[str] = None
+
     # -- lifecycle ---------------------------------------------------------
 
     def initialize(self) -> bool:
@@ -354,17 +549,9 @@ class ArmyTask:
     # -- low level helpers -------------------------------------------------
 
     def _capture(self):
-        """Capture screenshot, convert RGB->BGR if needed, save debug."""
+        """Capture screenshot as BGR (LDPlayerAdapter.capture_game_area() returns BGR), no conversion - preserve true-color like entry_recovery.SimpleFrame."""
         raw = self.adapter.capture_game_area()
-        if _HAS_CV2:
-            try:
-                # adapter returns RGB, convert to BGR for cv2
-                import cv2 as _cv2
-                img = _cv2.cvtColor(raw, _cv2.COLOR_RGB2BGR)
-            except Exception:
-                img = raw
-        else:
-            img = raw
+        img = raw  # BGR direct, no conversion/RGB swap for true-color landmarks
         self.screenshot_count += 1
         if self.screenshot_dir:
             try:
@@ -373,10 +560,38 @@ class ArmyTask:
                 pass
         return img
 
+    def _panel_content_present(self, screenshot) -> bool:
+        """Panel content evidence when header landmark fails (e.g. transient
+        'Chiến lực tăng lên' toast overlays the gear header after collect).
+
+        True when the multi-box 4-slot idle grid OR multi-box thu-nhan collect
+        detectors positively match on THIS screenshot. Those card regions sit
+        below the toast and only render while the army panel is open — so they
+        are valid ARMY_MENU_OPEN evidence and must beat entry_recovery (the
+        right side of a panel-open capture still shows Main City, which
+        falsely returns MAIN_CITY / ENTRY). Fail-closed: only positive hits
+        on the current screenshot count.
+        """
+        try:
+            if self.detect_idle_slot_hits(screenshot):
+                return True
+            if self.detect_collect_targets(screenshot):
+                return True
+        except Exception:
+            return False
+        return False
+
     def _detect_state(self, screenshot) -> ArmyState:
         """
         Detect current state with priority. Fail-closed returns UNKNOWN.
-        Priority: RECRUIT_RESOURCE_POPUP > ARMY_DETAIL_OPEN > ARMY_MENU_OPEN > ENTRY > UNKNOWN
+        Priority: RECRUIT_RESOURCE_POPUP > ARMY_DETAIL_OPEN > ARMY_MENU_OPEN
+        (header OR panel content) > ENTRY > UNKNOWN.
+        ENTRY is defined by EntryRecovery (MAIN_CITY / WORLD_MAP_READY), NOT by
+        frame_quick_menu_arrow (arrow is a click target only - its score can be
+        > thr 0.15 while clearly at Main City, which caused false UNKNOWN).
+        panel_header >> panel content (idle/collect multi) >> entry_recovery:
+        a post-collect toast can cover the gear header (score 0.25-0.53 > 0.15)
+        while cards remain visible — entry_recovery must NOT win in that case.
         """
         # popup highest
         f_popup = self.frames.get("frame_resource_popup")
@@ -399,13 +614,100 @@ class ArmyTask:
             det, _ = f_header.detect(screenshot)
             if det:
                 return ArmyState.ARMY_MENU_OPEN
-        # entry via quick arrow
-        f_arrow = self.frames.get("frame_quick_menu_arrow")
-        if f_arrow is not None:
-            det, _ = f_arrow.detect(screenshot)
-            if det:
-                return ArmyState.ENTRY
+        # panel content fallback (header occluded by collect toast/banner):
+        # multi idle/collect card hits prove the panel is still open and must
+        # be checked BEFORE entry_recovery (right side still shows MAIN_CITY).
+        if self._panel_content_present(screenshot):
+            return ArmyState.ARMY_MENU_OPEN
+        # entry via shared EntryRecovery (MAIN_CITY / WORLD_MAP_READY)
+        try:
+            er_state, _ = self._get_entry_recovery().detect_state(screenshot)
+        except Exception:
+            er_state = EntryState.UNKNOWN
+        if er_state in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY):
+            self._entry_substate = er_state.value
+            return ArmyState.ENTRY
         return ArmyState.UNKNOWN
+
+    def _get_entry_recovery(self) -> AdaptiveEntryRecovery:
+        """Lazy-build (and cache) the shared entry recovery for this task.
+
+        Uses adaptive_entry_guard.create_entry_recovery (channel-order-tolerant
+        detect; RAM-only B<->R candidate, pattern files untouched). detect_state /
+        ensure_entry_state / toggle_entry_state are inherited from EntryRecovery.
+        """
+        if self._entry_recovery is None:
+            self._entry_recovery = create_entry_recovery(
+                adapter=self.adapter,
+                capture_fn=self._capture,
+                sleep_fn=time.sleep,
+            )
+            # ArmyTask does not load Gather entry frames; let the recovery
+            # load its own from patterns/Gather via its constructor pattern_dir.
+        return self._entry_recovery
+
+    def _ensure_army_entry(self, screenshot=None) -> bool:
+        """
+        Entry guard for ArmyTask (origin = MAIN_CITY island).
+
+        Mirrors gather_task._ensure_world_map / monster_task._ensure_world_map:
+        detect first; MAIN_CITY -> ok; WORLD_MAP_READY -> toggle (20,622) ->
+        re-detect; UNKNOWN -> EntryRecovery.ensure_entry_state(MAIN_CITY, max_attempts=3).
+        Fail-closed: returns False if not MAIN_CITY after bounded attempts.
+        Any ESC used goes through self.adapter (safety-audited in live_validation).
+        """
+        recovery = self._get_entry_recovery()
+        ss = screenshot if screenshot is not None else self._capture()
+        state, _ = recovery.detect_state(ss)
+
+        if state == EntryState.MAIN_CITY:
+            self._entry_substate = "MAIN_CITY"
+            return True
+
+        if state == EntryState.WORLD_MAP_READY:
+            # toggle map_menu island alias (20,622) -> MAIN_CITY, then re-detect
+            recovery.toggle_entry_state(EntryState.WORLD_MAP_READY, EntryState.MAIN_CITY)
+            ss2 = self._capture()
+            state2, _ = recovery.detect_state(ss2)
+            if state2 == EntryState.MAIN_CITY:
+                self._entry_substate = "MAIN_CITY"
+                return True
+            # toggle failed -> fall through to bounded recovery below
+
+        # UNKNOWN (or toggle failed): bounded recovery (ESC + Close-X fallback)
+        success, final_state = recovery.ensure_entry_state(
+            EntryState.MAIN_CITY, max_attempts=3
+        )
+        if success and final_state == EntryState.MAIN_CITY:
+            self._entry_substate = "MAIN_CITY"
+            return True
+        # fail-closed: verify once more; only MAIN_CITY counts
+        ss3 = self._capture()
+        state3, _ = recovery.detect_state(ss3)
+        self._entry_substate = state3.value
+        return state3 == EntryState.MAIN_CITY
+
+    def _recover_to_main_city_best_effort(self) -> bool:
+        """
+        Best-effort return to MAIN_CITY after a result has been determined
+        (terminal / fail-closed paths). Never raises; preserves result codes.
+        """
+        try:
+            recovery = self._get_entry_recovery()
+            army_state = self._detect_state(self._capture())
+            if army_state in (ArmyState.ARMY_MENU_OPEN, ArmyState.ARMY_DETAIL_OPEN,
+                              ArmyState.RECRUIT_RESOURCE_POPUP):
+                # _close_army_menu verifies MAIN_CITY via EntryRecovery
+                # (incl. bounded ensure_entry_state(MAIN_CITY, max_attempts=2) fallback)
+                return self._close_army_menu()
+            ok, final_state = recovery.ensure_entry_state(
+                EntryState.MAIN_CITY, max_attempts=2
+            )
+            self._entry_substate = final_state.value
+            return bool(ok)
+        except Exception as e:
+            print(f"[ArmyTask] best-effort MAIN_CITY recovery skipped: {e}")
+            return False
 
     def _press_esc(self):
         self.adapter.send_key("{ESC}")
@@ -436,44 +738,135 @@ class ArmyTask:
         det, _ = f.detect(screenshot)
         return bool(det)
 
+    def detect_idle_slot_hits(self, screenshot) -> List[Dict[str, Any]]:
+        """Per-slot idle detection over the 4-card SLOT_IDLE_REF_BOXES grid.
+
+        Each of the 4 boxes is tested independently on THIS screenshot at
+        SLOT_IDLE_MATCH_THRESHOLD (0.16) with x1/y1 section gating; facility
+        attribution comes from the grid (r1c1/r1c2 barracks, r1c3/r2c1 mech).
+        Returns ordered hits (recruit order r1c1, r1c2, r1c3, r2c1), each
+        {"slot", "box", "score", "facility"}. Fail-closed: only boxes
+        positively matching on the CURRENT screenshot are returned.
+        """
+        frame = self.frames.get("frame_slot_idle")
+        if frame is None or getattr(frame, "pattern", None) is None:
+            return []
+        hits: List[Dict[str, Any]] = []
+        for slot_id, box in zip(SLOT_IDLE_SLOT_IDS, SLOT_IDLE_REF_BOXES):
+            y1n = box[0][1]
+            if not (SLOT_IDLE_Y1_MIN <= y1n <= SLOT_IDLE_Y1_MAX):
+                continue
+            det, score = frame._match_box(screenshot, box, SLOT_IDLE_MATCH_THRESHOLD)
+            if not det:
+                continue
+            hits.append({
+                "slot": slot_id,
+                "box": box,
+                "score": float(score),
+                "facility": SLOT_IDLE_FACILITY[slot_id],
+            })
+        return hits
+
     def detect_idle_slots(self, screenshot) -> List[str]:
         """
-        Composite detection per facility: facility_label + slot_idle
-        Returns list of facility ids that have IDLE composite.
-        Each slot ROI isolated via slot_idle ref_box but gated by facility label.
+        Composite detection per facility over the 4-slot grid (multi-box like
+        COLLECT_REF_BOXES). Returns facility ids with >= 1 positively-idle
+        slot, in fixed order [barracks, mech].
+        Grid path (real multi-box hits): facility attribution comes from the
+        SLOT_IDLE grid box identity (r1c1/r1c2 barracks, r1c3/r2c1 mech) +
+        the positive idle match on THAT box - sufficient by itself. The
+        facility label is OR evidence only (a post-collect toast can cover
+        the label region, measured 0.89-1.00 on debug/army_full
+        03_after_collect_01/03_collect_stable while idle boxes still hit);
+        it is NOT required when box identity is known.
+        When no real multi-box hit is found (mocked _is_present / stubbed
+        detect on synthetic screenshots), falls back to the original
+        label-gated behavior (any label + pattern presence) so existing
+        offline tests keep working - the legacy path has NO box identity,
+        so the label remains the only attribution evidence there.
         """
+        hits = self.detect_idle_slot_hits(screenshot)
+        if hits:
+            return [fac for fac in ("barracks", "mech")
+                    if any(h["facility"] == fac for h in hits)]
+        # Legacy/mocked path: no real 4-box hit on this screenshot.
+        if not self._is_present("frame_slot_idle", screenshot):
+            return []
         result = []
-        # barracks idle
-        if self._is_present("frame_barracks_label", screenshot) and self._is_present("frame_slot_idle", screenshot):
+        if self._is_present("frame_barracks_label", screenshot):
             result.append("barracks")
-        # mech workshop idle
-        if self._is_present("frame_mech_workshop_label", screenshot) and self._is_present("frame_slot_idle", screenshot):
-            # distinguish: if both present we include both but caller handles per iteration
-            # use second distinct check - already same slot_idle, but facility label differs
-            # To avoid duplicate, only add mech if not already counting same slot; we keep simple: add if label present
-            if "barracks" not in result or self._is_present("frame_mech_workshop_label", screenshot):
-                # For mock tests idle for both facilities, report both
-                if "barracks" in result:
-                    # both facilities idle case -> include mech as second entry
-                    result.append("mech")
-                else:
-                    result.append("mech")
-                # But if barracks label was present and we added barracks, mech also added -> correct for test mocks
-                # For single-facility idle, above already handled via first branch; this ensures mech case when barracks not idle
-                # Simplify: if barracks was added and we just added mech duplicate, keep unique
-                result = list(dict.fromkeys(result))
-        # Edge: when only mech label present (barracks absent) first branch didn't add barracks
-        # second branch correctly adds mech already - deduped
+        if self._is_present("frame_mech_workshop_label", screenshot):
+            result.append("mech")
         return result
 
+    def detect_collect_targets(self, screenshot) -> List[Dict[str, Any]]:
+        """Ordered list of ALL positive thu-nhan collect targets on screenshot.
+
+        Uses ArmyFrame.detect_all at COLLECT_MATCH_THRESHOLD (0.16, measured
+        margin: real badges 0.0714/0.0949/0.1574 vs nearest non-target 0.2093
+        and entry/close negatives >= 0.33). Facility attribution via
+        facility_from_box() - the SAME 4-slot grid as slot-idle (y1 > 0.30 =>
+        row2 mech e.g. row2 col3 badge; row1 x1 >= 0.4 => col3 mech; else
+        barracks col1/col2). Sorted reading-order (row then column).
+        Each target: {"box": normalized, "score": float, "facility": str}.
+        Fail-closed: only boxes positively matching on THIS screenshot.
+        """
+        frame = self.frames.get("frame_collect_button")
+        if frame is None:
+            return []
+        hits = frame.detect_all(screenshot, threshold=COLLECT_MATCH_THRESHOLD)
+        targets: List[Dict[str, Any]] = []
+        for box, score in hits:
+            facility = facility_from_box(box)
+            targets.append({"box": box, "score": float(score), "facility": facility})
+        targets.sort(key=lambda t: (t["box"][0][1], t["box"][0][0]))
+        return targets
+
     def detect_ready_slots(self, screenshot) -> List[str]:
-        """Composite READY: facility_label + collect_button"""
+        """Composite READY: multi thu-nhan hits -> facilities (grid identity).
+
+        Uses detect_collect_targets (multi-box, not first-hit-only) so every
+        facility with >= 1 positive thu-nhan hit is included. Grid path: each
+        target box identity is KNOWN (it came from COLLECT_REF_BOXES) and
+        facility_from_box() attributes it on the same 4-slot grid as
+        slot-idle - sufficient attribution by itself; the facility label is
+        OR evidence only (post-collect toast covers both labels, measured
+        0.89-1.00 on debug/army_full 03_after_collect_* while badges still
+        match). Fail-closed: only positively-matching boxes on THIS
+        screenshot count (mech column row2 col3 "Thăng chức binh sĩ" badge is
+        attributed to mech - col3; vehicle/militia section badges never match
+        frame_collect_button, excluded out of scope).
+        When no real multi-box hit is found (mocked _is_present / stubbed
+        detect on synthetic screenshots), falls back to the original
+        label-gated behavior (any label + collect) so existing tests pass -
+        the legacy path has no box identity, so the label stays required.
+        """
+        targets = self.detect_collect_targets(screenshot)
+        if targets:
+            result: List[str] = []
+            for t in targets:
+                if t["facility"] not in result:
+                    result.append(t["facility"])
+            return result
+        # Legacy/mocked path: no real collect hit on this screenshot.
         result = []
         has_collect = self._is_present("frame_collect_button", screenshot)
-        if has_collect and self._is_present("frame_barracks_label", screenshot):
-            result.append("barracks")
-        if has_collect and self._is_present("frame_mech_workshop_label", screenshot):
-            result.append("mech")
+        if not has_collect:
+            return []
+        frame = self.frames.get("frame_collect_button")
+        matched = getattr(frame, "matched_ref_box", None) if frame is not None else None
+        if matched is not None:
+            if facility_from_box(matched) == "mech":
+                if self._is_present("frame_mech_workshop_label", screenshot):
+                    result.append("mech")
+            else:
+                if self._is_present("frame_barracks_label", screenshot):
+                    result.append("barracks")
+        else:
+            if self._is_present("frame_barracks_label", screenshot):
+                result.append("barracks")
+            if self._is_present("frame_mech_workshop_label", screenshot):
+                result.append("mech")
         # dedup
         result = list(dict.fromkeys(result))
         return result
@@ -498,35 +891,61 @@ class ArmyTask:
         if state != ArmyState.ENTRY:
             # fail-closed: not in ENTRY
             return False
-        ok = self._click_frame_center("frame_quick_menu_arrow", screenshot)
+        ok = self._click_strip_offset("frame_quick_menu_arrow", (0.90, 0.50), screenshot)
         if not ok:
             return False
-        time.sleep(0.8)
-        # verify ARMY_MENU_OPEN
+        time.sleep(1.2)
+        # verify ARMY_MENU_OPEN (gear header 31x31, ref_box ((0.5325,0.1227),(0.61,0.1702)), threshold 0.15 BGR+resize)
         screenshot2 = self._capture()
         state2 = self._detect_state(screenshot2)
         return state2 == ArmyState.ARMY_MENU_OPEN
 
     def _click_slot_idle(self, facility: str) -> bool:
-        """Click IDLE slot composite for given facility, preserve context."""
+        """Click the first positively-idle slot box for this facility.
+
+        Iterates the 4-slot grid in recruit order (barracks r1c1 -> r1c2,
+        mech r1c3 -> r2c1) and clicks the FIRST box that matches
+        frame_slot_idle on the CURRENT screenshot (fail-closed: never clicks
+        a slot without a positive multi-box hit on this shot). Preserves
+        facility context and verifies DETAIL open.
+        Attribution: a known grid box identity (r1c1/r1c2/r1c3/r2c1 from
+        SLOT_IDLE_REF_BOXES) + the positive idle hit ON THAT BOX is
+        sufficient; the facility label is OR evidence (post-collect toast
+        can cover the label region while the card still matches). The label
+        is required ONLY for an ambiguous/unknown box (legacy path with no
+        grid identity) - then missing label -> fail-closed False.
+        """
         screenshot = self._capture()
         # verify ARMY_MENU_OPEN
         state = self._detect_state(screenshot)
         if state != ArmyState.ARMY_MENU_OPEN:
             return False
-        # composite precondition
-        label_frame = "frame_barracks_label" if facility == "barracks" else "frame_mech_workshop_label"
-        if not self._is_present(label_frame, screenshot) or not self._is_present("frame_slot_idle", screenshot):
+        # multi-box: first idle hit for THIS facility in grid/recruit order
+        hits = [h for h in self.detect_idle_slot_hits(screenshot)
+                if h["facility"] == facility]
+        if not hits:
             return False
-        ok = self._click_frame_center("frame_slot_idle", screenshot)
-        if ok:
-            self._facility_context = facility
-            time.sleep(0.6)
-            # verify detail open
-            ss2 = self._capture()
-            st2 = self._detect_state(ss2)
-            return st2 == ArmyState.ARMY_DETAIL_OPEN
-        return False
+        order = {sid: i for i, sid in enumerate(SLOT_IDLE_SLOT_IDS)}
+        hits.sort(key=lambda h: order.get(
+            h.get("slot") or slot_idle_slot_id(h["box"]) or "", len(order)))
+        hit = hits[0]
+        slot_id = hit.get("slot") or slot_idle_slot_id(hit["box"])
+        label_frame = "frame_barracks_label" if facility == "barracks" else "frame_mech_workshop_label"
+        label_present = self._is_present(label_frame, screenshot)
+        if slot_id is None and not label_present:
+            # ambiguous box identity AND no label -> fail-closed
+            return False
+        # known grid identity + positive idle hit -> sufficient; label (when
+        # present) is OR evidence only (post-collect toast can hide it).
+        h_px, w_px = screenshot.shape[:2]
+        cx, cy = _center_absolute(hit["box"], (w_px, h_px))
+        self.adapter.click(cx, cy)
+        self._facility_context = facility
+        time.sleep(0.6)
+        # verify detail open
+        ss2 = self._capture()
+        st2 = self._detect_state(ss2)
+        return st2 == ArmyState.ARMY_DETAIL_OPEN
 
     def _select_level(self, target_level: int, screenshot=None) -> Tuple[bool, Optional[str]]:
         """
@@ -619,33 +1038,71 @@ class ArmyTask:
             return "terminated", ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value
 
     def _click_collect(self, facility: str) -> bool:
-        """Click collect_button on READY slot composite."""
+        """Click collect_button on READY slot composite for this facility.
+
+        Prefers a facility-specific target from detect_collect_targets (multi-
+        box: e.g. mech has row1 col3 + row2 col3 thu-nhan badges); those boxes
+        have KNOWN grid identity so the facility label is OR evidence only
+        (post-collect toast covers the labels while badges still match).
+        Falls back to first-hit click_center when no real multi-box hit
+        (mocked tests / legacy path) - the legacy path has no box identity,
+        so the label stays required there (fail-closed).
+        """
         ss = self._capture()
         state = self._detect_state(ss)
         if state != ArmyState.ARMY_MENU_OPEN:
             return False
-        label_frame = "frame_barracks_label" if facility == "barracks" else "frame_mech_workshop_label"
-        if not self._is_present(label_frame, ss) or not self._is_present("frame_collect_button", ss):
-            return False
-        ok = self._click_frame_center("frame_collect_button", ss)
+        targets = [t for t in self.detect_collect_targets(ss)
+                   if t["facility"] == facility]
+        if targets:
+            h, w = ss.shape[:2]
+            cx, cy = _center_absolute(targets[0]["box"], (w, h))
+            self.adapter.click(cx, cy)
+        else:
+            # legacy single-box path: label required (no multi-box identity)
+            label_frame = "frame_barracks_label" if facility == "barracks" else "frame_mech_workshop_label"
+            if not self._is_present(label_frame, ss):
+                return False
+            if not self._is_present("frame_collect_button", ss):
+                return False
+            ok = self._click_frame_center("frame_collect_button", ss)
+            if not ok:
+                return False
         time.sleep(0.5)
         # slot transitions to IDLE (verified next loop)
-        return ok
+        return True
 
     def _close_army_menu(self) -> bool:
-        """Close via ESC / island/castle neutral. Verify ENTRY."""
-        self._press_esc()
-        time.sleep(0.5)
+        """Close via map_menu island alias (20,622) derived from patterns/Gather frame_main_city_map_menu click box ((0.0125,0.9387),(0.0875,0.9693)). Panel needs 1.8s to fully retract. Fallback second click same position. Verify via EntryRecovery.detect_state == MAIN_CITY (NOT frame_quick_menu_arrow)."""
+        map_menu_box = ((0.0125, 0.9387), (0.0875, 0.9693))
+        recovery = self._get_entry_recovery()
+        # first attempt: compute click via normalized box center
+        ss0 = self._capture()
+        h0, w0 = ss0.shape[:2]
+        x, y = _center_absolute(map_menu_box, (w0, h0))
+        self.adapter.click(x, y)
+        time.sleep(1.8)  # panel retract fully per user note (island alias)
         ss = self._capture()
-        state = self._detect_state(ss)
-        if state == ArmyState.ENTRY:
+        st, _ = recovery.detect_state(ss)
+        if st == EntryState.MAIN_CITY:
+            self._entry_substate = "MAIN_CITY"
             return True
-        # fallback neutral click (if island via ESC not enough, try ESC again)
-        self._press_esc()
-        time.sleep(0.4)
+        # fallback: second click same position (world_map fallback is same alias; world_map uses same island click in practice)
+        h, w = ss.shape[:2]
+        x2, y2 = _center_absolute(map_menu_box, (w, h))
+        self.adapter.click(x2, y2)
+        time.sleep(1.2)
         ss2 = self._capture()
-        state2 = self._detect_state(ss2)
-        return state2 == ArmyState.ENTRY
+        st2, _ = recovery.detect_state(ss2)
+        if st2 == EntryState.MAIN_CITY:
+            self._entry_substate = "MAIN_CITY"
+            return True
+        # still not MAIN_CITY -> one final bounded ensure_entry_state
+        success, final_state = recovery.ensure_entry_state(
+            EntryState.MAIN_CITY, max_attempts=2
+        )
+        self._entry_substate = final_state.value
+        return bool(success) and final_state == EntryState.MAIN_CITY
 
     # -- high level flows --------------------------------------------------
 
@@ -659,6 +1116,7 @@ class ArmyTask:
 
         # ensure menu open
         if not self._open_army_menu():
+            self._recover_to_main_city_best_effort()
             return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
 
         recruited = 0
@@ -677,6 +1135,7 @@ class ArmyTask:
             # click idle -> detail
             if not self._click_slot_idle(facility):
                 # fail-closed: unknown/detail not opened
+                self._recover_to_main_city_best_effort()
                 return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
 
             # Level reset + target selection
@@ -684,27 +1143,32 @@ class ArmyTask:
             if not ok:
                 # ESC recovery to menu
                 self._press_esc()
+                self._recover_to_main_city_best_effort()
                 return self._build_result(False, ArmyResultType.FAILED.value, error_code=err)
 
             # Troop selection by parity
             ok2, err2 = self._select_troop_type(lvl, slot)
             if not ok2:
                 self._press_esc()
+                self._recover_to_main_city_best_effort()
                 return self._build_result(False, ArmyResultType.FAILED.value, error_code=err2)
 
             # Recruit
             if not self._click_recruit():
                 self._press_esc()
+                self._recover_to_main_city_best_effort()
                 return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
 
             # Resource popup branch
             action, err_code = self._handle_resource_popup()
             if action == "fail_closed":
                 self._press_esc()
+                self._recover_to_main_city_best_effort()
                 return self._build_result(False, ArmyResultType.FAILED.value, error_code=err_code)
             if action == "terminated":
-                # terminated RESOURCE_REQUIRED_NOT_ALLOWED - close menu and return partial
-                self._close_army_menu()
+                # terminated RESOURCE_REQUIRED_NOT_ALLOWED - best-effort return to
+                # MAIN_CITY (result code preserved; recovery after result determined)
+                self._recover_to_main_city_best_effort()
                 summary = f"Recruited {recruited}, terminated RESOURCE_REQUIRED_NOT_ALLOWED at slot {facility}"
                 return ArmyTaskResult(
                     success=False,
@@ -726,8 +1190,14 @@ class ArmyTask:
             facility_certain = self._facility_context is not None
             # after ESC we should be in menu; check slot normal via header present and not popup
             slot_normal = self._is_present("frame_recruit_panel_header", ss_after)
-            idle_present = self._is_present("frame_slot_idle", ss_after)
-            ready_present = self._is_present("frame_collect_button", ss_after)
+            # Multi-box 4-slot idle (any of r1c1/r1c2/r1c3/r2c1) OR legacy
+            # single-box presence - training requires NO idle anywhere.
+            idle_present = (bool(self.detect_idle_slot_hits(ss_after))
+                            or self._is_present("frame_slot_idle", ss_after))
+            # Multi-box thu-nhan too (e.g. only row2-col3 badge, score 0.1574
+            # > legacy 0.15 single-box detect) OR legacy single-box detect.
+            ready_present = (bool(self.detect_collect_targets(ss_after))
+                             or self._is_present("frame_collect_button", ss_after))
             popup_present = self._is_present("frame_resource_popup", ss_after)
             inferred = self.infer_training(facility_certain, slot_normal, idle_present, ready_present, popup_present)
             if inferred == "TRAINING":
@@ -749,6 +1219,7 @@ class ArmyTask:
     def run_collection(self) -> ArmyTaskResult:
         """Troop Collection: per READY slot click collect_button -> IDLE until none LEFT."""
         if not self._open_army_menu():
+            self._recover_to_main_city_best_effort()
             return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
         collected = 0
         while True:
@@ -764,6 +1235,7 @@ class ArmyTask:
             facility = ready[0]
             ok = self._click_collect(facility)
             if not ok:
+                self._recover_to_main_city_best_effort()
                 return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
             collected += 1
             self.collected_count = collected
@@ -784,6 +1256,15 @@ class ArmyTask:
         if self._check_cancel():
             self.lifecycle_state = "CANCELLED"
             return self._build_result(False, ArmyResultType.FAILED.value)
+
+        # Entry guard: detect WHERE the game is first; recover to MAIN_CITY
+        # origin (bounded EntryRecovery) or fail-closed before any action.
+        if not self._ensure_army_entry():
+            self.lifecycle_state = "FAILED"
+            return self._build_result(
+                False, ArmyResultType.FAILED.value,
+                error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value,
+            )
 
         # Recruitment phase
         rec_result = self.run_recruitment(target_level=target_level, troop_slot=troop_slot)
