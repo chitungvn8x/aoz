@@ -103,6 +103,25 @@ def save_debug(img_bgr, path):
     except Exception as e:
         print(f"  save failed {path}: {e}")
 
+def save_click_debug(img_bgr, path, x, y):
+    """Save overlay copy with red circle + crosshair at click (x,y). BGR red (0,0,255), radius 8 thickness 2."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        overlay = img_bgr.copy()
+        cx, cy = int(x), int(y)
+        # red circle radius 8 thickness 2
+        cv2.circle(overlay, (cx, cy), 8, (0, 0, 255), 2)
+        # crosshair: use drawMarker if available else manual lines
+        try:
+            cv2.drawMarker(overlay, (cx, cy), (0, 0, 255), markerType=cv2.MARKER_CROSS, markerSize=16, thickness=2)
+        except Exception:
+            cv2.line(overlay, (cx - 8, cy), (cx + 8, cy), (0, 0, 255), 2)
+            cv2.line(overlay, (cx, cy - 8), (cx, cy + 8), (0, 0, 255), 2)
+        cv2.imwrite(path, overlay)
+        print(f"  saved click-debug overlay {path} (click at ({cx},{cy}))")
+    except Exception as e:
+        print(f"  save click-debug failed {path}: {e}")
+
 def detect_all_frames(task, screenshot_bgr):
     scores = {}
     present = {}
@@ -236,6 +255,7 @@ def main():
             # capture verify
             bgr2 = adapter.capture_game_area()  # BGR direct
             save_debug(bgr2, os.path.join(debug_dir, "02_after_arrow.png"))
+            save_click_debug(bgr2, os.path.join(debug_dir, "02_after_arrow_click_debug.png"), cx, cy)
             scores2, present2 = detect_all_frames(task, bgr2)
             log_scores(scores2)
             state2 = task._detect_state(bgr2)
@@ -326,6 +346,7 @@ def main():
                     time.sleep(1.0)
                     bgr3 = adapter.capture_game_area()  # BGR direct
                     save_debug(bgr3, os.path.join(debug_dir, "03_detail.png"))
+                    save_click_debug(bgr3, os.path.join(debug_dir, "03_detail_click_debug.png"), cx, cy)
                     scores3, present3 = detect_all_frames(task, bgr3)
                     log_scores(scores3)
                     state3 = task._detect_state(bgr3)
@@ -397,6 +418,7 @@ def main():
                 time.sleep(1.8)  # panel retract fully per user note
                 bgr5 = adapter.capture_game_area()  # BGR direct
                 save_debug(bgr5, os.path.join(debug_dir, "05_after_close.png"))
+                save_click_debug(bgr5, os.path.join(debug_dir, "05_after_close_click_debug.png"), x, y)
                 scores5, _ = detect_all_frames(task, bgr5)
                 log_scores(scores5)
                 state5 = task._detect_state(bgr5)
@@ -415,6 +437,7 @@ def main():
                         time.sleep(1.2)
                         bgr5b = adapter.capture_game_area()
                         save_debug(bgr5b, os.path.join(debug_dir, "05b_after_close_retry.png"))
+                        save_click_debug(bgr5b, os.path.join(debug_dir, "05b_after_close_retry_click_debug.png"), x2, y2)
                         scores5b, _ = detect_all_frames(task, bgr5b)
                         log_scores(scores5b)
                         state5b = task._detect_state(bgr5b)
