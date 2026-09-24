@@ -1,0 +1,4 @@
+# Army Recruitment Configuration
+# Application-contract config_schema: use_resources boolean default false
+# Checkbox "Su dung tai nguyen" on bot UI
+use_resources: false
