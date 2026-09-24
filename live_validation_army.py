@@ -378,36 +378,60 @@ def main():
             print("\n[Step 4] No IDLE slots detected -> detection-only, skipping Detail click (prefer detection-only per safety)")
             # Could still report READY/TRAINING
 
-        # --- Step 6: Close panel via ESC 1x (no island click, budget 2nd ESC) ---
+        # --- Step 6: Close panel via map_menu island alias (20,622) derived from Gather/frame_main_city_map_menu click box ((0.0125,0.9387),(0.0875,0.9693)) ---
         step = 6
-        print("\n[Step 6] Close panel via ESC (safe close)")
-        # check if already not in panel
-        # Use last panel screenshot to determine current state
-        # capture current if not already
-        # We already have bgr_panel from last step
+        print("\n[Step 6] Close panel via map_menu island alias (20,622) - approved fix (no ESC, avoids exit popup at ENTRY)")
         cur_state = task._detect_state(bgr_panel)
         print(f"  current state before close: {cur_state.value}")
         if cur_state == ArmyState.ARMY_MENU_OPEN:
-            if len(adapter.escs) >= MAX_ESC:
-                print(f"  ESC budget exhausted ({len(adapter.escs)}/{MAX_ESC}) -> cannot close safely, will report current state")
+            if len(adapter.clicks) >= MAX_CLICKS:
+                print(f"  Click budget exhausted ({len(adapter.clicks)}/{MAX_CLICKS}) -> cannot close safely, will report current state")
                 terminal_state = cur_state.value
             else:
-                adapter.send_key("{ESC}")
-                time.sleep(1.0)
+                map_menu_box = ((0.0125, 0.9387), (0.0875, 0.9693))
+                h0, w0 = bgr_panel.shape[:2]
+                from army_task import _center_absolute as _lv_center
+                x, y = _lv_center(map_menu_box, (w0, h0))
+                print(f"  map_menu click at ({x},{y}) derived from click box {map_menu_box} in {w0}x{h0} => (20,622) in 400x652")
+                adapter.click(x, y)
+                time.sleep(1.8)  # panel retract fully per user note
                 bgr5 = adapter.capture_game_area()  # BGR direct
                 save_debug(bgr5, os.path.join(debug_dir, "05_after_close.png"))
                 scores5, _ = detect_all_frames(task, bgr5)
                 log_scores(scores5)
                 state5 = task._detect_state(bgr5)
-                print(f"[Step 6] after ESC close => {state5.value}")
+                print(f"[Step 6] after map_menu click (1.8s) => {state5.value} (verify ENTRY via quick_menu_arrow 0.03)")
                 last_scores = scores5
                 terminal_state = state5.value
-                if state5 in (ArmyState.ENTRY, ArmyState.ARMY_MENU_OPEN):
-                    print("  Close verified: returned to ENTRY or ARMY_MENU_OPEN")
+                if state5 == ArmyState.ENTRY:
+                    print("  Close verified: returned to ENTRY")
                 else:
-                    print(f"  Close terminal state {state5.value} (expected ENTRY)")
+                    print(f"  Not ENTRY after first click (state {state5.value}) -> fallback second map_menu click")
+                    if len(adapter.clicks) < MAX_CLICKS:
+                        h1, w1 = bgr5.shape[:2]
+                        x2, y2 = _lv_center(map_menu_box, (w1, h1))
+                        print(f"  fallback map_menu click at ({x2},{y2})")
+                        adapter.click(x2, y2)
+                        time.sleep(1.2)
+                        bgr5b = adapter.capture_game_area()
+                        save_debug(bgr5b, os.path.join(debug_dir, "05b_after_close_retry.png"))
+                        scores5b, _ = detect_all_frames(task, bgr5b)
+                        log_scores(scores5b)
+                        state5b = task._detect_state(bgr5b)
+                        print(f"[Step 6b] after fallback click => {state5b.value}")
+                        last_scores = scores5b
+                        terminal_state = state5b.value
+                        bgr5 = bgr5b
+                        if state5b == ArmyState.ENTRY:
+                            print("  Close verified after fallback: ENTRY")
+                        else:
+                            print(f"  Still not ENTRY ({state5b.value}) -> fail-closed")
+                    else:
+                        print("  Click budget exhausted for fallback -> fail-closed")
+                    if terminal_state not in (ArmyState.ENTRY.value,):
+                        print(f"  Close terminal state {terminal_state} (expected ENTRY) -> fail-closed")
         else:
-            print(f"  Not in panel (state {cur_state.value}), skipping close ESC")
+            print(f"  Not in panel (state {cur_state.value}), skipping close map_menu click")
             terminal_state = cur_state.value
 
         # Final summary

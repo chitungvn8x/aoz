@@ -632,14 +632,22 @@ class ArmyTask:
         return ok
 
     def _close_army_menu(self) -> bool:
-        """Close via ESC / neutral tap. Verify ENTRY. Panel needs time to fully retract."""
-        self._press_esc()
-        time.sleep(1.5)  # panel retract fully per user note
+        """Close via map_menu island alias (20,622) derived from patterns/Gather frame_main_city_map_menu click box ((0.0125,0.9387),(0.0875,0.9693)). Panel needs 1.8s to fully retract. Fallback second click same position if not ENTRY."""
+        map_menu_box = ((0.0125, 0.9387), (0.0875, 0.9693))
+        # first attempt: compute click via normalized box center
+        ss0 = self._capture()
+        h0, w0 = ss0.shape[:2]
+        x, y = _center_absolute(map_menu_box, (w0, h0))
+        self.adapter.click(x, y)
+        time.sleep(1.8)  # panel retract fully per user note (island alias)
         ss = self._capture()
         state = self._detect_state(ss)
         if state == ArmyState.ENTRY:
             return True
-        self._press_esc()
+        # fallback: second click same position (world_map fallback is same alias; world_map uses same island click in practice)
+        h, w = ss.shape[:2]
+        x2, y2 = _center_absolute(map_menu_box, (w, h))
+        self.adapter.click(x2, y2)
         time.sleep(1.2)
         ss2 = self._capture()
         state2 = self._detect_state(ss2)
