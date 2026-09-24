@@ -9,8 +9,10 @@ Safety Budget (strict):
   max 2 ESC
   max 5 captures
 Forbidden: recruit_button, resource_popup_confirm, troop strips, level tabs beyond optional Level2 anchor
-Entry: ENTRY (quick_menu_arrow) or ARMY_MENU_OPEN -> if UNKNOWN => 1 ESC re-detect then stop
-Stop: panel open + 1 Detail verified (slot_idle -> detail_back_button -> ESC -> panel) + ESC close panel -> ENTRY/ARMY_MENU_OPEN
+Entry: ENTRY defined via entry_recovery (MAIN_CITY / WORLD_MAP_READY), or ARMY_MENU_OPEN
+       -> if UNKNOWN => 1 ESC (budget-gated) re-detect then fail-closed stop (no more ESC)
+       arrow score is click-target only, NOT a state landmark (false-UNKNOWN defect fix)
+Stop: panel open + 1 Detail verified (slot_idle -> detail_back_button -> ESC -> panel) + ESC close panel -> ENTRY (MAIN_CITY via entry_recovery)
 Recovery: exactly 1 ESC Detail->panel, 1 ESC panel->ENTRY
 """
 
@@ -34,6 +36,8 @@ import cv2
 import numpy as np
 from ldplayer_adapter import LDPlayerAdapter
 from army_task import ArmyTask, ArmyConfig, ArmyState, ArmyFrame
+from entry_recovery import EntryState
+from adaptive_entry_guard import create_entry_recovery
 
 THRESHOLD = 0.15
 MAX_CLICKS = 3
@@ -191,18 +195,50 @@ def main():
     last_scores = {}
 
     try:
-        # --- Step 1: Entry detection ---
+        # --- Step 1: Entry detection via shared EntryRecovery (arrow = click target only) ---
         step = 1
-        print("\n[Step 1] Entry detection (ENTRY vs ARMY_MENU_OPEN)")
+        print("\n[Step 1] Entry detection via entry_recovery (ENTRY vs ARMY_MENU_OPEN)")
         bgr1 = adapter.capture_game_area()  # BGR direct - no conversion, preserves true-color like entry_recovery.SimpleFrame
         save_debug(bgr1, os.path.join(debug_dir, "01_entry.png"))
         scores1, present1 = detect_all_frames(task, bgr1)
         log_scores(scores1)
+        # Shared EntryRecovery detection: frame_quick_menu_arrow is NO LONGER used
+        # for state detection (its score can be 0.178 > thr while clearly at Main City).
+        lv_recovery = create_entry_recovery(
+            adapter=adapter,
+            capture_fn=adapter.capture_game_area,
+            sleep_fn=time.sleep,
+            pattern_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns"),
+        )
+        er_state, er_score = lv_recovery.detect_state(bgr1)
+        q_score = scores1.get("frame_quick_menu_arrow", 1.0)
+        print(f"[Step 1] ENTRY confirmed via entry_recovery: {er_state.value} score={er_score:.4f}")
+        print(f"[Step 1] frame_quick_menu_arrow score={q_score:.4f} (click-target only, NOT state; thr={THRESHOLD})")
+        if er_state == EntryState.WORLD_MAP_READY:
+            # Army origin = MAIN_CITY island (arrow visible from Main City);
+            # toggle (20,622) -> MAIN_CITY first, click-budget checked (toggle+arrow+close = 3)
+            print("[Step 1] entry_recovery WORLD_MAP_READY -> toggle to MAIN_CITY (army origin)")
+            if len(adapter.clicks) + 3 > MAX_CLICKS:
+                print(f"[Step 1] Click budget {MAX_CLICKS} cannot cover toggle+arrow+close -> fail-closed STOP")
+                terminal_state = "UNKNOWN"
+                raise SystemExit(0)
+            lv_recovery.toggle_entry_state(EntryState.WORLD_MAP_READY, EntryState.MAIN_CITY)
+            bgr1 = adapter.capture_game_area()
+            save_debug(bgr1, os.path.join(debug_dir, "01a_after_toggle_main_city.png"))
+            scores1, present1 = detect_all_frames(task, bgr1)
+            log_scores(scores1)
+            er_state, er_score = lv_recovery.detect_state(bgr1)
+            print(f"[Step 1] after toggle ENTRY confirmed via entry_recovery: {er_state.value} score={er_score:.4f}")
+            q_score = scores1.get("frame_quick_menu_arrow", 1.0)
         state1 = task._detect_state(bgr1)
-        print(f"[Step 1] _detect_state => {state1.value}")
+        print(f"[Step 1] _detect_state => {state1.value} (entry_substate={getattr(task, '_entry_substate', None)})")
         last_scores = scores1
 
         if state1 == ArmyState.UNKNOWN:
+            if len(adapter.escs) >= MAX_ESC:
+                print(f"[Step 1] ESC budget exhausted ({len(adapter.escs)}/{MAX_ESC}) -> fail-closed STOP (no more ESC)")
+                terminal_state = state1.value
+                raise SystemExit(0)
             print("[Step 1] UNKNOWN -> sending 1 ESC recovery as per spec, then re-detect")
             # budget check before ESC
             if len(adapter.escs) < MAX_ESC:
@@ -212,6 +248,9 @@ def main():
                 save_debug(bgr1b, os.path.join(debug_dir, "01b_after_esc.png"))
                 scores1b, present1b = detect_all_frames(task, bgr1b)
                 log_scores(scores1b)
+                er_b, er_b_score = lv_recovery.detect_state(bgr1b)
+                er_score = er_b_score
+                print(f"[Step 1] after ESC ENTRY confirmed via entry_recovery: {er_b.value} score={er_b_score:.4f}")
                 state1b = task._detect_state(bgr1b)
                 print(f"[Step 1b] after ESC => {state1b.value}")
                 bgr1 = bgr1b
@@ -220,7 +259,7 @@ def main():
                 state1 = state1b
                 last_scores = scores1b
             if state1 == ArmyState.UNKNOWN:
-                print("[Step 1] Still UNKNOWN after 1 ESC -> fail-closed STOP")
+                print("[Step 1] Still UNKNOWN after 1 ESC -> fail-closed STOP (no more ESC)")
                 terminal_state = state1.value
                 raise SystemExit(0)  # graceful stop, will report
 
@@ -231,12 +270,12 @@ def main():
             bgr_panel = bgr1
             scores_panel = scores1
         elif state1 == ArmyState.ENTRY:
-            # Check quick_menu_arrow present score must be <= threshold else fail-closed
-            q_score = scores1.get("frame_quick_menu_arrow", 1.0)
-            if q_score > THRESHOLD:
-                print(f"[Step 1] ENTRY claimed but quick_menu_arrow score {q_score:.4f} > thr -> fail-closed UNKNOWN STOP")
-                terminal_state = "UNKNOWN"
-                raise SystemExit(0)
+            # ENTRY already confirmed via entry_recovery above (MAIN_CITY origin).
+            # Arrow score NO LONGER gates state detection (defect: 0.178 > thr while
+            # clearly at Main City caused false UNKNOWN). Arrow remains the allowed
+            # panel-open click target (relative offset inside its ref_box).
+            print(f"[Step 1] ENTRY substate={getattr(task, '_entry_substate', None)} via entry_recovery; "
+                  f"arrow score={q_score:.4f} (click-target only, not gated)")
             # Click quick_menu_arrow -> open panel
             step = 2
             print("\n[Step 2] Click frame_quick_menu_arrow to open Army panel")
@@ -422,13 +461,15 @@ def main():
                 scores5, _ = detect_all_frames(task, bgr5)
                 log_scores(scores5)
                 state5 = task._detect_state(bgr5)
-                print(f"[Step 6] after map_menu click (1.8s) => {state5.value} (verify ENTRY via quick_menu_arrow 0.03)")
+                er5, er5_score = lv_recovery.detect_state(bgr5)
+                print(f"[Step 6] after map_menu click (1.8s) => {state5.value}; "
+                      f"entry_recovery => {er5.value} score={er5_score:.4f} (verify ENTRY = MAIN_CITY, NOT arrow)")
                 last_scores = scores5
                 terminal_state = state5.value
-                if state5 == ArmyState.ENTRY:
-                    print("  Close verified: returned to ENTRY")
+                if state5 == ArmyState.ENTRY and er5 == EntryState.MAIN_CITY:
+                    print(f"[Step 6] Close verified: ENTRY confirmed via entry_recovery: MAIN_CITY score={er5_score:.4f}")
                 else:
-                    print(f"  Not ENTRY after first click (state {state5.value}) -> fallback second map_menu click")
+                    print(f"  Not MAIN_CITY ENTRY after first click (state {state5.value}, entry_recovery {er5.value}) -> fallback second map_menu click")
                     if len(adapter.clicks) < MAX_CLICKS:
                         h1, w1 = bgr5.shape[:2]
                         x2, y2 = _lv_center(map_menu_box, (w1, h1))
@@ -441,14 +482,16 @@ def main():
                         scores5b, _ = detect_all_frames(task, bgr5b)
                         log_scores(scores5b)
                         state5b = task._detect_state(bgr5b)
-                        print(f"[Step 6b] after fallback click => {state5b.value}")
+                        er5b, er5b_score = lv_recovery.detect_state(bgr5b)
+                        print(f"[Step 6b] after fallback click => {state5b.value}; "
+                              f"entry_recovery => {er5b.value} score={er5b_score:.4f}")
                         last_scores = scores5b
                         terminal_state = state5b.value
                         bgr5 = bgr5b
-                        if state5b == ArmyState.ENTRY:
-                            print("  Close verified after fallback: ENTRY")
+                        if state5b == ArmyState.ENTRY and er5b == EntryState.MAIN_CITY:
+                            print(f"[Step 6b] Close verified after fallback: ENTRY confirmed via entry_recovery: MAIN_CITY score={er5b_score:.4f}")
                         else:
-                            print(f"  Still not ENTRY ({state5b.value}) -> fail-closed")
+                            print(f"  Still not MAIN_CITY ENTRY ({state5b.value} / {er5b.value}) -> fail-closed")
                     else:
                         print("  Click budget exhausted for fallback -> fail-closed")
                     if terminal_state not in (ArmyState.ENTRY.value,):

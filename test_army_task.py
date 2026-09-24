@@ -7,14 +7,30 @@ use_resources branch, RESOURCE_REQUIRED_NOT_ALLOWED, ESC, UNKNOWN, fail-closed.
 import os
 import sys
 import numpy as np
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import cv2
 
 from army_task import (
     ArmyTask, ArmyConfig, ArmyState, ArmyResultType, ArmyErrorCode,
     LEVEL_STRIP_OFFSETS, TROOP_ODD_OFFSETS, TROOP_EVEN_OFFSETS,
     _strip_absolute, _ref_center, _center_absolute,
+    COLLECT_REF_BOXES, COLLECT_MECH_X1_MIN, COLLECT_MATCH_THRESHOLD,
+    SLOT_IDLE_REF_BOXES, SLOT_IDLE_SLOT_IDS, SLOT_IDLE_FACILITY,
+    SLOT_IDLE_RECRUIT_ORDER, SLOT_IDLE_MECH_X1_MIN, SLOT_IDLE_ROW2_Y1_MIN,
+    SLOT_IDLE_Y1_MIN, SLOT_IDLE_Y1_MAX, SLOT_IDLE_MATCH_THRESHOLD,
+    facility_from_box, slot_idle_slot_id,
 )
+from entry_recovery import EntryState, EntryRecovery, SimpleFrame
+from adaptive_entry_guard import (
+    AdaptiveSimpleFrame, AdaptiveEntryRecovery, create_entry_recovery,
+    ADAPTIVE_ENTRY_MATCH_THRESHOLD,
+)
+
+_PATTERN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns")
+_GATHER_DIR = os.path.join(_PATTERN_DIR, "Gather")
 
 
 # ---------------------------------------------------------------------------
@@ -74,6 +90,46 @@ def mock_capture(task, screenshot=None):
     if screenshot is None:
         screenshot = np.zeros((652, 400, 3), dtype=np.uint8)
     task._capture = lambda: screenshot
+
+
+class FakeEntryRecovery:
+    """Mock EntryRecovery with scripted detect_state sequence (last value repeats)."""
+
+    def __init__(self, detect_states=None, ensure_result=None):
+        self.detect_states = list(detect_states or [(EntryState.UNKNOWN, 1.0)])
+        self.ensure_result = ensure_result if ensure_result is not None else (False, EntryState.UNKNOWN)
+        self.detect_calls = 0
+        self.ensure_calls = []
+        self.toggle_calls = []
+        self._i = 0
+
+    def detect_state(self, screenshot):
+        st = self.detect_states[min(self._i, len(self.detect_states) - 1)]
+        self._i += 1
+        self.detect_calls += 1
+        return st
+
+    def toggle_entry_state(self, current, target, **kw):
+        self.toggle_calls.append((current, target))
+        return False
+
+    def ensure_entry_state(self, target_state, max_attempts=6):
+        self.ensure_calls.append((target_state, max_attempts))
+        return self.ensure_result
+
+
+def mock_upper_frames_absent(task):
+    """Force popup/detail/header branches off so ENTRY/UNKNOWN branch is reached."""
+    for name in ("frame_resource_popup", "frame_detail_back_button", "frame_recruit_panel_header"):
+        f = task.frames.get(name)
+        if f:
+            f.detect = lambda ss, _n=name: (False, 1.0)
+
+
+def mock_arrow(task, det, score):
+    f = task.frames.get("frame_quick_menu_arrow")
+    if f:
+        f.detect = lambda ss: (det, score)
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +495,980 @@ def test_collection_loop():
     print("  PASS")
 
 
+def test_entry_state_via_entry_recovery_main_city():
+    print("test_entry_state_via_entry_recovery_main_city")
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    mock_upper_frames_absent(task)
+    # Defect repro: arrow score 0.178 > thr 0.15 (would have been False under old detector)
+    mock_arrow(task, False, 0.178)
+    task._entry_recovery = FakeEntryRecovery(detect_states=[(EntryState.MAIN_CITY, 0.042)])
+    state = task._detect_state(ss)
+    assert state == ArmyState.ENTRY, f"expected ENTRY via EntryRecovery, got {state}"
+    assert task._entry_substate == "MAIN_CITY"
+    # arrow still reports not-detected (>0.15) yet ENTRY is claimed via entry_recovery
+    det, score = task.frames["frame_quick_menu_arrow"].detect(ss)
+    assert det is False and score == 0.178
+    print("  PASS")
+
+
+def test_entry_state_via_entry_recovery_world_map():
+    print("test_entry_state_via_entry_recovery_world_map")
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    mock_upper_frames_absent(task)
+    mock_arrow(task, False, 1.0)
+    task._entry_recovery = FakeEntryRecovery(detect_states=[(EntryState.WORLD_MAP_READY, 0.05)])
+    state = task._detect_state(ss)
+    assert state == ArmyState.ENTRY, f"expected ENTRY via EntryRecovery WORLD_MAP_READY, got {state}"
+    assert task._entry_substate == "WORLD_MAP_READY"
+    print("  PASS")
+
+
+def test_unknown_only_when_entry_recovery_unknown():
+    print("test_unknown_only_when_entry_recovery_unknown")
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    mock_upper_frames_absent(task)
+    # Arrow present at great score but EntryRecovery says UNKNOWN -> UNKNOWN wins
+    # (arrow must NO LONGER drive state detection)
+    mock_arrow(task, True, 0.03)
+    task._entry_recovery = FakeEntryRecovery(detect_states=[(EntryState.UNKNOWN, 1.0)])
+    state = task._detect_state(ss)
+    assert state == ArmyState.UNKNOWN, f"expected UNKNOWN, got {state}"
+    # Arrow absent + EntryRecovery UNKNOWN -> still UNKNOWN
+    mock_arrow(task, False, 1.0)
+    task._entry_recovery = FakeEntryRecovery(detect_states=[(EntryState.UNKNOWN, 1.0)])
+    state2 = task._detect_state(ss)
+    assert state2 == ArmyState.UNKNOWN
+    print("  PASS")
+
+
+def test_detect_state_header_beats_entry():
+    """panel_header >> entry_recovery: header detects -> MENU even if entry says MAIN_CITY."""
+    print("test_detect_state_header_beats_entry")
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    # popup/back absent; header present
+    for name in ("frame_resource_popup", "frame_detail_back_button"):
+        f = task.frames.get(name)
+        if f:
+            f.detect = lambda s, _n=name: (False, 1.0)
+    task.frames["frame_recruit_panel_header"].detect = \
+        lambda s: (True, 0.05)
+    task._entry_recovery = FakeEntryRecovery(detect_states=[(EntryState.MAIN_CITY, 0.169)])
+    task.detect_idle_slot_hits = lambda s: []
+    task.detect_collect_targets = lambda s: []
+    state = task._detect_state(ss)
+    assert state == ArmyState.ARMY_MENU_OPEN, f"expected MENU via header, got {state}"
+    print("  PASS")
+
+
+def test_detect_state_panel_content_beats_entry_when_header_occluded():
+    """BUG1: toast covers gear header (score>0.15) while idle/collect cards
+    remain -> ARMY_MENU_OPEN via panel content, NOT false ENTRY from
+    entry_recovery MAIN_CITY (right side of panel capture still shows city)."""
+    print("test_detect_state_panel_content_beats_entry_when_header_occluded")
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    mock_upper_frames_absent(task)  # header/back/popup all absent
+    # entry_recovery would claim MAIN_CITY (adaptive score ~0.169 <= 0.20)
+    task._entry_recovery = FakeEntryRecovery(detect_states=[(EntryState.MAIN_CITY, 0.169)])
+
+    # (a) multi idle hits present (03_after_collect: r1c1+r1c2)
+    task.detect_idle_slot_hits = lambda s: [
+        {"slot": "r1c1", "box": SLOT_IDLE_REF_BOXES[0], "score": 0.0006,
+         "facility": "barracks"},
+        {"slot": "r1c2", "box": SLOT_IDLE_REF_BOXES[1], "score": 0.0702,
+         "facility": "barracks"},
+    ]
+    task.detect_collect_targets = lambda s: []
+    state = task._detect_state(ss)
+    assert state == ArmyState.ARMY_MENU_OPEN, \
+        f"idle content must yield MENU (header occluded), got {state}"
+
+    # (b) only collect badges present (no idle)
+    task.detect_idle_slot_hits = lambda s: []
+    task.detect_collect_targets = lambda s: [
+        {"box": COLLECT_REF_BOXES[0], "score": 0.0714, "facility": "barracks"},
+    ]
+    state = task._detect_state(ss)
+    assert state == ArmyState.ARMY_MENU_OPEN, \
+        f"collect content must yield MENU, got {state}"
+
+    # (c) no content -> ENTRY via entry_recovery still works (fail path intact)
+    task.detect_idle_slot_hits = lambda s: []
+    task.detect_collect_targets = lambda s: []
+    task._entry_recovery = FakeEntryRecovery(detect_states=[(EntryState.MAIN_CITY, 0.169)])
+    state = task._detect_state(ss)
+    assert state == ArmyState.ENTRY, \
+        f"no panel content + MAIN_CITY => ENTRY, got {state}"
+    print("  PASS")
+
+
+def test_detect_state_detail_still_wins_over_panel_content():
+    """DETAIL (back button + facility context) beats panel-content fallback."""
+    print("test_detect_state_detail_still_wins_over_panel_content")
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    task.frames["frame_resource_popup"].detect = lambda s: (False, 1.0)
+    task.frames["frame_detail_back_button"].detect = lambda s: (True, 0.05)
+    task.frames["frame_recruit_panel_header"].detect = lambda s: (False, 1.0)
+    task._facility_context = "barracks"
+    task.detect_idle_slot_hits = lambda s: [
+        {"slot": "r1c1", "box": SLOT_IDLE_REF_BOXES[0], "score": 0.01,
+         "facility": "barracks"},
+    ]
+    state = task._detect_state(ss)
+    assert state == ArmyState.ARMY_DETAIL_OPEN, f"expected DETAIL, got {state}"
+    print("  PASS")
+
+
+def test_ensure_army_entry_fail_closed_persistent_unknown():
+    print("test_ensure_army_entry_fail_closed_persistent_unknown")
+    task, _ = make_task()
+    # persistent UNKNOWN: detect always UNKNOWN, bounded ensure fails
+    rec = FakeEntryRecovery(
+        detect_states=[(EntryState.UNKNOWN, 1.0)],
+        ensure_result=(False, EntryState.UNKNOWN),
+    )
+    task._entry_recovery = rec
+    ok = task._ensure_army_entry()
+    assert ok is False, "must fail-closed on persistent UNKNOWN"
+    # bounded recovery invoked with target MAIN_CITY and max_attempts=3
+    assert rec.ensure_calls == [(EntryState.MAIN_CITY, 3)], f"ensure calls {rec.ensure_calls}"
+    # positive control: already MAIN_CITY -> True with 0 ensure calls
+    rec2 = FakeEntryRecovery(detect_states=[(EntryState.MAIN_CITY, 0.05)])
+    task._entry_recovery = rec2
+    assert task._ensure_army_entry() is True
+    assert rec2.ensure_calls == []
+    print("  PASS")
+
+
+def test_close_army_menu_verifies_via_entry_recovery():
+    print("test_close_army_menu_verifies_via_entry_recovery")
+    task, adapter = make_task()
+    # Arrow would claim ENTRY (True, 0.03) under old detector - must NOT be used
+    mock_arrow(task, True, 0.03)
+    # recovery: 1st verify not MAIN_CITY -> fallback 2nd click -> 2nd verify MAIN_CITY
+    rec = FakeEntryRecovery(detect_states=[
+        (EntryState.UNKNOWN, 1.0),
+        (EntryState.MAIN_CITY, 0.06),
+    ])
+    task._entry_recovery = rec
+    with patch("time.sleep", lambda s: None):
+        ok = task._close_army_menu()
+    assert ok is True
+    # two map_menu clicks (first + fallback) proves verification went through
+    # EntryRecovery (old arrow-based code would have passed after 1st click)
+    assert len(adapter.click_log) == 2, f"clicks {adapter.click_log}"
+    assert rec.detect_calls == 2
+    assert rec.ensure_calls == []
+    assert task._entry_substate == "MAIN_CITY"
+
+    # persistent UNKNOWN -> final bounded ensure_entry_state(MAIN_CITY, max_attempts=2)
+    rec2 = FakeEntryRecovery(
+        detect_states=[(EntryState.UNKNOWN, 1.0)],
+        ensure_result=(True, EntryState.MAIN_CITY),
+    )
+    task2, adapter2 = make_task()
+    mock_arrow(task2, True, 0.03)
+    task2._entry_recovery = rec2
+    with patch("time.sleep", lambda s: None):
+        ok2 = task2._close_army_menu()
+    assert ok2 is True
+    assert rec2.ensure_calls == [(EntryState.MAIN_CITY, 2)], f"ensure {rec2.ensure_calls}"
+    assert len(adapter2.click_log) == 2
+    print("  PASS")
+
+
+# ---------------------------------------------------------------------------
+# Adaptive entry guard tests (offline, no emulator)
+# ---------------------------------------------------------------------------
+
+def _noise_canvas(seed=7, h=652, w=400):
+    rng = np.random.default_rng(seed)
+    return rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+
+
+def _paste_pattern(canvas, pattern_img, ref_box):
+    """Place pattern_img into ref_box region of a copy of canvas."""
+    out = canvas.copy()
+    h, w = out.shape[:2]
+    (x1, y1), (x2, y2) = ref_box
+    rx1 = max(0, min(int(x1 * w), w - 1))
+    ry1 = max(0, min(int(y1 * h), h - 1))
+    rx2 = max(rx1 + 1, min(int(x2 * w), w))
+    ry2 = max(ry1 + 1, min(int(y2 * h), h))
+    out[ry1:ry2, rx1:rx2] = cv2.resize(pattern_img, (rx2 - rx1, ry2 - ry1))
+    return out
+
+
+def test_adaptive_simple_frame_swapped_winner():
+    print("test_adaptive_simple_frame_swapped_winner")
+    from entry_recovery import SimpleFrame
+    frame = AdaptiveSimpleFrame("main_city_map_menu", pattern_dir=_GATHER_DIR)
+    assert frame._winner is None
+    # screenshot only matches after B<->R swap of the pattern
+    ss = _paste_pattern(_noise_canvas(seed=7), frame._pattern_swapped, frame.ref_box)
+    det, score = frame.detect(ss)
+    assert det is True, f"swapped detect failed score={score}"
+    assert frame._winner == "swapped"
+    assert score <= 0.15
+    # proof: native-only SimpleFrame cannot match the same screenshot
+    plain = SimpleFrame("main_city_map_menu", pattern_dir=_GATHER_DIR)
+    det_plain, score_plain = plain.detect(ss)
+    assert det_plain is False, f"native-only should fail, got {score_plain}"
+    print("  PASS")
+
+
+def test_adaptive_simple_frame_native_winner():
+    print("test_adaptive_simple_frame_native_winner")
+    frame = AdaptiveSimpleFrame("main_city_map_menu", pattern_dir=_GATHER_DIR)
+    # screenshot matches the pattern as-is -> native wins, no swap needed
+    ss = _paste_pattern(_noise_canvas(seed=13), frame.pattern, frame.ref_box)
+    det, score = frame.detect(ss)
+    assert det is True, f"native detect failed score={score}"
+    assert frame._winner == "native"
+    assert score <= 0.15
+    print("  PASS")
+
+
+def test_adaptive_simple_frame_caches_winner():
+    print("test_adaptive_simple_frame_caches_winner")
+    frame = AdaptiveSimpleFrame("main_city_map_menu", pattern_dir=_GATHER_DIR)
+    ss = _paste_pattern(_noise_canvas(seed=7), frame._pattern_swapped, frame.ref_box)
+    calls = []
+    orig = AdaptiveSimpleFrame._match
+    def counting(region, pat):
+        calls.append(pat)
+        return orig(region, pat)
+    frame._match = counting
+    det1, score1 = frame.detect(ss)
+    assert det1 is True
+    assert frame._winner == "swapped"
+    assert len(calls) == 2, f"first detect must test both orders, got {len(calls)}"
+    det2, score2 = frame.detect(ss)
+    assert det2 is True
+    assert len(calls) == 3, f"second detect must use cached winner only, got {len(calls)}"
+    assert calls[2] is frame._pattern_swapped
+    assert score1 == score2
+    # reset_winner forces re-evaluation of both orders
+    frame.reset_winner()
+    assert frame._winner is None
+    det3, _ = frame.detect(ss)
+    assert len(calls) == 5, f"after reset both orders tested again, got {len(calls)}"
+    assert frame._winner == "swapped"
+    print("  PASS")
+
+
+def test_adaptive_entry_recovery_swap_path_main_city():
+    print("test_adaptive_entry_recovery_swap_path_main_city")
+    rec = create_entry_recovery(pattern_dir=_PATTERN_DIR)
+    assert isinstance(rec, AdaptiveEntryRecovery)
+    assert isinstance(rec, EntryRecovery)
+    city = rec.frames.get("main_city_map_menu")
+    assert isinstance(city, AdaptiveSimpleFrame)
+    # synthetic MAIN_CITY: pattern with B<->R swapped placed in ref_box region
+    ss = _paste_pattern(_noise_canvas(seed=21), city._pattern_swapped, city.ref_box)
+    st, score = rec.detect_state(ss)
+    assert st == EntryState.MAIN_CITY, f"expected MAIN_CITY via swap path, got {st} score={score}"
+    # negative: pure noise -> UNKNOWN (fail-closed)
+    rec2 = create_entry_recovery(pattern_dir=_PATTERN_DIR)
+    st2, _ = rec2.detect_state(_noise_canvas(seed=99))
+    assert st2 == EntryState.UNKNOWN, f"expected UNKNOWN on noise, got {st2}"
+    print("  PASS")
+
+
+def test_create_entry_recovery_returns_adaptive():
+    print("test_create_entry_recovery_returns_adaptive")
+    rec = create_entry_recovery(pattern_dir=_PATTERN_DIR)
+    assert type(rec) is AdaptiveEntryRecovery
+    # army task wiring: _get_entry_recovery builds the adaptive factory
+    task, _ = make_task()
+    trec = task._get_entry_recovery()
+    assert isinstance(trec, AdaptiveEntryRecovery)
+    # detect_state / ensure_entry_state / toggle_entry_state inherited (not overridden)
+    assert "detect_state" not in AdaptiveEntryRecovery.__dict__
+    assert "ensure_entry_state" not in AdaptiveEntryRecovery.__dict__
+    assert "toggle_entry_state" not in AdaptiveEntryRecovery.__dict__
+    print("  PASS")
+
+
+def test_adaptive_no_cache_poison_on_failed_detect():
+    """Both-orders-fail detect must leave _winner None (no poison), then a later
+    good screenshot must detect via swapped (live repro: dark-first then 01b)."""
+    print("test_adaptive_no_cache_poison_on_failed_detect")
+    frame = AdaptiveSimpleFrame("main_city_map_menu", pattern_dir=_GATHER_DIR)
+    assert frame._winner is None
+    # failing screenshot: pure noise — both orders score > default 0.15
+    ss_bad = _noise_canvas(seed=99)
+    det1, score1 = frame.detect(ss_bad)
+    assert det1 is False, f"noise should not detect, got {score1}"
+    assert score1 > frame.match_threshold
+    assert frame._winner is None, f"failed detect must not cache winner, got {frame._winner}"
+    # second failed call still leaves winner None (re-evaluates both)
+    det1b, _ = frame.detect(ss_bad)
+    assert det1b is False and frame._winner is None
+    # good screenshot where swapped wins -> DETECTED, winner becomes swapped
+    ss_good = _paste_pattern(_noise_canvas(seed=7), frame._pattern_swapped, frame.ref_box)
+    det2, score2 = frame.detect(ss_good)
+    assert det2 is True, f"expected DETECTED after failed-first, got score={score2}"
+    assert frame._winner == "swapped"
+    assert score2 <= frame.match_threshold
+    print("  PASS")
+
+
+def _craft_screenshot_in_score_class(frame, lo=0.155, hi=0.195, seed=7):
+    """Blend swapped pattern with noise in ref_box until the cropped swapped
+    score lands in [lo, hi] — the real-capture score-0.174 class."""
+    rng = np.random.default_rng(seed)
+    swapped = frame._pattern_swapped.astype(np.float32)
+    noise = rng.integers(0, 256, swapped.shape, dtype=np.uint8).astype(np.float32)
+    best = None
+    for i in range(101):
+        alpha = i / 100.0
+        blended = np.clip(swapped * (1.0 - alpha) + noise * alpha, 0, 255).astype(np.uint8)
+        ss = _paste_pattern(_noise_canvas(seed=seed), blended, frame.ref_box)
+        region = frame._crop_region(ss)
+        if region is None:
+            continue
+        s = AdaptiveSimpleFrame._match(region, frame._pattern_swapped)
+        if lo <= s <= hi:
+            best = (ss, s, region)
+            break
+    assert best is not None, "could not craft screenshot in score-0.174 class"
+    return best
+
+
+def test_adaptive_entry_threshold_admits_swapped_rejects_native():
+    """0.20 admits swapped score-0.174 class; 0.15 does not (entry frames only)."""
+    print("test_adaptive_entry_threshold_admits_swapped_rejects_native")
+    frame = AdaptiveSimpleFrame("main_city_map_menu", pattern_dir=_GATHER_DIR)
+    assert frame.match_threshold == 0.15, "default threshold must stay 0.15"
+    ss, swapped_score, region = _craft_screenshot_in_score_class(frame)
+    native_score = AdaptiveSimpleFrame._match(region, frame.pattern)
+    assert swapped_score <= 0.195 and native_score > 0.20, \
+        f"class wrong: swapped={swapped_score:.4f} native={native_score:.4f}"
+
+    # match_threshold=0.15 (army landmark level): NOT detected, no cache
+    frame.match_threshold = 0.15
+    det, score = frame.detect(ss)
+    assert det is False and score == swapped_score
+    assert frame._winner is None
+
+    # match_threshold=0.20 (entry frame level): DETECTED as swapped
+    frame.match_threshold = 0.20
+    det2, score2 = frame.detect(ss)
+    assert det2 is True and score2 == swapped_score
+    assert frame._winner == "swapped"
+
+    # explicit threshold argument overrides instance attr both ways
+    frame.reset_winner()
+    det3, _ = frame.detect(ss, threshold=0.15)
+    assert det3 is False and frame._winner is None
+    det4, _ = frame.detect(ss, threshold=0.20)
+    assert det4 is True and frame._winner == "swapped"
+    print("  PASS")
+
+
+def test_adaptive_entry_recovery_frames_threshold_020():
+    print("test_adaptive_entry_recovery_frames_threshold_020")
+    assert ADAPTIVE_ENTRY_MATCH_THRESHOLD == 0.20
+    rec = create_entry_recovery(pattern_dir=_PATTERN_DIR)
+    checked = 0
+    for name, f in rec.frames.items():
+        if f is None:
+            continue
+        assert isinstance(f, AdaptiveSimpleFrame), f"{name} not adaptive"
+        assert f.match_threshold == 0.20, \
+            f"{name} threshold {f.match_threshold} != 0.20"
+        checked += 1
+    assert checked == 3, f"expected 3 entry frames, checked {checked}"
+    # ArmyFrame (army landmarks) must keep 0.15 — not affected by entry threshold
+    task, _ = make_task()
+    for name, f in task.frames.items():
+        if f is None:
+            continue
+        thr = getattr(f, "match_threshold", None)
+        if thr is not None:
+            assert thr == 0.15, f"army frame {name} threshold changed to {thr}"
+    print("  PASS")
+
+
+# ---------------------------------------------------------------------------
+# Offline multi-collect tests on the real captured panel (skip if absent)
+# ---------------------------------------------------------------------------
+
+def _load_panel_screenshot():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "debug", "army_collection", "02_panel.png")
+    if not os.path.exists(path):
+        return None
+    return cv2.imread(path)
+
+
+def test_detect_all_collect_panel_multi_match():
+    """detect_all finds ALL thu-nhan boxes on the real panel.
+
+    Current 02_panel.png has 2 green thu-nhan badges (row1 col1 0.0714,
+    row1 col3 0.0949). row2 col3 may be thu-nhan (~0.1574) or yellow
+    in-progress (~0.34-0.47) depending on capture state - assert all
+    COLLECT_REF_BOXES positions that are <= COLLECT_MATCH_THRESHOLD are
+    found (multi-box completeness), not a fixed count of 3.
+    """
+    print("test_detect_all_collect_panel_multi_match")
+    ss = _load_panel_screenshot()
+    if ss is None:
+        print("  SKIP (debug/army_collection/02_panel.png absent)")
+        return
+    task, _ = make_task()
+    frame = task.frames["frame_collect_button"]
+    # default 0.15 admits the two strong badges (0.0714 / 0.0949)
+    hits_default = frame.detect_all(ss)
+    assert len(hits_default) >= 2, f"expected >=2 hits at 0.15, got {hits_default}"
+    hits = frame.detect_all(ss, threshold=COLLECT_MATCH_THRESHOLD)
+    # multi-box completeness: every COLLECT_REF_BOXES entry that scores
+    # <= threshold must appear in hits (no false negatives)
+    expected_boxes = []
+    for box in COLLECT_REF_BOXES:
+        det, sc = frame._match_box(ss, box, COLLECT_MATCH_THRESHOLD)
+        if det:
+            expected_boxes.append((box, sc))
+    hit_boxes = set((tuple(b[0]), tuple(b[1])) for b, _ in hits)
+    for box, sc in expected_boxes:
+        key = (tuple(box[0]), tuple(box[1]))
+        assert key in hit_boxes, f"missed positive box {box} score={sc:.4f}"
+    assert len(hits) >= 2, f"expected >=2 hits at 0.16, got {hits}"
+    scores = [s for _, s in hits]
+    for expected in (0.0714, 0.0949):
+        assert any(abs(s - expected) < 0.01 for s in scores), \
+            f"missing measured score ~{expected}, got {scores}"
+    # fail-closed: yellow in-progress at pickle ref_box (row1 col2, ~0.34)
+    # must NOT be among the hits
+    pickle_box = frame.ref_box
+    hit_box_list = [b for b, _ in hits]
+    assert pickle_box not in hit_box_list, "row1 col2 yellow badge must not match"
+    # backward-compat: detect() first-hit still works and records matched box
+    frame.matched_ref_box = None
+    det, first_score = frame.detect(ss, threshold=COLLECT_MATCH_THRESHOLD)
+    assert det is True and first_score < 0.16
+    assert frame.matched_ref_box is not None
+    print("  PASS")
+
+
+def test_detect_collect_targets_panel():
+    """detect_collect_targets: multi targets, column facility attribution, reading order."""
+    print("test_detect_collect_targets_panel")
+    ss = _load_panel_screenshot()
+    if ss is None:
+        print("  SKIP (debug/army_collection/02_panel.png absent)")
+        return
+    task, _ = make_task()
+    targets = task.detect_collect_targets(ss)
+    assert len(targets) >= 2, f"expected >=2 targets, got {targets}"
+    facilities = [t["facility"] for t in targets]
+    assert "barracks" in facilities and "mech" in facilities, facilities
+    for t in targets:
+        # grid attribution: row gate (y1 > 0.30 -> row2 mech e.g. r2c1
+        # x1 < 0.4) OR col gate (x1 >= 0.4 -> col3 mech). facility_from_box
+        # is the single source of truth - raw x1 alone cannot classify r2c1.
+        assert facility_from_box(t["box"]) == t["facility"], t
+        assert t["score"] <= COLLECT_MATCH_THRESHOLD, t
+    # reading-order sort (row then column)
+    keys = [(t["box"][0][1], t["box"][0][0]) for t in targets]
+    assert keys == sorted(keys), f"targets not reading-order: {keys}"
+    print("  PASS")
+
+
+def test_detect_ready_slots_panel_multi_facility():
+    """detect_ready_slots includes BOTH facilities when both have thu-nhan hits."""
+    print("test_detect_ready_slots_panel_multi_facility")
+    ss = _load_panel_screenshot()
+    if ss is None:
+        print("  SKIP (debug/army_collection/02_panel.png absent)")
+        return
+    task, _ = make_task()
+    ready = task.detect_ready_slots(ss)
+    assert "barracks" in ready, ready
+    assert "mech" in ready, ready
+    print("  PASS")
+
+
+# ---------------------------------------------------------------------------
+# 4-slot idle grid: geometry, per-slot hits, recruit-order click, fail-closed
+# ---------------------------------------------------------------------------
+
+def _load_debug_png(*parts):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug", *parts)
+    if not os.path.exists(path):
+        return None
+    return cv2.imread(path)
+
+
+def test_slot_idle_grid_geometry():
+    """4 measured/derived boxes, col/row pitch, facility + box identity rules."""
+    print("test_slot_idle_grid_geometry")
+    assert len(SLOT_IDLE_REF_BOXES) == 4
+    assert SLOT_IDLE_SLOT_IDS == ("r1c1", "r1c2", "r1c3", "r2c1")
+    assert SLOT_IDLE_RECRUIT_ORDER == ("r1c1", "r1c2", "r1c3", "r2c1")
+    # measured row1 boxes
+    assert SLOT_IDLE_REF_BOXES[0] == ((0.035, 0.2531), (0.2025, 0.2761))
+    assert SLOT_IDLE_REF_BOXES[1] == ((0.2325, 0.2531), (0.4, 0.2761))
+    # col pitch measured on 400x652: 14->93 = 79px (0.1975), 93->171 = 78px
+    # (0.195). r1c3 used to be derived as 172 (uniform 0.1975 pitch), which
+    # scored 0.1827 > 0.16 and missed the pre-existing idle on
+    # debug/army_full/02_panel.png (idle start 0 -> only 2 recruits).
+    (x0, _), _ = SLOT_IDLE_REF_BOXES[0]
+    (x1, _), _ = SLOT_IDLE_REF_BOXES[1]
+    (x2, _), _ = SLOT_IDLE_REF_BOXES[2]
+    assert abs((x1 - x0) - 0.1975) < 1e-9
+    assert abs((x2 - x1) - 0.195) < 1e-9
+    assert abs((x2 - x1) - 0.1975) < 0.005  # column pitch stays ~0.1975
+    assert SLOT_IDLE_REF_BOXES[2] == ((0.4275, 0.2531), (0.595, 0.2761))
+    # row pitch 0.115 (r2c1 derived from r2c3 y / collect row pitch)
+    (x3, y3), _ = SLOT_IDLE_REF_BOXES[3]
+    (_, y0), _ = SLOT_IDLE_REF_BOXES[0]
+    assert abs(x3 - x0) < 1e-9
+    assert abs((y3 - y0) - 0.115) < 1e-3  # 0.3681 - 0.2531 = 0.115
+    assert SLOT_IDLE_REF_BOXES[3] == ((0.035, 0.3681), (0.2025, 0.3911))
+    # facility map + gates
+    assert SLOT_IDLE_FACILITY == {
+        "r1c1": "barracks", "r1c2": "barracks",
+        "r1c3": "mech", "r2c1": "mech",
+    }
+    assert SLOT_IDLE_MECH_X1_MIN == 0.4
+    assert SLOT_IDLE_ROW2_Y1_MIN == 0.30
+    assert SLOT_IDLE_Y1_MIN == 0.24 and SLOT_IDLE_Y1_MAX == 0.40
+    assert SLOT_IDLE_MATCH_THRESHOLD == 0.16
+    for box in SLOT_IDLE_REF_BOXES:
+        y1n = box[0][1]
+        assert SLOT_IDLE_Y1_MIN <= y1n <= SLOT_IDLE_Y1_MAX
+    # facility_from_box on all 4 idle boxes
+    for sid, box in zip(SLOT_IDLE_SLOT_IDS, SLOT_IDLE_REF_BOXES):
+        assert facility_from_box(box) == SLOT_IDLE_FACILITY[sid]
+    # collect attribution unchanged (r2c3 stays mech via y1 > 0.30)
+    assert facility_from_box(COLLECT_REF_BOXES[0]) == "barracks"
+    assert facility_from_box(COLLECT_REF_BOXES[1]) == "barracks"
+    assert facility_from_box(COLLECT_REF_BOXES[2]) == "mech"
+    assert facility_from_box(COLLECT_REF_BOXES[3]) == "mech"
+    # r2c1 badge box added after army_full diagnosis (0.1062 x3 captures);
+    # appended so legacy indices [0..3] keep pointing at the same boxes
+    assert len(COLLECT_REF_BOXES) == 5
+    assert COLLECT_REF_BOXES[4] == ((0.0675, 0.3651), (0.1725, 0.3912))
+    assert facility_from_box(COLLECT_REF_BOXES[4]) == "mech"  # y1 gate
+    # box identity
+    for i, sid in enumerate(SLOT_IDLE_SLOT_IDS):
+        assert slot_idle_slot_id(SLOT_IDLE_REF_BOXES[i]) == sid
+    assert slot_idle_slot_id(((0.5, 0.5), (0.6, 0.6))) is None
+    print("  PASS")
+
+
+def test_detect_idle_slot_hits_real_panels():
+    """Real captures: r1c1+r1c2 idle; r1c3/r2c1 not; off-grid r2c3 excluded."""
+    print("test_detect_idle_slot_hits_real_panels")
+    cases = [
+        (("army_collection", "03_after_collect_01.png"), ["r1c1", "r1c2"]),
+        (("army_live", "02_after_arrow.png"), ["r1c1", "r1c2"]),
+        (("army_collection", "02_panel.png"), ["r1c2"]),
+    ]
+    checked = 0
+    for parts, expected in cases:
+        ss = _load_debug_png(*parts)
+        if ss is None:
+            print(f"  SKIP {'/'.join(parts)} absent")
+            continue
+        checked += 1
+        task, _ = make_task()
+        hits = task.detect_idle_slot_hits(ss)
+        slots = [h["slot"] for h in hits]
+        assert slots == expected, f"{parts}: {slots} != {expected}"
+        assert "r2c3" not in slots, "off-grid promo card must never be a slot"
+        assert "r1c3" not in slots and "r2c1" not in slots, \
+            f"non-idle slots leaked: {slots}"
+        for h in hits:
+            assert h["score"] <= SLOT_IDLE_MATCH_THRESHOLD, h
+            assert h["facility"] == SLOT_IDLE_FACILITY[h["slot"]], h
+            assert slot_idle_slot_id(h["box"]) == h["slot"]
+        # facility list via label-gated detect_idle_slots
+        mock_is_present(task, {
+            "frame_barracks_label": True,
+            "frame_mech_workshop_label": True,
+        })
+        facs = task.detect_idle_slots(ss)
+        assert facs == ["barracks"], f"{parts}: {facs}"
+    # zeros -> legacy fallback (no grid hit, frame_slot_idle absent -> [])
+    task, _ = make_task()
+    mock_is_present(task, {
+        "frame_barracks_label": True,
+        "frame_mech_workshop_label": True,
+        "frame_slot_idle": False,
+    })
+    z = np.zeros((652, 400, 3), dtype=np.uint8)
+    assert task.detect_idle_slot_hits(z) == []
+    assert task.detect_idle_slots(z) == []
+    assert checked >= 1 or print("  SKIP all real captures absent") is None
+    print("  PASS")
+
+
+def test_detect_idle_slot_hits_army_full_preexisting_r1c3():
+    """Regression: pre-existing idle at r1c3 was invisible (box 1px off).
+
+    debug/army_full/02_panel.png (run start): Xưởng cơ.gui row1 col3 shows the
+    yellow 'Đang nhận rồi' idle bar, full-image matchTemplate score 0.0642 at
+    px (171,165). The old derived box started at px 172 -> box score 0.1827 >
+    0.16 -> detect_idle_slot_hits returned [] at phase 1 (report: idle start 0)
+    and the run recruited only the 2 post-collect slots (2 instead of 3).
+    Now the corrected box ((0.4275,0.2531),(0.595,0.2761)) finds it, while the
+    fail-closed negatives (entry / close / detail / popup) stay free of hits.
+    """
+    print("test_detect_idle_slot_hits_army_full_preexisting_r1c3")
+    task, _ = make_task()
+    checked = 0
+    panel = _load_debug_png("army_full", "02_panel.png")
+    if panel is None:
+        print("  SKIP debug/army_full/02_panel.png absent")
+        return
+    checked += 1
+    hits = task.detect_idle_slot_hits(panel)
+    slots = [h["slot"] for h in hits]
+    assert slots == ["r1c3"], f"pre-existing idle must be r1c3, got {slots}"
+    assert hits[0]["facility"] == "mech"
+    assert hits[0]["score"] <= SLOT_IDLE_MATCH_THRESHOLD
+    assert slot_idle_slot_id(hits[0]["box"]) == "r1c3"
+    # after both collects: the two collected slots idle + pre-existing r1c3
+    ac = _load_debug_png("army_full", "03_after_collect_02.png")
+    if ac is not None:
+        checked += 1
+        s2 = [h["slot"] for h in task.detect_idle_slot_hits(ac)]
+        assert s2 == ["r1c2", "r1c3", "r2c1"], s2
+    # r1c3 was never recruited by that run -> still idle on the last panel
+    end = _load_debug_png("army_full", "14_after_esc_panel_r2c1.png")
+    if end is not None:
+        checked += 1
+        s3 = [h["slot"] for h in task.detect_idle_slot_hits(end)]
+        assert s3 == ["r1c3"], s3
+    # fail-closed negatives: entry / close / detail / popup -> no idle hit
+    for parts in (("army_full", "01_entry.png"),
+                  ("army_full", "04_close.png"),
+                  ("army_full", "10_detail_r1c1_a1.png"),
+                  ("army_full", "10_detail_r1c2_a1.png"),
+                  ("army_full", "10_detail_r2c1_a1.png"),
+                  ("army_full", "14_popup_confirm_r1c2.png"),
+                  ("army_full", "14_after_confirm_r2c1.png")):
+        ss = _load_debug_png(*parts)
+        if ss is None:
+            continue
+        checked += 1
+        assert task.detect_idle_slot_hits(ss) == [], f"{parts}: false idle hit"
+        for box in SLOT_IDLE_REF_BOXES:
+            _, score = task.frames["frame_slot_idle"]._match_box(
+                ss, box, 1.0)
+            assert score >= 0.20, f"{parts} box {box} score {score} < 0.20"
+    assert checked >= 1
+    print("  PASS")
+
+
+def test_detect_idle_slots_4box_mocked_counts():
+    """Mocked 4-box path: facility list tracks per-slot counts 2->1->0."""
+    print("test_detect_idle_slots_4box_mocked_counts")
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    mock_is_present(task, {
+        "frame_barracks_label": True,
+        "frame_mech_workshop_label": True,
+        "frame_slot_idle": False,
+    })
+    all4 = [
+        {"slot": sid, "box": box, "score": 0.05,
+         "facility": SLOT_IDLE_FACILITY[sid]}
+        for sid, box in zip(SLOT_IDLE_SLOT_IDS, SLOT_IDLE_REF_BOXES)
+    ]
+
+    def set_hits(hits):
+        task.detect_idle_slot_hits = lambda s, _h=hits: [dict(x) for x in _h]
+
+    # 2 barracks + 2 mech
+    set_hits(all4)
+    assert task.detect_idle_slots(ss) == ["barracks", "mech"]
+    # 1 barracks (drop r1c1) + 2 mech
+    set_hits(all4[1:])
+    assert task.detect_idle_slots(ss) == ["barracks", "mech"]
+    # barracks 2, mech 0
+    set_hits(all4[:2])
+    assert task.detect_idle_slots(ss) == ["barracks"]
+    # barracks 1, mech 0
+    set_hits(all4[:1])
+    assert task.detect_idle_slots(ss) == ["barracks"]
+    # barracks 0, mech 2
+    set_hits(all4[2:])
+    assert task.detect_idle_slots(ss) == ["mech"]
+    # all cleared -> legacy path, slot_idle absent -> []
+    set_hits([])
+    assert task.detect_idle_slots(ss) == []
+    # legacy fallback when slot_idle present + labels
+    mock_is_present(task, {
+        "frame_barracks_label": True,
+        "frame_mech_workshop_label": True,
+        "frame_slot_idle": True,
+    })
+    assert task.detect_idle_slots(ss) == ["barracks", "mech"]
+    print("  PASS")
+
+
+def test_click_slot_idle_grid_order_and_fail_closed():
+    """Recruit-order click r1c1->r1c2 / r1c3->r2c1; fail-closed on no/missing."""
+    print("test_click_slot_idle_grid_order_and_fail_closed")
+    task, adapter = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    mock_is_present(task, {
+        "frame_barracks_label": True,
+        "frame_mech_workshop_label": True,
+    })
+    mock_capture(task, ss)
+    states = [ArmyState.ARMY_MENU_OPEN, ArmyState.ARMY_DETAIL_OPEN]
+    task._detect_state = lambda s: states.pop(0) if states else ArmyState.ARMY_DETAIL_OPEN
+
+    # both barracks idle; mock returns REVERSED order -> must click r1c1 first
+    task.detect_idle_slot_hits = lambda s: [
+        {"slot": "r1c2", "box": SLOT_IDLE_REF_BOXES[1], "score": 0.0648,
+         "facility": "barracks"},
+        {"slot": "r1c1", "box": SLOT_IDLE_REF_BOXES[0], "score": 0.0012,
+         "facility": "barracks"},
+    ]
+    with patch("time.sleep"):
+        ok = task._click_slot_idle("barracks")
+    assert ok is True
+    assert adapter.click_log[-1] == _center_absolute(SLOT_IDLE_REF_BOXES[0], (400, 652))
+    assert len(adapter.click_log) == 1
+
+    # mech: r1c3 before r2c1 even when mock returns r2c1 first
+    adapter.click_log.clear()
+    states[:] = [ArmyState.ARMY_MENU_OPEN, ArmyState.ARMY_DETAIL_OPEN]
+    task.detect_idle_slot_hits = lambda s: [
+        {"slot": "r2c1", "box": SLOT_IDLE_REF_BOXES[3], "score": 0.05,
+         "facility": "mech"},
+        {"slot": "r1c3", "box": SLOT_IDLE_REF_BOXES[2], "score": 0.05,
+         "facility": "mech"},
+    ]
+    with patch("time.sleep"):
+        ok = task._click_slot_idle("mech")
+    assert ok is True
+    assert adapter.click_log[-1] == _center_absolute(SLOT_IDLE_REF_BOXES[2], (400, 652))
+
+    # fail-closed: no positive grid hit -> False, zero clicks
+    adapter.click_log.clear()
+    states[:] = [ArmyState.ARMY_MENU_OPEN]
+    task.detect_idle_slot_hits = lambda s: []
+    with patch("time.sleep"):
+        ok = task._click_slot_idle("barracks")
+    assert ok is False
+    assert adapter.click_log == []
+
+    # label missing + KNOWN grid box + positive idle hit -> PROCEED
+    # (grid box identity is sufficient attribution; label is OR evidence -
+    #  post-collect toast covers the label region while the card matches,
+    #  measured label score 0.89-1.00 on 03_after_collect_01/stable)
+    adapter.click_log.clear()
+    mock_is_present(task, {
+        "frame_barracks_label": False,
+        "frame_mech_workshop_label": False,
+    })
+    states[:] = [ArmyState.ARMY_MENU_OPEN, ArmyState.ARMY_DETAIL_OPEN]
+    task.detect_idle_slot_hits = lambda s: [
+        {"slot": "r1c1", "box": SLOT_IDLE_REF_BOXES[0], "score": 0.0012,
+         "facility": "barracks"},
+    ]
+    with patch("time.sleep"):
+        ok = task._click_slot_idle("barracks")
+    assert ok is True, "known grid identity + idle hit must proceed without label"
+    assert adapter.click_log[-1] == _center_absolute(SLOT_IDLE_REF_BOXES[0], (400, 652))
+    assert len(adapter.click_log) == 1
+
+    # fail-closed: UNKNOWN/ambiguous box (off-grid, no slot id) AND label
+    # missing -> False, zero clicks (label would be the only evidence)
+    adapter.click_log.clear()
+    states[:] = [ArmyState.ARMY_MENU_OPEN]
+    unknown_box = ((0.5, 0.5), (0.6, 0.55))
+    task.detect_idle_slot_hits = lambda s: [
+        {"box": unknown_box, "score": 0.05, "facility": "barracks"},
+    ]
+    with patch("time.sleep"):
+        ok = task._click_slot_idle("barracks")
+    assert ok is False, "unknown box without label must stay fail-closed"
+    assert adapter.click_log == []
+
+    # legacy path: unknown box + label PRESENT -> allowed (label is evidence)
+    states[:] = [ArmyState.ARMY_MENU_OPEN, ArmyState.ARMY_DETAIL_OPEN]
+    mock_is_present(task, {
+        "frame_barracks_label": True,
+        "frame_mech_workshop_label": False,
+    })
+    with patch("time.sleep"):
+        ok = task._click_slot_idle("barracks")
+    assert ok is True
+    assert adapter.click_log[-1] == _center_absolute(unknown_box, (400, 652))
+
+    # fail-closed: not on panel -> False, zero clicks
+    adapter.click_log.clear()
+    states[:] = [ArmyState.ARMY_DETAIL_OPEN]
+    with patch("time.sleep"):
+        ok = task._click_slot_idle("barracks")
+    assert ok is False
+    assert adapter.click_log == []
+    print("  PASS")
+
+
+def test_detect_idle_slots_grid_hit_without_label_still_claims():
+    """Known grid box + idle hit: facility claimed even when label missing
+    (post-collect toast covers labels 0.89-1.00). Label is OR evidence;
+    legacy path (no grid hits) still requires the label."""
+    print("test_detect_idle_slots_grid_hit_without_label_still_claims")
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    mock_is_present(task, {
+        "frame_barracks_label": False,
+        "frame_mech_workshop_label": False,
+        "frame_slot_idle": False,
+    })
+    all4 = [
+        {"slot": sid, "box": box, "score": 0.05,
+         "facility": SLOT_IDLE_FACILITY[sid]}
+        for sid, box in zip(SLOT_IDLE_SLOT_IDS, SLOT_IDLE_REF_BOXES)
+    ]
+
+    def set_hits(hits):
+        task.detect_idle_slot_hits = lambda s, _h=hits: [dict(x) for x in _h]
+
+    # labels ALL missing + grid hits -> still claim (identity sufficient)
+    set_hits(all4)
+    assert task.detect_idle_slots(ss) == ["barracks", "mech"]
+    set_hits(all4[:1])  # r1c1 barracks only
+    assert task.detect_idle_slots(ss) == ["barracks"]
+    set_hits(all4[2:])  # mech only
+    assert task.detect_idle_slots(ss) == ["mech"]
+    # legacy path (no grid hits): label remains required (no box identity)
+    set_hits([])
+    mock_is_present(task, {
+        "frame_barracks_label": False,
+        "frame_mech_workshop_label": False,
+        "frame_slot_idle": True,
+    })
+    assert task.detect_idle_slots(ss) == []
+    # label present on legacy path still works
+    mock_is_present(task, {
+        "frame_barracks_label": True,
+        "frame_mech_workshop_label": False,
+        "frame_slot_idle": True,
+    })
+    assert task.detect_idle_slots(ss) == ["barracks"]
+    print("  PASS")
+
+
+def test_detect_ready_slots_target_without_label_still_claims():
+    """Known COLLECT_REF_BOXES target: facility claimed even when label
+    missing; legacy path (no targets) still requires the label."""
+    print("test_detect_ready_slots_target_without_label_still_claims")
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    mock_is_present(task, {
+        "frame_barracks_label": False,
+        "frame_mech_workshop_label": False,
+        "frame_collect_button": False,
+    })
+    task.detect_collect_targets = lambda s: [
+        {"box": COLLECT_REF_BOXES[0], "score": 0.0714, "facility": "barracks"},
+        {"box": COLLECT_REF_BOXES[4], "score": 0.1062, "facility": "mech"},
+    ]
+    assert task.detect_ready_slots(ss) == ["barracks", "mech"]
+    # legacy path: no multi targets + label missing -> []
+    task.detect_collect_targets = lambda s: []
+    mock_is_present(task, {
+        "frame_barracks_label": False,
+        "frame_mech_workshop_label": False,
+        "frame_collect_button": True,
+    })
+    assert task.detect_ready_slots(ss) == []
+    # legacy path with label -> claimed
+    mock_is_present(task, {
+        "frame_barracks_label": True,
+        "frame_mech_workshop_label": False,
+        "frame_collect_button": True,
+    })
+    assert task.detect_ready_slots(ss) == ["barracks"]
+    print("  PASS")
+
+
+def test_click_collect_multitarget_without_label_proceeds():
+    """Multi-box collect target (known grid identity): label missing (toast)
+    must NOT block the claim click; legacy path keeps the label gate."""
+    print("test_click_collect_multitarget_without_label_proceeds")
+    task, adapter = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    mock_is_present(task, {
+        "frame_barracks_label": False,
+        "frame_mech_workshop_label": False,
+        "frame_collect_button": False,
+        "frame_recruit_panel_header": False,
+    })
+    task._detect_state = lambda s: ArmyState.ARMY_MENU_OPEN
+    mock_capture(task, ss)
+    task.detect_collect_targets = lambda s: [
+        {"box": COLLECT_REF_BOXES[4], "score": 0.1062, "facility": "mech"},
+    ]
+    with patch("time.sleep"):
+        ok = task._click_collect("mech")
+    assert ok is True, "known-grid target must proceed without label"
+    assert adapter.click_log[-1] == _center_absolute(COLLECT_REF_BOXES[4], (400, 652))
+    # legacy path: no multi target + label missing -> fail-closed False
+    adapter.click_log.clear()
+    task.detect_collect_targets = lambda s: []
+    with patch("time.sleep"):
+        ok = task._click_collect("mech")
+    assert ok is False
+    assert adapter.click_log == []
+    print("  PASS")
+
+
+def test_detect_collect_targets_army_full_r2c1_badge():
+    """debug/army_full diagnosis: 02_panel has TWO thu-nhan badges - one row1
+    barracks badge + the row2 col1 mech badge (r2c1 0.1062); the barracks slot
+    carrying it is live-state dependent (older captures: r1c1 green thu-nhan
+    0.0714 while r1c2 was yellow; current run: r1c1 busy '46:13' and r1c2 green
+    thu-nhan 0.0052 - measured 02_panel hits = [1],[4]). r2c1 remains after the
+    first collect on 03_after_collect_01 / 03_collect_stable, and the claimed
+    barracks badge never reappears. The row1 col3 badge box (yellow
+    'Đang nhận rồi' in these captures) must NOT be a target."""
+    print("test_detect_collect_targets_army_full_r2c1_badge")
+    task, _ = make_task()
+    panel = _load_debug_png("army_full", "02_panel.png")
+    if panel is None:
+        print("  SKIP (debug/army_full/02_panel.png absent)")
+        return
+    targets = task.detect_collect_targets(panel)
+    boxes = [t["box"] for t in targets]
+    barracks = [b for b in (COLLECT_REF_BOXES[0], COLLECT_REF_BOXES[1])
+                if b in boxes]
+    assert len(targets) == 2, f"expected 2 badges: {targets}"
+    assert len(barracks) == 1, f"exactly one barracks badge: {targets}"
+    assert COLLECT_REF_BOXES[4] in boxes, f"r2c1 badge missed: {targets}"
+    facs = {t["facility"] for t in targets}
+    assert facs == {"barracks", "mech"}, targets
+    # yellow in-progress badges are NOT ready
+    assert COLLECT_REF_BOXES[2] not in boxes, \
+        f"in-progress badge wrongly ready: {targets}"
+    ac = _load_debug_png("army_full", "03_after_collect_01.png")
+    if ac is not None:
+        t2 = task.detect_collect_targets(ac)
+        b2 = [t["box"] for t in t2]
+        assert COLLECT_REF_BOXES[4] in b2, \
+            f"r2c1 badge still present after first collect must be found: {t2}"
+        assert not any(b in b2 for b in (COLLECT_REF_BOXES[0],
+                                         COLLECT_REF_BOXES[1])), \
+            f"claimed barracks badge must NOT reappear: {t2}"
+    print("  PASS")
+
+
 # Run all when executed directly
 if __name__ == "__main__":
     tests = [
@@ -458,6 +1488,34 @@ if __name__ == "__main__":
         test_config_default_false,
         test_no_absolute_coords_in_task,
         test_collection_loop,
+        test_entry_state_via_entry_recovery_main_city,
+        test_entry_state_via_entry_recovery_world_map,
+        test_unknown_only_when_entry_recovery_unknown,
+        test_detect_state_header_beats_entry,
+        test_detect_state_panel_content_beats_entry_when_header_occluded,
+        test_detect_state_detail_still_wins_over_panel_content,
+        test_ensure_army_entry_fail_closed_persistent_unknown,
+        test_close_army_menu_verifies_via_entry_recovery,
+        test_adaptive_simple_frame_swapped_winner,
+        test_adaptive_simple_frame_native_winner,
+        test_adaptive_simple_frame_caches_winner,
+        test_adaptive_entry_recovery_swap_path_main_city,
+        test_create_entry_recovery_returns_adaptive,
+        test_adaptive_no_cache_poison_on_failed_detect,
+        test_adaptive_entry_threshold_admits_swapped_rejects_native,
+        test_adaptive_entry_recovery_frames_threshold_020,
+        test_detect_all_collect_panel_multi_match,
+        test_detect_collect_targets_panel,
+        test_detect_ready_slots_panel_multi_facility,
+        test_slot_idle_grid_geometry,
+        test_detect_idle_slot_hits_real_panels,
+        test_detect_idle_slot_hits_army_full_preexisting_r1c3,
+        test_detect_idle_slots_4box_mocked_counts,
+        test_click_slot_idle_grid_order_and_fail_closed,
+        test_detect_idle_slots_grid_hit_without_label_still_claims,
+        test_detect_ready_slots_target_without_label_still_claims,
+        test_click_collect_multitarget_without_label_proceeds,
+        test_detect_collect_targets_army_full_r2c1_badge,
     ]
     failed = []
     for t in tests:
