@@ -186,6 +186,7 @@ class ArmyFrame:
         if not os.path.exists(pickle_path):
             raise FileNotFoundError(f"Pickle not found: {pickle_path}")
         if _HAS_CV2:
+            # Preserve BGR exactly like entry_recovery.SimpleFrame - cv2.imread returns BGR, no conversion
             self.pattern = cv2.imread(pattern_path)
         else:
             self.pattern = None
@@ -201,6 +202,7 @@ class ArmyFrame:
         self.ref_pattern = self.pattern
 
     def detect(self, screenshot, threshold: float = 0.15):
+        """BGR true-color detection like entry_recovery.SimpleFrame: no grayscale/RGB/BGR swap."""
         if not _HAS_CV2 or self.pattern is None:
             return False, 1.0
         h, w = screenshot.shape[:2]
@@ -209,10 +211,12 @@ class ArmyFrame:
         ry1 = max(0, min(int(y1 * h), h - 1))
         rx2 = max(rx1 + 1, min(int(x2 * w), w))
         ry2 = max(ry1 + 1, min(int(y2 * h), h))
+        # ref_region as BGR 3-channel slice, no conversion
         region = screenshot[ry1:ry2, rx1:rx2]
         if region.size == 0:
             return False, 1.0
         try:
+            # Direct BGR matchTemplate like SimpleFrame, threshold 0.15, no grayscale/RGB swap
             res = cv2.matchTemplate(region, self.ref_pattern, cv2.TM_SQDIFF_NORMED)
             score = float(res.min())
             return score <= threshold, score
@@ -354,17 +358,9 @@ class ArmyTask:
     # -- low level helpers -------------------------------------------------
 
     def _capture(self):
-        """Capture screenshot, convert RGB->BGR if needed, save debug."""
+        """Capture screenshot as BGR (LDPlayerAdapter.capture_game_area() returns BGR), no conversion - preserve true-color like entry_recovery.SimpleFrame."""
         raw = self.adapter.capture_game_area()
-        if _HAS_CV2:
-            try:
-                # adapter returns RGB, convert to BGR for cv2
-                import cv2 as _cv2
-                img = _cv2.cvtColor(raw, _cv2.COLOR_RGB2BGR)
-            except Exception:
-                img = raw
-        else:
-            img = raw
+        img = raw  # BGR direct, no conversion/RGB swap for true-color landmarks
         self.screenshot_count += 1
         if self.screenshot_dir:
             try:
