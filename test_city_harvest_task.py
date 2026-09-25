@@ -301,6 +301,9 @@ class TestCityHarvestTask(unittest.TestCase):
             def press_key_combo(self, modifier: str, key: str):
                 self.key_combos.append((modifier, key))
 
+            def _resolve_ldconsole_path(self):
+                return r"X:\nonexistent\ldconsole.exe"
+
         adapter_no_shake = MockAdapterNoShake()
 
         task = CityHarvestTask(
