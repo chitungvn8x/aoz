@@ -1,0 +1,395 @@
+protocol: AOZ_TASK_STATE_V1
+schema_version: 1.0.0
+task_id: ARMY-RECRUITMENT-COLLECTION-001
+title: Recruitment & Troop Collection
+state: COMPLETE
+resume_state: null
+priority: HIGH
+created_at: '2026-09-23T00:00:00Z'
+updated_at: '2026-09-25'
+manager: aoz-manager
+worker: aoz-army-worker
+objective: Production task ARMY_RECRUITMENT_COLLECTION covering Recruitment and Troop Collection flows. All gameplay requirements have been defined via user-provided videos and confirmed landmarks. Task
+  is ready for Context Pack and BOOTSTRAP_NEW Worker implementation. No business logic implemented yet; no emulator interaction until worktree and implementation gates.
+scope:
+  allowed:
+  - orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml
+  - orchestration/agent_manifests/aoz-army-worker.yaml
+  - orchestration/agent_registry.yaml (Worker registration only)
+  - .agents/agents/aoz-army-worker/**
+  - .opencode/agents/aoz-army-worker.md
+  - D:\Automation AI Tool\AOZ_MIMO_ARMY (future worktree, not yet created)
+  - patterns/Army/** (future, shared-lock via APP-*)
+  - army_task.py and test_army_task.py (future, in worktree)
+  - landmark staging D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING (READ-ONLY validation already completed)
+  forbidden:
+  - modification of orchestration/task_registry.yaml (until state-controller persistence)
+  - modification or deletion of orchestration/tasks/MONSTER-VN-LANDMARKS-001.yaml
+  - cleaning, reverting, staging, committing, or altering unrelated existing dirty files
+  - shared-lock modifications without L2 APP-* approval
+  - live LDPlayer/ADB interaction before implementation gates
+  - hardcoding absolute screen coordinates in production code
+context:
+  context_pack_ref: null
+  concepts:
+  - ARMY_RECRUITMENT_COLLECTION
+  - RECRUITMENT_FLOW
+  - TROOP_COLLECTION_CLAIM_FLOW
+  - ARMY_MENU_OPEN
+  - ARMY_DETAIL_OPEN
+  - RECRUIT_RESOURCE_POPUP
+  - RESOURCE_REQUIRED_NOT_ALLOWED
+  - BARRACKS_IDLE
+  - BARRACKS_TRAINING
+  - BARRACKS_READY
+  - MECH_WORKSHOP_IDLE
+  - MECH_WORKSHOP_TRAINING
+  - MECH_WORKSHOP_READY
+  states:
+  - ENTRY
+  - ARMY_MENU_OPEN
+  - ARMY_DETAIL_OPEN
+  - RECRUIT_RESOURCE_POPUP
+  - BARRACKS_IDLE
+  - BARRACKS_TRAINING
+  - BARRACKS_READY
+  - MECH_WORKSHOP_IDLE
+  - MECH_WORKSHOP_TRAINING
+  - MECH_WORKSHOP_READY
+  - RESOURCE_REQUIRED_NOT_ALLOWED
+  - UNKNOWN
+  actions:
+  - OPEN_ARMY_MENU
+  - CLICK_SLOT_IDLE
+  - SELECT_LEVEL
+  - SELECT_TROOP_TYPE
+  - CLICK_RECRUIT
+  - HANDLE_RESOURCE_POPUP
+  - CLICK_COLLECT
+  - CLOSE_ARMY_MENU
+  - ESC_RECOVERY
+  landmarks:
+  - frame_recruit_panel_header
+  - frame_barracks_label
+  - frame_mech_workshop_label
+  - frame_slot_idle
+  - frame_resource_popup
+  - frame_detail_back_button
+  - frame_quick_menu_arrow
+  - frame_collect_button
+  - frame_recruit_button
+  - frame_resource_popup_confirm
+  - frame_level_tab_strip
+  - frame_troop_type_strip_odd
+  - frame_troop_type_strip_even
+  owned_files:
+  - army_task.py
+  - test_army_task.py
+  - patterns/Army/frame_*.png
+  - patterns/Army/frame_*.pickle
+  - config/army_config.yaml
+  shared_components:
+  - ldplayer_adapter.py (SHARED_LOCK)
+  - aooutils/Navigator.py (SHARED_COMPONENT)
+  - patterns/Gather/* (SHARED_LOCK, reference only)
+  - aooutils/ocr.py
+  - aooutils/image.py
+  adrs:
+  - ADR-0003-fail-closed-live-test-safety
+  - ADR-0005-task-programmatic-application-integration
+  safety_rules:
+  - Zero business logic until worktree created and Context Pack issued.
+  - Fail closed on unknown state, missing facility context, or unresolved strip layout.
+  - No hardcoded absolute screen coordinates; all action positions from validated pickle/landmark data.
+  - Only offset relative inside 3 confirmed strips (level + 2 troop strips) is allowed.
+  - Strip not detected or Level 2 reset not safely clickable -> FAIL CLOSED.
+  - Training inferred only when facility certain + slot normal + no idle + no ready + no popup/overlay; otherwise UNKNOWN.
+  - Resource popup with use_resources=false -> ESC to close, terminate with RESOURCE_REQUIRED_NOT_ALLOWED, no further recruitment.
+  - Shared-locked components require L2 APP-* before modification.
+  - All 13 landmarks are LANDMARK_CONFIRMATION_REQUIRED until validated; ESC closes resource popup (frame_resource_popup_cancel not needed).
+  open_questions:
+  - 'PLAN-001: Worker Decision = BOOTSTRAP_NEW; Selected Worker = aoz-army-worker (bootstrap pending -> ACTIVE after manifest/registry/discovery/delegation/authority validation).'
+  - 'PLAN-002: Proposed Branch = feature/army-recruitment-collection.'
+  - 'PLAN-003: Proposed Worktree = D:\Automation AI Tool\AOZ_MIMO_ARMY (path and branch verified free by Git preflight 2026-09-24; NOT created yet; creation is next gate requiring user approval).'
+  - 'PLAN-004: Recommended Base = integration/aoz @ 776116d (vs main @ fcfe7e6 stale).'
+  - 'PLAN-005: Shared-Lock Concern = YES; future patterns/Army/*, ldplayer_adapter, Navigator are shared-locked.'
+  - 'FLOW-001: Recruitment = ENTRY -> quick_menu_arrow -> ARMY_MENU_OPEN -> per IDLE slot (facility+idle composite) -> ARMY_DETAIL_OPEN (detail_back_button + facility context) -> select Level (reset via
+    Level2 then target 1-4) -> select troop (odd/even strip) -> recruit_button -> [resource popup branch] -> ESC -> ARMY_MENU_OPEN (training inferred) -> repeat until no IDLE or RESOURCE_REQUIRED_NOT_ALLOWED
+    -> close via island/castle -> ENTRY.'
+  - 'FLOW-002: Collection = ENTRY -> quick_menu_arrow -> ARMY_MENU_OPEN -> per READY slot (facility+collect_button composite) -> click collect_button -> slot -> IDLE -> repeat until no READY -> close ->
+    ENTRY.'
+  - 'FLOW-003: Detail Level reset = each entry to ARMY_DETAIL_OPEN: detect level_tab_strip -> click Level2 (anchor) -> re-detect -> select target Level 1/2/3/4 via relative offset. No highlight detection,
+    no shifted-strip landmark needed.'
+  - 'LANDMARK-001: 13 landmarks validated READ-ONLY in D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING (frame_barracks_label, frame_collect_button, frame_detail_back_button, frame_level_tab_strip, frame_mech_workshop_label,
+    frame_quick_menu_arrow, frame_recruit_button, frame_recruit_panel_header, frame_resource_popup, frame_resource_popup_confirm, frame_slot_idle, frame_troop_type_strip_odd, frame_troop_type_strip_even).
+    frame_resource_popup_cancel intentionally omitted (ESC closes popup, confirmed). All pickles contain normalized ref_box/click.'
+  - 'OFFSET-001: frame_level_tab_strip 362x28 ref_box((0.0225,0.0015),(0.9275,0.0445)): L1(60,16)=0.1657,0.5714 measured; L2(150,16)=0.4144,0.5714 derived; L3(240,16)=0.6629,0.5714 derived; L4(330,16)=0.9116,0.5714
+    derived. All within standard layout after Level2 reset. Shifted layout not needed per current 1-Level-per-Detail flow.'
+  - 'OFFSET-002: frame_troop_type_strip_odd 104x45 ((0.365,0.704),(0.625,0.773)): odd_slot_1(24,22)=0.2308,0.4889 measured; odd_slot_2(83,22)=0.7981,0.4889 measured. For odd Levels.'
+  - 'OFFSET-003: frame_troop_type_strip_even 102x45 ((0.3675,0.7025),(0.6225,0.7715)): even_slot_1(23,23)=0.2255,0.5111 measured; even_slot_2(82,23)=0.8039,0.5111 measured. For even Levels.'
+  - 'CONFIG-001: use_resources: boolean, default false, checkbox Su dung tai nguyen on bot UI. Passed via config/contract (application-contract config_schema), not hardcoded. Popup handling: no popup ->
+    continue; popup+true -> confirm -> continue; popup+false -> ESC -> terminate RESOURCE_REQUIRED_NOT_ALLOWED.'
+  - 'TRAINING-001: Training inferred when facility certain + slot normal + no idle + no ready + no popup/overlay; otherwise UNKNOWN/FAIL CLOSED. No landmark from countdown.'
+  - 'COMPOSITE-001: BARRACKS_IDLE=barracks_label+slot_idle; BARRACKS_READY=barracks_label+collect_button; MECH_IDLE=mech_label+slot_idle; MECH_READY=mech_label+collect_button; TRAINING variants inferred
+    as above.'
+approvals:
+  pending: []
+  granted: []
+landmarks:
+  required:
+  - landmark_id: frame_recruit_panel_header
+    target_state: ARMY_MENU_OPEN
+    reason: Detect panel sliding from left
+  - landmark_id: frame_barracks_label
+    target_state: ARMY_MENU_OPEN
+    reason: Facility identification - Barracks
+  - landmark_id: frame_mech_workshop_label
+    target_state: ARMY_MENU_OPEN
+    reason: Facility identification - Mech Workshop
+  - landmark_id: frame_slot_idle
+    target_state: ARMY_MENU_OPEN
+    reason: Slot IDLE status (composite with facility)
+  - landmark_id: frame_resource_popup
+    target_state: RECRUIT_RESOURCE_POPUP
+    reason: Resource popup detection
+  - landmark_id: frame_detail_back_button
+    target_state: ARMY_DETAIL_OPEN
+    reason: Common Detail screen confirmation + facility context
+  - landmark_id: frame_quick_menu_arrow
+    target_state: ENTRY
+    reason: Open army menu - action target
+  - landmark_id: frame_collect_button
+    target_state: ARMY_MENU_OPEN
+    reason: Slot READY/COLLECT - action + state
+  - landmark_id: frame_recruit_button
+    target_state: ARMY_DETAIL_OPEN
+    reason: Recruit action - bottom-right green button
+  - landmark_id: frame_resource_popup_confirm
+    target_state: RECRUIT_RESOURCE_POPUP
+    reason: Confirm resource usage when use_resources=true
+  - landmark_id: frame_level_tab_strip
+    target_state: ARMY_DETAIL_OPEN
+    reason: Level selection strip (COMPOSITE_STRIP, also Level 2 reset anchor)
+  - landmark_id: frame_troop_type_strip_odd
+    target_state: ARMY_DETAIL_OPEN
+    reason: Troop strip for odd Levels (COMPOSITE_STRIP 2 slots)
+  - landmark_id: frame_troop_type_strip_even
+    target_state: ARMY_DETAIL_OPEN
+    reason: Troop strip for even Levels (COMPOSITE_STRIP 2 slots)
+  confirmed:
+  - landmark_id: frame_recruit_panel_header
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_recruit_panel_header.png
+  - landmark_id: frame_barracks_label
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_barracks_label.png
+  - landmark_id: frame_mech_workshop_label
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_mech_workshop_label.png
+  - landmark_id: frame_slot_idle
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_slot_idle.png
+  - landmark_id: frame_resource_popup
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_resource_popup.png
+  - landmark_id: frame_detail_back_button
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_detail_back_button.png
+  - landmark_id: frame_quick_menu_arrow
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_quick_menu_arrow.png
+  - landmark_id: frame_collect_button
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_collect_button.png
+  - landmark_id: frame_recruit_button
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_recruit_button.png
+  - landmark_id: frame_resource_popup_confirm
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_resource_popup_confirm.png
+  - landmark_id: frame_level_tab_strip
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_level_tab_strip.png
+  - landmark_id: frame_troop_type_strip_odd
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_troop_type_strip_odd.png
+  - landmark_id: frame_troop_type_strip_even
+    confirmed_by: user
+    confirmed_at: '2026-09-24T00:00:00Z'
+    template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_troop_type_strip_even.png
+shared_locks:
+  requested: []
+  granted: []
+live_test: null
+quality_gates:
+  implementation: PASS
+  tests: PASS
+  docs: PASS
+  application: PASS
+  git_preflight: PASS
+  integration: PASS
+  regression: PASS
+evidence:
+- gate: implementation
+  status: PASS
+  timestamp: '2026-09-24T10:00:00Z'
+  details: Implementation complete in worktree D:\Automation AI Tool\AOZ_MIMO_ARMY on feature/army-recruitment-collection commit 0290590 with 29 files including army_task.py, test_army_task.py, config/army_config.yaml,
+    patterns/Army 13 pickle/png pairs (frame_recruit_panel_header, frame_barracks_label, frame_mech_workshop_label, frame_slot_idle, frame_resource_popup, frame_detail_back_button, frame_quick_menu_arrow,
+    frame_collect_button, frame_recruit_button, frame_resource_popup_confirm, frame_level_tab_strip, frame_troop_type_strip_odd, frame_troop_type_strip_even); no absolute coords, no shared-lock violation.
+  artifacts:
+  - D:\Automation AI Tool\AOZ_MIMO_ARMY\army_task.py
+  - D:\Automation AI Tool\AOZ_MIMO_ARMY\test_army_task.py
+  - D:\Automation AI Tool\AOZ_MIMO_ARMY\config\army_config.yaml
+  - D:\Automation AI Tool\AOZ_MIMO_ARMY\patterns\Army\frame_*.png (13 pairs)
+  - D:\Automation AI Tool\AOZ_MIMO_ARMY\patterns\Army\frame_*.pickle (13 pairs)
+  - commit 0290590
+- gate: tests
+  status: PASS
+  timestamp: '2026-09-24T10:15:00Z'
+  details: Offline unit tests 16/16 PASS (test_army_task.py) covering recruitment, collection, resource popup handling, Level reset, strip offsets, training inference, composite states, ESC recovery, and
+    use_resources contract; no emulator interaction.
+  artifacts:
+  - D:\Automation AI Tool\AOZ_MIMO_ARMY\test_army_task.py
+  - 16/16 PASS
+- gate: docs
+  status: PASS
+  timestamp: '2026-09-24T10:30:00Z'
+  details: DOC_CHECK PASS (9/9 after reconciliation) issued by aoz-doc-agent; 13 landmarks, 3 strip offset tables, composite states, and config documented in canonical knowledge base.
+  artifacts:
+  - docs/knowledge/landmarks.yaml
+  - docs/knowledge/states.yaml
+  - docs/knowledge/actions.yaml
+  - config/army_config.yaml
+- gate: application
+  status: PASS
+  timestamp: '2026-09-24T10:45:00Z'
+  details: APPLICATION_CONTRACT PASS issued by aoz-application-integration-agent; config_schema validated for use_resources boolean (default false), backward compatible, no breaking changes.
+  artifacts:
+  - config/army_config.yaml
+  - application-contract
+- gate: git_preflight
+  status: PASS
+  timestamp: '2026-09-24T11:00:00Z'
+  details: GIT_PREFLIGHT PASS issued by aoz-git-manager; worktree D:\Automation AI Tool\AOZ_MIMO_ARMY feature/army-recruitment-collection commit 0290590 verified clean, base integration/aoz @ 776116d, 29
+    files within allowed scope, no live-test, no shared-lock violation, no absolute coords.
+  artifacts:
+  - commit 0290590
+  - branch feature/army-recruitment-collection
+  - worktree D:\Automation AI Tool\AOZ_MIMO_ARMY
+- gate: integration
+  status: PASS
+  timestamp: '2026-09-24T11:15:00Z'
+  details: Integration merged into integration/aoz as 9d8509e (776116d + 0290590) via deterministic merge; 0 conflicts, target worktree clean.
+  artifacts:
+  - 9d8509e
+  - 776116d
+  - 0290590
+  - integration/aoz
+- gate: regression
+  status: PASS
+  timestamp: '2026-09-24T11:30:00Z'
+  details: Post-merge regression suite 16/16 PASS verified in integration/aoz at 9d8509e; no live-test, no shared-lock violation, no absolute coords, no regression.
+  artifacts:
+  - D:\Automation AI Tool\AOZ_MIMO_ARMY\test_army_task.py
+  - 9d8509e
+doc_delta:
+  concepts:
+  - ARMY_RECRUITMENT_COLLECTION
+  - RECRUITMENT_FLOW
+  - TROOP_COLLECTION_CLAIM_FLOW
+  states:
+  - ENTRY
+  - ARMY_MENU_OPEN
+  - ARMY_DETAIL_OPEN
+  - RECRUIT_RESOURCE_POPUP
+  - BARRACKS_IDLE
+  - BARRACKS_READY
+  - MECH_WORKSHOP_IDLE
+  - MECH_WORKSHOP_READY
+  - RESOURCE_REQUIRED_NOT_ALLOWED
+  actions:
+  - OPEN_ARMY_MENU
+  - CLICK_SLOT_IDLE
+  - SELECT_LEVEL
+  - SELECT_TROOP_TYPE
+  - CLICK_RECRUIT
+  - HANDLE_RESOURCE_POPUP
+  - CLICK_COLLECT
+  - CLOSE_ARMY_MENU
+  landmarks:
+  - frame_recruit_panel_header
+  - frame_barracks_label
+  - frame_mech_workshop_label
+  - frame_slot_idle
+  - frame_resource_popup
+  - frame_detail_back_button
+  - frame_quick_menu_arrow
+  - frame_collect_button
+  - frame_recruit_button
+  - frame_resource_popup_confirm
+  - frame_level_tab_strip
+  - frame_troop_type_strip_odd
+  - frame_troop_type_strip_even
+  components:
+  - army_task.py
+  - test_army_task.py
+  - patterns/Army/**
+  adrs: []
+  summary: Task complete, 13 landmarks implemented, 16 tests PASS, merged 9d8509e
+blockers: []
+history:
+- from_state: NEW
+  to_state: NEW
+  timestamp: '2026-09-23T00:00:00Z'
+  actor: aoz-manager
+  reason: Task record created under explicit user instruction (AOZ TASK REGISTRATION ONLY).
+  trigger_message_id: null
+- from_state: NEW
+  to_state: NEW
+  timestamp: '2026-09-24T00:00:00Z'
+  actor: aoz-manager
+  reason: 'Task definition updated to reflect finalized requirements: video flows (recruit + collect), 13 validated landmarks/pickles (READ-ONLY staging), 3 strip offset tables (level 362x28 + troop odd/even
+    measured), Level reset via Level2, use_resources=false default, training inference, and BOOTSTRAP_NEW Worker aoz-army-worker assignment. No state transition; remains NEW pending Worker ACTIVE and Context
+    Pack.'
+  trigger_message_id: null
+- from_state: NEW
+  to_state: COMPLETE
+  timestamp: '2026-09-24T11:35:00Z'
+  actor: aoz-manager
+  reason: All gates PASS, integrated 9d8509e, 16/16 PASS
+  trigger_message_id: null
+application_contract:
+  affected: true
+  status: PASS
+  backward_compatible: true
+residual_status:
+  recorded_at: '2026-09-25'
+  recorded_by: aoz-manager
+  full_flow: PASS both use_resources variants (collect all READY + recruit full 4-slot grid
+    incl. pre-existing r1c3 + map_menu close to MAIN_CITY)
+  panel_detail_l2: PASS
+  collection_runner: PASS
+  commits:
+    feature: f2317d6
+    integration: c8146ba
+  regression: 114 PASS (integration/aoz @ c8146ba)
+  residuals:
+  - RES-001 push not configured (f2317d6/c8146ba local only)
+  - RES-002 odd-level live untested (target_level 2 only)
+  - RES-003 Early Stop log fix applied offline (live_validation_army.py summary_gated);
+    fixture drift 4 tests pending re-baseline after live PNG overwrite
+  - RES-004 ADV-EVID-001 live PASS report retention (last on-disk army_full_report.txt
+    may reflect earlier FAIL run; user verbal PASS authority applied)
+  - RES-005 Context Pack + docs repo commit pending aoz-git-manager (AOZ_ORCHESTRATION)

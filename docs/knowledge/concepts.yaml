@@ -656,3 +656,412 @@ concepts:
       - "patterns/Luxuriousness_Large.png"
     open_questions:
       - "Evaluating necessity of tracking luxuriousness in modern gameplay automation."
+
+  ARMY_RECRUITMENT_COLLECTION:
+    canonical_name: ARMY_RECRUITMENT_COLLECTION
+    definition: >
+      Production automation covering two complementary flows inside the Army recruitment UI:
+      (1) Recruitment = scanning IDLE slots, entering Detail, selecting Level 1-4 + troop type,
+      clicking Recruit with resource-popup handling; (2) Troop Collection = scanning READY slots
+      and claiming via collect_button. Both flows iterate until no eligible slots remain.
+    category: DOMAIN_TASK
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyTask
+      - file: army_task.py
+        symbol: ArmyTask.run
+      - file: config/army_config.yaml
+        symbol: use_resources
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - RECRUITMENT_FLOW
+      - TROOP_COLLECTION_CLAIM_FLOW
+      - ENTRY
+      - ARMY_MENU_OPEN
+      - ARMY_DETAIL_OPEN
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Both recruitment and collection loops terminate fail-closed on UNKNOWN or RESOURCE_REQUIRED_NOT_ALLOWED."
+      - "No absolute screen coordinates; all positions from pickle ref_box + relative strip offsets."
+      - "Training inferred only when facility certain + slot normal + no idle + no ready + no popup/overlay."
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml: CTX-ARMY-RECRUITMENT-COLLECTION-001"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING 13 png+pickle pairs READ-ONLY validated 2026-09-24"
+      - "D:\\Automation AI Tool\\AOZ_MIMO_ARMY\\army_task.py: ArmyTask"
+      - "D:\\Automation AI Tool\\AOZ_MIMO_ARMY\\test_army_task.py"
+    open_questions: []
+
+  RECRUITMENT_FLOW:
+    canonical_name: RECRUITMENT_FLOW
+    definition: >
+      ENTRY -> quick_menu_arrow -> ARMY_MENU_OPEN (recruit_panel_header) -> per IDLE slot
+      (facility label + slot_idle composite) -> ARMY_DETAIL_OPEN (detail_back_button + facility context)
+      -> Level reset via Level2 -> target Level 1-4 via offset -> troop via odd/even strip offset
+      -> recruit_button -> resource popup branch per use_resources -> ESC -> training inferred
+      -> repeat until no IDLE or RESOURCE_REQUIRED_NOT_ALLOWED -> close via island/castle -> ENTRY.
+      (ENTRY verified via EntryRecovery.detect_entry_state = MAIN_CITY/WORLD_MAP_READY per
+      SHARED-ENTRY-RECOVERY-001, not via frame_quick_menu_arrow).
+    category: WORKFLOW
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyTask.run_recruitment
+      - file: army_task.py
+        symbol: ArmyState.ARMY_MENU_OPEN
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - ARMY_RECRUITMENT_COLLECTION
+      - TROOP_COLLECTION_CLAIM_FLOW
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Each Detail entry performs Level reset via Level2 anchor before target Level selection."
+      - "Troop strip chosen by Level parity (odd->odd 104x45, even->even 102x45)."
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24 FLOW-001"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING 13 landmarks READ-ONLY validated 2026-09-24"
+    open_questions: []
+
+  TROOP_COLLECTION_CLAIM_FLOW:
+    canonical_name: TROOP_COLLECTION_CLAIM_FLOW
+    definition: >
+      ENTRY -> quick_menu_arrow -> ARMY_MENU_OPEN -> per READY slot (facility_label + collect_button composite)
+      -> CLICK_COLLECT (collect_button) -> slot transitions to IDLE -> repeat until no READY -> close -> ENTRY
+      (ENTRY verified via EntryRecovery.detect_entry_state = MAIN_CITY/WORLD_MAP_READY per
+      SHARED-ENTRY-RECOVERY-001, not via frame_quick_menu_arrow).
+    category: WORKFLOW
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyTask.run_collection
+      - file: army_task.py
+        symbol: ArmyTask._click_collect
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - ARMY_RECRUITMENT_COLLECTION
+      - RECRUITMENT_FLOW
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "READY detection requires collect_button positive hit; facility attribution comes from the 4-slot COLLECT_REF_BOXES grid box identity (facility_from_box) and the facility label is OR evidence only (a post-collect toast can cover the label). Legacy label-gated path is the fallback for non-grid hits."
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24 FLOW-002"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_collect_button ref_box ((0.265,0.25),(0.37,0.2761))"
+      - "army_task.py: ArmyTask.detect_collect_targets / detect_ready_slots (COLLECT_REF_BOXES multi-box)"
+    open_questions: []
+
+  RECRUIT_RESOURCE_POPUP:
+    canonical_name: RECRUIT_RESOURCE_POPUP
+    definition: >
+      Modal confirming resource consumption after CLICK_RECRUIT. Branch: no popup -> continue;
+      popup + use_resources=true -> confirm via resource_popup_confirm -> continue;
+      popup + false -> ESC -> RESOURCE_REQUIRED_NOT_ALLOWED.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.RECRUIT_RESOURCE_POPUP
+      - file: army_task.py
+        symbol: ArmyTask._handle_resource_popup
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - RESOURCE_REQUIRED_NOT_ALLOWED
+      - ARMY_DETAIL_OPEN
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "ESC closes popup when use_resources=false; no frame_resource_popup_cancel landmark needed."
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
+      - "D:\\Automation AI Tool\\AOZ_MIMO_ARMY\\patterns\\Army\\frame_resource_popup.pickle ref_box ((0.28,0.1933),(0.725,0.2408)) IMPLEMENTED @ f2317d6 (prior staging box ((0.3249,0.7039),(0.709,0.7258)) retained as .bak)"
+      - "army_task.py: ArmyState.RECRUIT_RESOURCE_POPUP"
+    open_questions: []
+
+  RESOURCE_REQUIRED_NOT_ALLOWED:
+    canonical_name: RESOURCE_REQUIRED_NOT_ALLOWED
+    definition: >
+      Terminal signal when RECRUIT_RESOURCE_POPUP appears but use_resources=false.
+      Recovery is ESC to close popup and terminate recruitment loop cleanly; no further recruitment.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.RESOURCE_REQUIRED_NOT_ALLOWED
+      - file: army_task.py
+        symbol: ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED
+      - file: army_task.py
+        symbol: ArmyResultType.RESOURCE_REQUIRED_NOT_ALLOWED
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - RECRUIT_RESOURCE_POPUP
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Triggers immediate termination of recruitment loop with resource_terminated=true."
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24 CONFIG-001"
+      - "army_task.py: ArmyState.RESOURCE_REQUIRED_NOT_ALLOWED"
+      - "test_army_task.py:test_use_resources_false_terminates"
+    open_questions: []
+
+  BARRACKS_IDLE:
+    canonical_name: BARRACKS_IDLE
+    definition: >
+      Barracks facility row where slot is idle (recruitable). Composite of barracks_label + slot_idle ROIs.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.BARRACKS_IDLE
+      - file: army_task.py
+        symbol: ArmyTask.detect_idle_slots
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - BARRACKS_TRAINING
+      - BARRACKS_READY
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Composite detection: frame_barracks_label ((0.0325,0.1794),(0.21,0.2055)) + frame_slot_idle ((0.035,0.2531),(0.2025,0.2761))."
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml COMPOSITE-001"
+      - "army_task.py: ArmyState.BARRACKS_IDLE"
+      - "test_army_task.py:test_idle_composite_detection"
+    open_questions: []
+
+  BARRACKS_TRAINING:
+    canonical_name: BARRACKS_TRAINING
+    definition: >
+      Barracks row inferred training: facility certain + slot normal + no idle + no ready + no popup/overlay;
+      otherwise UNKNOWN/FAIL CLOSED. No countdown landmark.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.BARRACKS_TRAINING
+      - file: army_task.py
+        symbol: ArmyTask.infer_training
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - BARRACKS_IDLE
+      - BARRACKS_READY
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Inferred only when facility certain + slot normal + no idle + no ready + no popup/overlay; else UNKNOWN."
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml TRAINING-001"
+      - "army_task.py: ArmyTask.infer_training"
+      - "test_army_task.py:test_training_inference_strict"
+    open_questions: []
+
+  BARRACKS_READY:
+    canonical_name: BARRACKS_READY
+    definition: >
+      Barracks row where trained troops are ready to collect. Composite barracks_label + collect_button.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.BARRACKS_READY
+      - file: army_task.py
+        symbol: ArmyTask.detect_ready_slots
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - BARRACKS_IDLE
+      - BARRACKS_TRAINING
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Composite: frame_barracks_label + frame_collect_button ((0.265,0.25),(0.37,0.2761))."
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml COMPOSITE-001"
+      - "army_task.py: ArmyState.BARRACKS_READY"
+      - "test_army_task.py:test_ready_composite_detection"
+    open_questions: []
+
+  MECH_WORKSHOP_IDLE:
+    canonical_name: MECH_WORKSHOP_IDLE
+    definition: >
+      Mech Workshop row idle. Composite mech_workshop_label + slot_idle.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.MECH_WORKSHOP_IDLE
+      - file: army_task.py
+        symbol: ArmyTask.detect_idle_slots
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - MECH_WORKSHOP_TRAINING
+      - MECH_WORKSHOP_READY
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Composite: frame_mech_workshop_label ((0.43,0.1779),(0.6025,0.2025)) + frame_slot_idle."
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml COMPOSITE-001"
+      - "army_task.py: ArmyState.MECH_WORKSHOP_IDLE"
+    open_questions: []
+
+  MECH_WORKSHOP_TRAINING:
+    canonical_name: MECH_WORKSHOP_TRAINING
+    definition: >
+      Mech Workshop inferred training with same inference rule as BARRACKS_TRAINING.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.MECH_WORKSHOP_TRAINING
+      - file: army_task.py
+        symbol: ArmyTask.infer_training
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - MECH_WORKSHOP_IDLE
+      - MECH_WORKSHOP_READY
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Same strict inference as BARRACKS_TRAINING."
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml TRAINING-001"
+      - "army_task.py: ArmyState.MECH_WORKSHOP_TRAINING"
+      - "test_army_task.py:test_training_inference_strict"
+    open_questions: []
+
+  MECH_WORKSHOP_READY:
+    canonical_name: MECH_WORKSHOP_READY
+    definition: >
+      Mech Workshop ready. Composite mech_workshop_label + collect_button.
+    category: SYSTEM_STATE
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.MECH_WORKSHOP_READY
+      - file: army_task.py
+        symbol: ArmyTask.detect_ready_slots
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - MECH_WORKSHOP_IDLE
+      - MECH_WORKSHOP_TRAINING
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Composite: frame_mech_workshop_label + frame_collect_button."
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml COMPOSITE-001"
+      - "army_task.py: ArmyState.MECH_WORKSHOP_READY"
+    open_questions: []
+
+  ENTRY:
+    canonical_name: ENTRY
+    definition: >
+      Neutral origin state for Army task actions before the Army menu is opened,
+      defined by the shared UNIVERSAL_ENTRY_GUARD per SHARED-ENTRY-RECOVERY-001:
+      MAIN_CITY or WORLD_MAP_READY with no Army menu open. Verified via
+      EntryRecovery.detect_state (canonical pack action detect_entry_state;
+      code symbol EntryRecovery.detect_state), NOT via frame_quick_menu_arrow -
+      the arrow is the OPEN_ARMY_MENU click-target only.
+    category: UI_SCREEN
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.ENTRY
+      - file: army_task.py
+        symbol: ArmyTask._detect_state
+      - file: adaptive_entry_guard.py
+        symbol: create_entry_recovery
+      - file: entry_recovery.py
+        symbol: EntryRecovery.detect_state
+    aliases:
+      - island
+      - castle
+    deprecated_aliases: []
+    related_concepts:
+      - ARMY_MENU_OPEN
+      - ARMY_RECRUITMENT_COLLECTION
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "ENTRY detection = EntryRecovery branches MAIN_CITY (frame_main_city_map_menu) or WORLD_MAP_READY (frame_world_map_ready + frame_world_map_castle); either branch satisfies ENTRY."
+      - "frame_quick_menu_arrow is an action target only and must never be used as ENTRY detection evidence."
+      - "Panel evidence (frame_recruit_panel_header OR multi-box idle/collect hits) outranks entry_recovery while the Army panel is open."
+      - "UNKNOWN -> EntryRecovery.ensure_entry_state bounded recovery (ESC first, then Close-X), fail-closed."
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml states.ENTRY (canonical wording)"
+      - "orchestration/context/SHARED-ENTRY-RECOVERY-001.yaml UNIVERSAL_ENTRY_GUARD"
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
+      - "army_task.py: ArmyTask._detect_state - ENTRY via EntryRecovery (MAIN_CITY / WORLD_MAP_READY)"
+    open_questions: []
+
+  ARMY_MENU_OPEN:
+    canonical_name: ARMY_MENU_OPEN
+    definition: >
+      Army recruitment sliding panel open from left, showing facility rows (Barracks/Mech Workshop) with slot states.
+      Detected via frame_recruit_panel_header.
+    category: UI_SCREEN
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.ARMY_MENU_OPEN
+      - file: army_task.py
+        symbol: ArmyTask._detect_state
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - ENTRY
+      - ARMY_DETAIL_OPEN
+      - BARRACKS_IDLE
+      - BARRACKS_READY
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Template matching frame_recruit_panel_header ((0.5325,0.1227),(0.61,0.1702)) SQDIFF <=0.15; multi-box idle/collect panel-content hits are the fallback evidence when a post-collect toast occludes the header."
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_recruit_panel_header READ-ONLY"
+      - "army_task.py: ArmyState.ARMY_MENU_OPEN"
+    open_questions: []
+
+  ARMY_DETAIL_OPEN:
+    canonical_name: ARMY_DETAIL_OPEN
+    definition: >
+      Detail screen for a single facility slot (Barracks or Mech Workshop) showing Level strip,
+      troop strip, and Recruit button. Facility context retained from prior CLICK_SLOT_IDLE.
+    category: UI_SCREEN
+    status: DRAFT
+    code_symbols:
+      - file: army_task.py
+        symbol: ArmyState.ARMY_DETAIL_OPEN
+      - file: army_task.py
+        symbol: ArmyTask._select_level
+      - file: army_task.py
+        symbol: ArmyTask._select_troop_type
+    aliases: []
+    deprecated_aliases: []
+    related_concepts:
+      - ARMY_MENU_OPEN
+      - RECRUIT_RESOURCE_POPUP
+    related_tasks:
+      - aoz-army-worker
+    invariants:
+      - "Detected via frame_detail_back_button ((0.0,0.0015),(0.13,0.0521)) + facility context; facility missing -> UNKNOWN fail-closed."
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_detail_back_button READ-ONLY"
+      - "army_task.py: ArmyState.ARMY_DETAIL_OPEN"
+    open_questions: []

@@ -775,3 +775,243 @@ actions:
     evidence:
       - "monster_task.py:850-957"
 
+  OPEN_ARMY_MENU:
+    canonical_name: OPEN_ARMY_MENU
+    definition: >
+      Click quick_menu_arrow from ENTRY to slide open recruitment panel. Verify
+      ARMY_MENU_OPEN via frame_recruit_panel_header. ENTRY itself was verified via
+      EntryRecovery.detect_entry_state (MAIN_CITY/WORLD_MAP_READY), never via the arrow.
+    status: DRAFT
+    allowed_from_states:
+      - ENTRY
+    expected_transition: ARMY_MENU_OPEN
+    interaction_type: "Click on frame_quick_menu_arrow center derived from pickle ((0.0025,0.3712),(0.0575,0.4371)) SQDIFF <=0.15"
+    safety_class: SAFE_NAVIGATION
+    task_owner: aoz-army-worker
+    implementation_symbols:
+      - "army_task.py: ArmyTask._open_army_menu"
+      - "army_task.py: ArmyFrame.frame_quick_menu_arrow"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Army/frame_quick_menu_arrow.png
+      - patterns/Army/frame_quick_menu_arrow.pickle
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24 FLOW-001"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_quick_menu_arrow ref_box ((0.0025,0.3712),(0.0575,0.4371)) READ-ONLY"
+
+  CLICK_SLOT_IDLE:
+    canonical_name: CLICK_SLOT_IDLE
+    definition: >
+      Click an IDLE slot from the 4-card SLOT_IDLE grid (grid box identity attributes
+      facility; facility label is OR evidence on the legacy path) to enter Detail.
+      Preserves facility context.
+    status: DRAFT
+    allowed_from_states:
+      - ARMY_MENU_OPEN
+    expected_transition: ARMY_DETAIL_OPEN
+    interaction_type: "Click on the positive multi-box slot-idle target center (SLOT_IDLE_REF_BOXES, first hit in recruit order r1c1, r1c2, r1c3, r2c1); legacy single-box center ((0.035,0.2531),(0.2025,0.2761))"
+    safety_class: REVERSIBLE_UI
+    task_owner: aoz-army-worker
+    implementation_symbols:
+      - "army_task.py: ArmyTask._click_slot_idle"
+      - "army_task.py: ArmyFrame.frame_slot_idle"
+      - "army_task.py: ArmyTask.detect_idle_slots"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Army/frame_slot_idle.png
+      - patterns/Army/frame_slot_idle.pickle
+      - patterns/Army/frame_barracks_label.png
+      - patterns/Army/frame_mech_workshop_label.png
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml COMPOSITE-001"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_slot_idle READ-ONLY"
+
+  SELECT_LEVEL:
+    canonical_name: SELECT_LEVEL
+    definition: >
+      Detail Level selection: detect level_tab_strip ((0.0225,0.0015),(0.9275,0.0445), 362x28) -> click Level2 anchor (0.4144,0.5714) to reset to standard layout
+      -> re-detect strip -> click target Level 1(0.1657,0.5714)/2(0.4144)/3(0.6629)/4(0.9116) via relative offset. Fail closed if strip not detected or Level2 not clickable.
+    status: DRAFT
+    allowed_from_states:
+      - ARMY_DETAIL_OPEN
+    expected_transition: "ARMY_DETAIL_OPEN with target level selected"
+    interaction_type: "Relative offset click inside detected strip ROI ((0.0225,0.0015),(0.9275,0.0445)); offsets 0.1657/0.4144/0.6629/0.9116 at y 0.5714"
+    safety_class: REVERSIBLE_UI
+    task_owner: aoz-army-worker
+    implementation_symbols:
+      - "army_task.py: ArmyTask._select_level"
+      - "army_task.py: LEVEL_STRIP_OFFSETS"
+      - "army_task.py: _strip_absolute"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Army/frame_level_tab_strip.png
+      - patterns/Army/frame_level_tab_strip.pickle
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml OFFSET-001"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_level_tab_strip 362x28 READ-ONLY"
+      - "army_task.py: LEVEL_STRIP_OFFSETS 0.1657/0.4144/0.6629/0.9116"
+
+  SELECT_TROOP_TYPE:
+    canonical_name: SELECT_TROOP_TYPE
+    definition: >
+      Select troop slot via odd/even strip offset. Odd Levels use frame_troop_type_strip_odd ((0.365,0.704),(0.625,0.773), 104x45):
+      slot1 (0.2308,0.4889) slot2 (0.7981,0.4889). Even Levels use frame_troop_type_strip_even ((0.3675,0.7025),(0.6225,0.7715), 102x45):
+      slot1 (0.2255,0.5111) slot2 (0.8039,0.5111). Fail closed if wrong strip for level or strip not detected.
+    status: DRAFT
+    allowed_from_states:
+      - ARMY_DETAIL_OPEN
+    expected_transition: "ARMY_DETAIL_OPEN with troop type selected"
+    interaction_type: "Relative offset click inside troop strip ROI; odd ((0.365,0.704),(0.625,0.773)) offsets 0.2308/0.7981, even ((0.3675,0.7025),(0.6225,0.7715)) offsets 0.2255/0.8039"
+    safety_class: REVERSIBLE_UI
+    task_owner: aoz-army-worker
+    implementation_symbols:
+      - "army_task.py: ArmyTask._select_troop_type"
+      - "army_task.py: TROOP_ODD_OFFSETS"
+      - "army_task.py: TROOP_EVEN_OFFSETS"
+      - "army_task.py: _strip_absolute"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Army/frame_troop_type_strip_odd.png
+      - patterns/Army/frame_troop_type_strip_even.png
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml OFFSET-002 OFFSET-003"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_troop_type_strip_odd/even READ-ONLY"
+
+  CLICK_RECRUIT:
+    canonical_name: CLICK_RECRUIT
+    definition: >
+      Click green Recruit button at bottom-right to initiate training or trigger resource popup.
+    status: DRAFT
+    allowed_from_states:
+      - ARMY_DETAIL_OPEN
+    expected_transition: "RECRUIT_RESOURCE_POPUP or ARMY_MENU_OPEN (training inferred)"
+    interaction_type: "Click on frame_recruit_button center ((0.6075,0.9356),(0.93,0.9908)) SQDIFF <=0.15"
+    safety_class: RESOURCE_DISPATCH
+    task_owner: aoz-army-worker
+    implementation_symbols:
+      - "army_task.py: ArmyTask._click_recruit"
+      - "army_task.py: ArmyFrame.frame_recruit_button"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Army/frame_recruit_button.png
+      - patterns/Army/frame_recruit_button.pickle
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_recruit_button ref_box ((0.6075,0.9356),(0.93,0.9908)) READ-ONLY"
+
+  HANDLE_RESOURCE_POPUP:
+    canonical_name: HANDLE_RESOURCE_POPUP
+    definition: >
+      Branch per use_resources boolean (default false via config_schema):
+      no popup -> continue;
+      popup + true -> click frame_resource_popup_confirm ((0.35,0.7132),(0.655,0.7745)) -> continue;
+      popup + false -> ESC -> terminate with RESOURCE_REQUIRED_NOT_ALLOWED, no further recruitment.
+      ESC closes popup; frame_resource_popup_cancel intentionally omitted (confirmed not needed).
+    status: DRAFT
+    allowed_from_states:
+      - RECRUIT_RESOURCE_POPUP
+    expected_transition: "ARMY_MENU_OPEN or RESOURCE_REQUIRED_NOT_ALLOWED"
+    interaction_type: "Click confirm ((0.35,0.7132),(0.655,0.7745)) or Key ESC per use_resources"
+    safety_class: SAFE_RECOVERY
+    task_owner: aoz-army-worker
+    implementation_symbols:
+      - "army_task.py: ArmyTask._handle_resource_popup"
+      - "army_task.py: ArmyConfig.use_resources"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Army/frame_resource_popup.png
+      - patterns/Army/frame_resource_popup_confirm.png
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml CONFIG-001"
+      - "army_task.py: ArmyTask._handle_resource_popup use_resources default false"
+      - "test_army_task.py:test_use_resources_false_terminates test_use_resources_true_continues"
+
+  CLICK_COLLECT:
+    canonical_name: CLICK_COLLECT
+    definition: >
+      Click collect_button on a READY slot to claim trained troops; runs over every
+      positive multi-box hit (COLLECT_REF_BOXES) until no READY remains. Slot -> IDLE.
+    status: DRAFT
+    allowed_from_states:
+      - ARMY_MENU_OPEN
+    expected_transition: "ARMY_MENU_OPEN with slot now IDLE"
+    interaction_type: "Click on the center of each positive COLLECT_REF_BOXES target (threshold 0.16, reading order); legacy single-box center ((0.265,0.25),(0.37,0.2761))"
+    safety_class: REVERSIBLE_UI
+    task_owner: aoz-army-worker
+    implementation_symbols:
+      - "army_task.py: ArmyTask._click_collect"
+      - "army_task.py: ArmyFrame.frame_collect_button"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+      - patterns/Army/frame_collect_button.png
+      - patterns/Army/frame_collect_button.pickle
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml collection flow"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_collect_button ref_box ((0.265,0.25),(0.37,0.2761)) READ-ONLY"
+
+  CLOSE_ARMY_MENU:
+    canonical_name: CLOSE_ARMY_MENU
+    definition: >
+      Close Army panel via the map_menu island alias click (bottom-left) to return to ENTRY.
+      Never via ESC in the full flow. Verify ENTRY via EntryRecovery.detect_entry_state
+      (MAIN_CITY/WORLD_MAP_READY), not via frame_quick_menu_arrow; UNKNOWN ->
+      EntryRecovery.ensure_entry_state bounded recovery, fail-closed.
+    status: DRAFT
+    allowed_from_states:
+      - ARMY_MENU_OPEN
+    expected_transition: ENTRY
+    interaction_type: "Click map_menu box ((0.0125,0.9387),(0.0875,0.9693)) center with ~1.8s panel-retract wait (fallback second click same position); verify via EntryRecovery.detect_state == MAIN_CITY"
+    safety_class: SAFE_NAVIGATION
+    task_owner: aoz-army-worker
+    implementation_symbols:
+      - "army_task.py: ArmyTask._close_army_menu"
+      - "army_task.py: ArmyState.ENTRY"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml FLOW-001 step 9"
+      - "army_task.py: ArmyTask._close_army_menu"
+      - "army_task.py: ArmyTask._close_army_menu - map_menu island alias close + verify EntryRecovery.detect_state == MAIN_CITY (commit 703c61a 'close panel via map_menu not ESC')"
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml live_validation_plan full_flow sequence PHASE3 (close never via ESC)"
+
+  ESC_RECOVERY:
+    canonical_name: ESC_RECOVERY
+    definition: >
+      Generic ESC recovery: from RECRUIT_RESOURCE_POPUP when disallowed, from ARMY_DETAIL_OPEN after training inferred, from overlay/UNKNOWN fail-closed.
+    status: DRAFT
+    allowed_from_states:
+      - RECRUIT_RESOURCE_POPUP
+      - ARMY_DETAIL_OPEN
+      - UNKNOWN
+    expected_transition: ARMY_MENU_OPEN
+    interaction_type: "Key ESC with post-condition verification; cooperative cancellation aware"
+    safety_class: SAFE_RECOVERY
+    task_owner: aoz-army-worker
+    implementation_symbols:
+      - "army_task.py: ArmyTask._press_esc"
+      - "army_task.py: ArmyTask._close_army_menu"
+      - "army_task.py: ArmyTask._handle_resource_popup"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "army_task.py: ArmyTask._press_esc ESC recovery"
+      - "test_army_task.py:test_esc_on_detail_and_unknown"
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml safety_rules ESC"
+

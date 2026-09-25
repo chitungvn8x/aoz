@@ -657,3 +657,294 @@ landmarks:
       - "patterns/Navigator/frame_event_menu.png"
     open_questions:
       - "Deprecated as primary Main City landmark in favor of map_menu."
+
+  ARMY_RECRUIT_PANEL_HEADER:
+    canonical_name: ARMY_RECRUIT_PANEL_HEADER
+    landmark_id: frame_recruit_panel_header
+    target_states:
+      - ARMY_MENU_OPEN
+    semantic: "Header gear of Army recruitment sliding panel confirming the panel is open from left."
+    status: IMPLEMENTED
+    ref_box: ((0.5325, 0.1227), (0.61, 0.1702))
+    detection_assets:
+      - patterns/Army/frame_recruit_panel_header.png
+      - patterns/Army/frame_recruit_panel_header.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_recruit_panel_header"
+      - "army_task.py: ArmyTask._detect_state"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24 USER_CONFIRMED->IMPLEMENTED"
+      - "D:\\Automation AI Tool\\AOZ_MIMO_ARMY\\patterns\\Army\\frame_recruit_panel_header.pickle ref_box ((0.5325,0.1227),(0.61,0.1702)) IMPLEMENTED (re-crop, commit bf9a3a3; staging png/pickle byte-identical 2026-09-24 14:51)"
+      - "Prior staging box ((0.015,0.1273),(0.29,0.1626)) superseded (retained as .bak)"
+    open_questions: []
+
+  BARRACKS_LABEL:
+    canonical_name: BARRACKS_LABEL
+    landmark_id: frame_barracks_label
+    target_states:
+      - ARMY_MENU_OPEN
+    semantic: "Facility identification label for Barracks row (composite with slot_idle/collect_button)."
+    status: IMPLEMENTED
+    ref_box: ((0.0325, 0.1794), (0.21, 0.2055))
+    detection_assets:
+      - patterns/Army/frame_barracks_label.png
+      - patterns/Army/frame_barracks_label.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_barracks_label"
+      - "army_task.py: ArmyTask.detect_idle_slots"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_barracks_label.pickle ref_box ((0.0325,0.1794),(0.21,0.2055)) READ-ONLY"
+    open_questions: []
+
+  MECH_WORKSHOP_LABEL:
+    canonical_name: MECH_WORKSHOP_LABEL
+    landmark_id: frame_mech_workshop_label
+    target_states:
+      - ARMY_MENU_OPEN
+    semantic: "Facility identification label for Mech Workshop row."
+    status: IMPLEMENTED
+    ref_box: ((0.43, 0.1779), (0.6025, 0.2025))
+    detection_assets:
+      - patterns/Army/frame_mech_workshop_label.png
+      - patterns/Army/frame_mech_workshop_label.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_mech_workshop_label"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_mech_workshop_label.pickle ref_box ((0.43,0.1779),(0.6025,0.2025)) READ-ONLY"
+    open_questions: []
+
+  SLOT_IDLE:
+    canonical_name: SLOT_IDLE
+    landmark_id: frame_slot_idle
+    target_states:
+      - ARMY_MENU_OPEN
+    semantic: >
+      Slot IDLE status landmark (composite with facility label to determine BARRACKS_IDLE /
+      MECH_WORKSHOP_IDLE). ref_box below is the r1c1 box; detection runs a 4-card grid
+      (SLOT_IDLE_REF_BOXES, SQDIFF <=0.16): r1c1 (0.035,0.2531)-(0.2025,0.2761) barracks,
+      r1c2 (0.2325,0.2531)-(0.4,0.2761) barracks, r1c3 (0.4275,0.2531)-(0.595,0.2761) mech,
+      r2c1 (0.035,0.3681)-(0.2025,0.3911) mech - one landmark ID, four ROI variants (no new
+      registry entries). Off-grid idle matches stay excluded.
+    status: IMPLEMENTED
+    ref_box: ((0.035, 0.2531), (0.2025, 0.2761))
+    detection_assets:
+      - patterns/Army/frame_slot_idle.png
+      - patterns/Army/frame_slot_idle.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_slot_idle"
+      - "army_task.py: ArmyTask.detect_idle_slot_hits"
+      - "army_task.py: ArmyTask.detect_idle_slots"
+      - "army_task.py: ArmyTask._click_slot_idle"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_slot_idle.pickle ref_box ((0.035,0.2531),(0.2025,0.2761)) READ-ONLY"
+      - "army_task.py: SLOT_IDLE_REF_BOXES / SLOT_IDLE_SLOT_IDS (r1c1,r1c2,r1c3,r2c1) 4-slot grid"
+    open_questions: []
+
+  RECRUIT_RESOURCE_POPUP:
+    canonical_name: RECRUIT_RESOURCE_POPUP
+    landmark_id: frame_resource_popup
+    target_states:
+      - RECRUIT_RESOURCE_POPUP
+    semantic: "Modal popup after Recruit indicating resource consumption required. ESC closes popup (no cancel landmark needed)."
+    status: IMPLEMENTED
+    ref_box: ((0.28, 0.1933), (0.725, 0.2408))
+    detection_assets:
+      - patterns/Army/frame_resource_popup.png
+      - patterns/Army/frame_resource_popup.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_resource_popup"
+      - "army_task.py: ArmyTask._handle_resource_popup"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_MIMO_ARMY\\patterns\\Army\\frame_resource_popup.pickle ref_box ((0.28,0.1933),(0.725,0.2408)) IMPLEMENTED @ f2317d6 (re-crop; .bak preserved)"
+      - "Staging copy still holds prior box ((0.3249,0.7039),(0.709,0.7258)) - staging re-sync pending (open question)"
+      - "No frame_resource_popup_cancel - ESC closes popup confirmed in Context Pack"
+    open_questions:
+      - "AOZ_ARMY_LANDMARK_STAGING frame_resource_popup not re-synced to the implemented re-crop (worktree + .bak are the authorities)."
+
+  DETAIL_BACK_BUTTON:
+    canonical_name: DETAIL_BACK_BUTTON
+    landmark_id: frame_detail_back_button
+    target_states:
+      - ARMY_DETAIL_OPEN
+    semantic: "Common Detail screen back button confirming ARMY_DETAIL_OPEN + facility context retention."
+    status: IMPLEMENTED
+    ref_box: ((0.0, 0.0015), (0.13, 0.0521))
+    detection_assets:
+      - patterns/Army/frame_detail_back_button.png
+      - patterns/Army/frame_detail_back_button.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_detail_back_button"
+      - "army_task.py: ArmyTask._detect_state"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_detail_back_button.pickle ref_box ((0.0,0.0015),(0.13,0.0521)) READ-ONLY"
+    open_questions: []
+
+  QUICK_MENU_ARROW:
+    canonical_name: QUICK_MENU_ARROW
+    landmark_id: frame_quick_menu_arrow
+    target_states:
+      - ENTRY
+    semantic: >
+      Arrow entry to open Army menu from the neutral world view. Action target for
+      OPEN_ARMY_MENU from ENTRY only. Detection of ENTRY itself does NOT depend on
+      this landmark - ENTRY is verified via EntryRecovery.detect_entry_state =
+      MAIN_CITY/WORLD_MAP_READY per SHARED-ENTRY-RECOVERY-001.
+    status: IMPLEMENTED
+    ref_box: ((0.0025, 0.3712), (0.0575, 0.4371))
+    detection_assets:
+      - patterns/Army/frame_quick_menu_arrow.png
+      - patterns/Army/frame_quick_menu_arrow.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_quick_menu_arrow"
+      - "army_task.py: ArmyTask._open_army_menu"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_quick_menu_arrow.pickle ref_box ((0.0025,0.3712),(0.0575,0.4371)) READ-ONLY"
+    open_questions: []
+
+  COLLECT_BUTTON:
+    canonical_name: COLLECT_BUTTON
+    landmark_id: frame_collect_button
+    target_states:
+      - ARMY_MENU_OPEN
+    semantic: >
+      Slot READY/COLLECT button (composite with facility label to identify BARRACKS_READY /
+      MECH_READY). ref_box below is the r1c2 box; detection runs a multi-box grid
+      (COLLECT_REF_BOXES, SQDIFF <=0.16): (0.0675,0.25)-(0.1725,0.2761) r1c1 barracks,
+      (0.265,0.25)-(0.37,0.2761) r1c2 barracks (pickle ref_box), (0.4625,0.25)-(0.5675,0.2761)
+      r1c3 mech, (0.4625,0.3651)-(0.5675,0.3912) r2c3 mech, (0.0675,0.3651)-(0.1725,0.3912)
+      r2c1 mech - one landmark ID, five ROI variants (no new registry entries).
+    status: IMPLEMENTED
+    ref_box: ((0.265, 0.25), (0.37, 0.2761))
+    detection_assets:
+      - patterns/Army/frame_collect_button.png
+      - patterns/Army/frame_collect_button.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_collect_button"
+      - "army_task.py: ArmyTask.detect_collect_targets"
+      - "army_task.py: ArmyTask.detect_ready_slots"
+      - "army_task.py: ArmyTask._click_collect"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_collect_button.pickle ref_box ((0.265,0.25),(0.37,0.2761)) READ-ONLY"
+      - "army_task.py: COLLECT_REF_BOXES multi-box table + COLLECT_MATCH_THRESHOLD 0.16 (measured margins documented in code)"
+    open_questions: []
+
+  RECRUIT_BUTTON:
+    canonical_name: RECRUIT_BUTTON
+    landmark_id: frame_recruit_button
+    target_states:
+      - ARMY_DETAIL_OPEN
+    semantic: "Bottom-right green Recruit action button in Detail screen."
+    status: IMPLEMENTED
+    ref_box: ((0.6075, 0.9356), (0.93, 0.9908))
+    detection_assets:
+      - patterns/Army/frame_recruit_button.png
+      - patterns/Army/frame_recruit_button.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_recruit_button"
+      - "army_task.py: ArmyTask._click_recruit"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_recruit_button.pickle ref_box ((0.6075,0.9356),(0.93,0.9908)) READ-ONLY"
+    open_questions: []
+
+  RESOURCE_POPUP_CONFIRM:
+    canonical_name: RESOURCE_POPUP_CONFIRM
+    landmark_id: frame_resource_popup_confirm
+    target_states:
+      - RECRUIT_RESOURCE_POPUP
+    semantic: "Confirm button inside resource popup when use_resources=true."
+    status: IMPLEMENTED
+    ref_box: ((0.35, 0.7132), (0.655, 0.7745))
+    detection_assets:
+      - patterns/Army/frame_resource_popup_confirm.png
+      - patterns/Army/frame_resource_popup_confirm.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_resource_popup_confirm"
+      - "army_task.py: ArmyTask._handle_resource_popup"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_MIMO_ARMY\\patterns\\Army\\frame_resource_popup_confirm.pickle ref_box ((0.35,0.7132),(0.655,0.7745)) IMPLEMENTED @ f2317d6"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_resource_popup_confirm.pickle ref_box ((0.35,0.7132),(0.655,0.7745)) re-cropped 2026-09-24 09:42 (box matches; template PNG differs from the worktree re-crop)"
+      - "Prior box ((0.4382,0.6766),(0.6734,0.7117)) superseded (retained as .bak in worktree)"
+    open_questions: []
+
+  LEVEL_TAB_STRIP:
+    canonical_name: LEVEL_TAB_STRIP
+    landmark_id: frame_level_tab_strip
+    target_states:
+      - ARMY_DETAIL_OPEN
+    semantic: "Horizontal Level selection strip (362x28) in Detail. COMPOSITE_STRIP + Level2 reset anchor. Offsets Level1 0.1657/0.4144/0.6629/0.9116 at y 0.5714."
+    status: IMPLEMENTED
+    ref_box: ((0.0225, 0.0015), (0.9275, 0.0445))
+    detection_assets:
+      - patterns/Army/frame_level_tab_strip.png
+      - patterns/Army/frame_level_tab_strip.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_level_tab_strip"
+      - "army_task.py: ArmyTask._select_level"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_level_tab_strip.pickle ref_box ((0.0225,0.0015),(0.9275,0.0445)) 362x28 READ-ONLY"
+      - "OFFSET-001 Level1 0.1657 Level2 0.4144 Level3 0.6629 Level4 0.9116"
+    open_questions: []
+
+  TROOP_TYPE_STRIP_ODD:
+    canonical_name: TROOP_TYPE_STRIP_ODD
+    landmark_id: frame_troop_type_strip_odd
+    target_states:
+      - ARMY_DETAIL_OPEN
+    semantic: "Troop type strip for odd Levels (2 slots) in Detail. 104x45. Offsets slot1 0.2308,0.4889 slot2 0.7981,0.4889."
+    status: IMPLEMENTED
+    ref_box: ((0.365, 0.704), (0.625, 0.773))
+    detection_assets:
+      - patterns/Army/frame_troop_type_strip_odd.png
+      - patterns/Army/frame_troop_type_strip_odd.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_troop_type_strip_odd"
+      - "army_task.py: ArmyTask._select_troop_type"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_troop_type_strip_odd.pickle ref_box ((0.365,0.704),(0.625,0.773)) 104x45 READ-ONLY"
+      - "OFFSET-002 odd_slot_1 0.2308,0.4889 odd_slot_2 0.7981,0.4889"
+    open_questions: []
+
+  TROOP_TYPE_STRIP_EVEN:
+    canonical_name: TROOP_TYPE_STRIP_EVEN
+    landmark_id: frame_troop_type_strip_even
+    target_states:
+      - ARMY_DETAIL_OPEN
+    semantic: "Troop type strip for even Levels (2 slots) in Detail. 102x45. Offsets slot1 0.2255,0.5111 slot2 0.8039,0.5111."
+    status: IMPLEMENTED
+    ref_box: ((0.3675, 0.7025), (0.6225, 0.7715))
+    detection_assets:
+      - patterns/Army/frame_troop_type_strip_even.png
+      - patterns/Army/frame_troop_type_strip_even.pickle
+    code_references:
+      - "army_task.py: ArmyFrame.frame_troop_type_strip_even"
+      - "army_task.py: ArmyTask._select_troop_type"
+    tasks:
+      - ArmyTask
+    evidence:
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_troop_type_strip_even.pickle ref_box ((0.3675,0.7025),(0.6225,0.7715)) 102x45 READ-ONLY"
+      - "OFFSET-003 even_slot_1 0.2255,0.5111 even_slot_2 0.8039,0.5111"
+    open_questions: []

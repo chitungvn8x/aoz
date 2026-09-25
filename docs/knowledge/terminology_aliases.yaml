@@ -175,3 +175,51 @@ aliases:
     context_or_scope: "Emulator configuration and player discussion."
     evidence: "conf.json; main.py:431."
     notes: "In-game realm instance is formally named Nation or World."
+
+  Su_dung_tai_nguyen:
+    alias: "Su dung tai nguyen"
+    canonical_target: use_resources
+    semantic_relation: UI_LABEL
+    context_or_scope: "Army config checkbox on bot UI; maps to application_contract config_schema use_resources boolean default false"
+    evidence: "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml CONFIG-001; config/army_config.yaml; army_task.py: ArmyConfig.use_resources"
+    notes: "Vietnamese UI text for resource consumption consent. Controls HANDLE_RESOURCE_POPUP branch: false -> ESC terminate RESOURCE_REQUIRED_NOT_ALLOWED, true -> confirm via frame_resource_popup_confirm."
+
+  slot_idle:
+    alias: slot_idle
+    canonical_target: BARRACKS_IDLE / MECH_WORKSHOP_IDLE composite
+    semantic_relation: LANDMARK_COMPONENT
+    context_or_scope: "Slot status ROI grid (SLOT_IDLE_REF_BOXES 4 boxes, r1c1/r1c2 barracks, r1c3/r2c1 mech); ref_box recorded is the r1c1 box ((0.035,0.2531),(0.2025,0.2761))."
+    evidence: "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_slot_idle.pickle ref_box ((0.035,0.2531),(0.2025,0.2761)) READ-ONLY; army_task.py: ArmyTask.detect_idle_slot_hits / detect_idle_slots"
+    notes: "Grid path: box identity + positive hit is sufficient attribution and the facility label is OR evidence only (toast occlusion); legacy path still requires BARRACKS_LABEL+slot_idle = BARRACKS_IDLE, MECH_WORKSHOP_LABEL+slot_idle = MECH_WORKSHOP_IDLE."
+
+  collect_button:
+    alias: collect_button
+    canonical_target: BARRACKS_READY / MECH_WORKSHOP_READY composite
+    semantic_relation: LANDMARK_COMPONENT
+    context_or_scope: "Slot READY button multi-box grid (COLLECT_REF_BOXES 5 boxes); ref_box recorded is the r1c2 box ((0.265,0.25),(0.37,0.2761))."
+    evidence: "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_collect_button.pickle ref_box ((0.265,0.25),(0.37,0.2761)) READ-ONLY; army_task.py: ArmyTask.detect_collect_targets / detect_ready_slots"
+    notes: "Grid path: box identity + positive hit (threshold 0.16) is sufficient attribution and the facility label is OR evidence only; legacy path still requires BARRACKS_LABEL+collect_button = BARRACKS_READY, MECH_WORKSHOP_LABEL+collect_button = MECH_WORKSHOP_READY. Triggers CLICK_COLLECT."
+
+  island:
+    alias: island
+    canonical_target: ENTRY
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Neutral close target for CLOSE_ARMY_MENU - island/castle world view (MAIN_CITY)"
+    evidence: "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml flow.recruitment step 9 CLOSE_ARMY_MENU via island/castle; army_task.py: ArmyTask._close_army_menu map_menu island alias close with EntryRecovery.detect_state == MAIN_CITY verification (never ESC)"
+    notes: "Synonym for ENTRY world view; alternative alias castle also maps to ENTRY."
+
+  castle:
+    alias: castle
+    canonical_target: ENTRY
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Neutral close target for CLOSE_ARMY_MENU - island/castle world view"
+    evidence: "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml FLOW-001; army_task.py: ArmyState.ENTRY"
+    notes: "Castle is alternate term for island ENTRY; both map to ENTRY."
+
+  use_resources:
+    alias: use_resources
+    canonical_target: use_resources
+    semantic_relation: CANONICAL_TERM
+    context_or_scope: "Application-contract config_schema boolean for ArmyTask resource popup handling"
+    evidence: "config/army_config.yaml default false; army_task.py: ArmyConfig.use_resources; test_army_task.py:test_config_default_false"
+    notes: "Canonical term itself; Vietnamese alias is 'Su dung tai nguyen'." 

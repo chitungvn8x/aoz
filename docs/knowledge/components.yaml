@@ -348,3 +348,71 @@ components:
       - "emulator_config.json"
     open_questions:
       - "Migrating flat JSON configuration to structured, validated dataclass/Pydantic schemas in Phase 3."
+
+  ArmyTask:
+    canonical_name: ArmyTask
+    status: DRAFT
+    files:
+      - army_task.py
+      - test_army_task.py
+      - patterns/Army/frame_recruit_panel_header.png
+      - patterns/Army/frame_recruit_panel_header.pickle
+      - patterns/Army/frame_barracks_label.png
+      - patterns/Army/frame_barracks_label.pickle
+      - patterns/Army/frame_mech_workshop_label.png
+      - patterns/Army/frame_mech_workshop_label.pickle
+      - patterns/Army/frame_slot_idle.png
+      - patterns/Army/frame_slot_idle.pickle
+      - patterns/Army/frame_resource_popup.png
+      - patterns/Army/frame_resource_popup.pickle
+      - patterns/Army/frame_detail_back_button.png
+      - patterns/Army/frame_detail_back_button.pickle
+      - patterns/Army/frame_quick_menu_arrow.png
+      - patterns/Army/frame_quick_menu_arrow.pickle
+      - patterns/Army/frame_collect_button.png
+      - patterns/Army/frame_collect_button.pickle
+      - patterns/Army/frame_recruit_button.png
+      - patterns/Army/frame_recruit_button.pickle
+      - patterns/Army/frame_resource_popup_confirm.png
+      - patterns/Army/frame_resource_popup_confirm.pickle
+      - patterns/Army/frame_level_tab_strip.png
+      - patterns/Army/frame_level_tab_strip.pickle
+      - patterns/Army/frame_troop_type_strip_odd.png
+      - patterns/Army/frame_troop_type_strip_odd.pickle
+      - patterns/Army/frame_troop_type_strip_even.png
+      - patterns/Army/frame_troop_type_strip_even.pickle
+      - config/army_config.yaml
+      - adaptive_entry_guard.py
+      - live_validation_full.py
+      - live_validation_collection.py
+      - live_validation_army.py
+    type: DOMAIN_TASK
+    observed_owner: aoz-army-worker
+    consumers:
+      - Standalone execution runner
+      - Future Application Integration TaskRunner
+    responsibilities: >
+      Executes Recruitment & Troop Collection: Level reset via Level2 anchor, strip offset selection
+      (level 362x28 offsets 0.1657/0.4144/0.6629/0.9116; odd 104x45 0.2308/0.7981 even 102x45 0.2255/0.8039),
+      resource-popup branching per use_resources (default false), multi-box IDLE/READY grid detection
+      (SLOT_IDLE_REF_BOXES 4 cards / COLLECT_REF_BOXES 5 boxes, threshold 0.16, grid-identity facility
+      attribution with label as OR evidence), training inference (facility certain + slot normal +
+      no idle/ready/popup), map_menu close to MAIN_CITY, and collection loop.
+      Lifecycle supports initialize/start/stop/cancel/reset/shutdown with cooperative cancellation.
+    shared_risk: MEDIUM
+    modification_policy: >
+      TASK_ISOLATED: owns worktree D:\Automation AI Tool\AOZ_MIMO_ARMY; patterns/Army/** future SHARED_LOCK via APP-*; no shared-lock modification without L2 approval.
+    tests:
+      - test_army_task.py
+      - test_live_validation_full.py
+      - test_live_validation_collection.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml owned_files + doc_delta"
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml registry_deltas components_to_register"
+      - "D:\\Automation AI Tool\\AOZ_MIMO_ARMY\\army_task.py"
+      - "D:\\Automation AI Tool\\AOZ_MIMO_ARMY\\test_army_task.py (offline unit suite)"
+      - "AOZ_MIMO_ARMY f2317d6 -> integration/aoz c8146ba; post-merge regression 114 PASS @ 2026-09-25 (reported by AOZ Manager)"
+      - "config/army_config.yaml use_resources default false"
+    open_questions:
+      - "Future ADR for Level reset strategy change if highlighted-level detection added."
+      - "Shared-lock promotion of patterns/Army/** to SHARED_LOCK after integration."

@@ -937,3 +937,412 @@ states:
     evidence:
       - "monster_task.py:750-780"
 
+  ENTRY:
+    canonical_name: ENTRY
+    definition: >
+      Neutral origin state for Army task actions before the Army menu is opened,
+      defined by the shared UNIVERSAL_ENTRY_GUARD per SHARED-ENTRY-RECOVERY-001:
+      MAIN_CITY or WORLD_MAP_READY with no Army menu open. ENTRY is detected via
+      entry_recovery landmarks (frame_main_city_map_menu; frame_world_map_ready +
+      frame_world_map_castle), NOT via frame_quick_menu_arrow - the arrow is the
+      OPEN_ARMY_MENU click-target only and is never ENTRY detection evidence.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: >
+        EntryRecovery.detect_state (canonical pack action name
+        EntryRecovery.detect_entry_state; instance built via
+        adaptive_entry_guard.create_entry_recovery): MAIN_CITY branch via
+        patterns/Gather frame_main_city_map_menu; WORLD_MAP_READY branch via the
+        radar+castle composite (frame_world_map_ready + frame_world_map_castle).
+        Either branch satisfies ENTRY. Army-side priority runs first:
+        RECRUIT_RESOURCE_POPUP > ARMY_DETAIL_OPEN > ARMY_MENU_OPEN (header OR
+        multi-box idle/collect panel content) > ENTRY > UNKNOWN. UNKNOWN ->
+        EntryRecovery.ensure_entry_state bounded recovery (ESC first, then
+        Close-X), fail-closed.
+      confidence_threshold: >
+        Entry branches per shared EntryRecovery thresholds (adaptive guard 0.20 to
+        tolerate B/R channel-swapped Gather patterns); Army detectors normalized
+        SQDIFF <= 0.15 (0.16 for the multi-box slot-idle / collect grids).
+    required_landmarks:
+      - MAIN_CITY_MAP_MENU
+      - WORLD_MAP_RADAR
+      - WORLD_MAP_CASTLE
+    valid_from:
+      - ARMY_MENU_OPEN
+      - UNKNOWN
+    possible_next_states:
+      - ARMY_MENU_OPEN
+    false_positive_constraints: >
+      Must verify absence of Army panel evidence (frame_recruit_panel_header OR
+      multi-box idle/collect panel content) before declaring ENTRY: the right side
+      of a panel-open capture still shows Main City, so entry_recovery alone must
+      not win while the panel is open. frame_quick_menu_arrow score must never be
+      used as ENTRY evidence - the arrow score can exceed threshold while clearly
+      at Main City.
+    implementation_symbols:
+      - "army_task.py: ArmyState.ENTRY"
+      - "army_task.py: ArmyTask._detect_state"
+      - "army_task.py: ArmyTask._ensure_army_entry"
+      - "adaptive_entry_guard.py: create_entry_recovery"
+      - "entry_recovery.py: EntryRecovery.detect_state / ensure_entry_state"
+    supporting_tests:
+      - test_army_task.py
+      - test_entry_recovery.py
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml states.ENTRY (canonical wording)"
+      - "orchestration/context/SHARED-ENTRY-RECOVERY-001.yaml UNIVERSAL_ENTRY_GUARD"
+      - "army_task.py: ArmyTask._detect_state - ENTRY via EntryRecovery (MAIN_CITY / WORLD_MAP_READY)"
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
+    open_questions: []
+
+  ARMY_MENU_OPEN:
+    canonical_name: ARMY_MENU_OPEN
+    definition: >
+      Army recruitment sliding panel open from left, showing facility rows (Barracks/Mech Workshop) with slot states.
+      Composite IDLE/READY detectors operate within this state.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: >
+        Template matching frame_recruit_panel_header at ref_box
+        ((0.5325,0.1227),(0.61,0.1702)) SQDIFF <=0.15; fallback to multi-box
+        panel-content evidence (SLOT_IDLE_REF_BOXES / COLLECT_REF_BOXES positive
+        hits on the current screenshot) when a post-collect toast occludes the
+        header gear.
+      confidence_threshold: "Normalized SQDIFF <= 0.15 (0.16 for multi-box slot-idle / collect grids)"
+    required_landmarks:
+      - ARMY_RECRUIT_PANEL_HEADER
+    valid_from:
+      - ENTRY
+      - ARMY_DETAIL_OPEN
+      - RECRUIT_RESOURCE_POPUP
+    possible_next_states:
+      - ARMY_DETAIL_OPEN
+      - ENTRY
+    false_positive_constraints: >
+      Header must be present, or panel-content multi-box hits must prove the panel is
+      open (panel content beats entry_recovery while the panel is open); composite
+      facility states (BARRACKS_IDLE etc) inferred only when header present and
+      facility label co-detected.
+    implementation_symbols:
+      - "army_task.py: ArmyState.ARMY_MENU_OPEN"
+      - "army_task.py: ArmyTask._detect_state"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_recruit_panel_header READ-ONLY"
+    open_questions: []
+
+  ARMY_DETAIL_OPEN:
+    canonical_name: ARMY_DETAIL_OPEN
+    definition: >
+      Detail screen for a single facility slot (Barracks or Mech Workshop) showing Level strip,
+      troop strip, and Recruit button. Facility context retained from prior CLICK_SLOT_IDLE.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Template matching frame_detail_back_button at ref_box ((0.0,0.0015),(0.13,0.0521)) plus facility context retention"
+      confidence_threshold: "Normalized SQDIFF <= 0.15 and facility_context != None"
+    required_landmarks:
+      - DETAIL_BACK_BUTTON
+      - LEVEL_TAB_STRIP
+      - RECRUIT_BUTTON
+    valid_from:
+      - ARMY_MENU_OPEN
+    possible_next_states:
+      - RECRUIT_RESOURCE_POPUP
+      - ARMY_MENU_OPEN
+      - UNKNOWN
+    false_positive_constraints: >
+      Facility context missing while back_button present -> UNKNOWN fail-closed. Strip detection required for level/troop actions.
+    implementation_symbols:
+      - "army_task.py: ArmyState.ARMY_DETAIL_OPEN"
+      - "army_task.py: ArmyTask._detect_state"
+      - "army_task.py: ArmyTask._select_level"
+      - "army_task.py: ArmyTask._select_troop_type"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24 FLOW-001"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_detail_back_button ref_box ((0.0,0.0015),(0.13,0.0521))"
+    open_questions: []
+
+  RECRUIT_RESOURCE_POPUP:
+    canonical_name: RECRUIT_RESOURCE_POPUP
+    definition: >
+      Modal overlay after Recruit requesting resource consumption. Dismissible via ESC when not allowed.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Template matching frame_resource_popup at ref_box ((0.28,0.1933),(0.725,0.2408)) SQDIFF <=0.15"
+      confidence_threshold: "Normalized SQDIFF <= 0.15"
+    required_landmarks:
+      - RECRUIT_RESOURCE_POPUP
+    valid_from:
+      - ARMY_DETAIL_OPEN
+    possible_next_states:
+      - ARMY_MENU_OPEN
+      - RESOURCE_REQUIRED_NOT_ALLOWED
+    false_positive_constraints: >
+      Confirm button frame_resource_popup_confirm ((0.35,0.7132),(0.655,0.7745)) only valid when use_resources=true; ESC is authoritative close (no cancel landmark).
+    implementation_symbols:
+      - "army_task.py: ArmyState.RECRUIT_RESOURCE_POPUP"
+      - "army_task.py: ArmyTask._handle_resource_popup"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
+      - "D:\\Automation AI Tool\\AOZ_MIMO_ARMY\\patterns\\Army\\frame_resource_popup.pickle ref_box ((0.28,0.1933),(0.725,0.2408)) IMPLEMENTED @ f2317d6 (re-crop; prior staging box ((0.3249,0.7039),(0.709,0.7258)) preserved as .bak)"
+    open_questions: []
+
+  RESOURCE_REQUIRED_NOT_ALLOWED:
+    canonical_name: RESOURCE_REQUIRED_NOT_ALLOWED
+    definition: >
+      Terminal outcome: popup appeared but use_resources=false; closed via ESC. No further recruitment.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Terminal logical state after HANDLE_RESOURCE_POPUP with use_resources=false and popup present; no visual landmark"
+      confidence_threshold: "Logical inference after ESC"
+    required_landmarks: []
+    valid_from:
+      - RECRUIT_RESOURCE_POPUP
+    possible_next_states:
+      - ENTRY
+    false_positive_constraints: >
+      Must terminate loop; result_type RESOURCE_REQUIRED_NOT_ALLOWED and resource_terminated=true.
+    implementation_symbols:
+      - "army_task.py: ArmyState.RESOURCE_REQUIRED_NOT_ALLOWED"
+      - "army_task.py: ArmyResultType.RESOURCE_REQUIRED_NOT_ALLOWED"
+      - "army_task.py: ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml CONFIG-001"
+      - "army_task.py: ArmyState.RESOURCE_REQUIRED_NOT_ALLOWED"
+    open_questions: []
+
+  BARRACKS_IDLE:
+    canonical_name: BARRACKS_IDLE
+    definition: >
+      Barracks facility row where slot is idle (recruitable). Composite of barracks_label + slot_idle.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Grid primary: SLOT_IDLE_REF_BOXES r1c1/r1c2 positive hit (SQDIFF <=0.16) with facility attribution from box identity (facility_from_box); legacy fallback: frame_barracks_label ((0.0325,0.1794),(0.21,0.2055)) AND frame_slot_idle ((0.035,0.2531),(0.2025,0.2761)) both <=0.15"
+      confidence_threshold: "Normalized SQDIFF <= 0.16 on the 4-box grid path; <= 0.15 on the legacy label-gated path"
+    required_landmarks:
+      - BARRACKS_LABEL
+      - SLOT_IDLE
+    valid_from:
+      - ARMY_MENU_OPEN
+    possible_next_states:
+      - ARMY_DETAIL_OPEN
+    false_positive_constraints: >
+      Grid path: known box identity (r1c1/r1c2 = barracks) plus a positive hit on the
+      CURRENT screenshot is sufficient; the facility label is OR evidence only because a
+      post-collect toast can cover it. Legacy path still requires label co-presence;
+      slot_idle without identity or label is insufficient. Off-grid idle matches stay excluded.
+    implementation_symbols:
+      - "army_task.py: ArmyState.BARRACKS_IDLE"
+      - "army_task.py: ArmyTask.detect_idle_slots"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml COMPOSITE-001"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_barracks_label + frame_slot_idle READ-ONLY"
+    open_questions: []
+
+  BARRACKS_TRAINING:
+    canonical_name: BARRACKS_TRAINING
+    definition: >
+      Barracks row inferred training: facility certain + slot normal + no idle + no ready + no popup/overlay; otherwise UNKNOWN/FAIL CLOSED. No countdown landmark.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Inferred when facility certain + slot normal (header present) + no idle + no ready + no popup/overlay"
+      confidence_threshold: "Logical inference strict"
+    required_landmarks: []
+    valid_from:
+      - ARMY_MENU_OPEN
+    possible_next_states:
+      - BARRACKS_READY
+      - ARMY_MENU_OPEN
+    false_positive_constraints: >
+      No visual countdown landmark; any violation -> UNKNOWN.
+    implementation_symbols:
+      - "army_task.py: ArmyState.BARRACKS_TRAINING"
+      - "army_task.py: ArmyTask.infer_training"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml TRAINING-001"
+      - "army_task.py: ArmyTask.infer_training"
+    open_questions: []
+
+  BARRACKS_READY:
+    canonical_name: BARRACKS_READY
+    definition: >
+      Barracks row where trained troops are ready to collect. Composite barracks_label + collect_button.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Grid primary: COLLECT_REF_BOXES barracks boxes positive hit (SQDIFF <=0.16) with facility attribution from box identity (facility_from_box); legacy fallback: frame_barracks_label AND frame_collect_button ((0.265,0.25),(0.37,0.2761)) both <=0.15"
+      confidence_threshold: "Normalized SQDIFF <= 0.16 on the multi-box collect path; <= 0.15 on the legacy label-gated path"
+    required_landmarks:
+      - BARRACKS_LABEL
+      - COLLECT_BUTTON
+    valid_from:
+      - ARMY_MENU_OPEN
+      - BARRACKS_TRAINING
+    possible_next_states:
+      - BARRACKS_IDLE
+      - ARMY_MENU_OPEN
+    false_positive_constraints: >
+      Grid path: known barracks box identity plus a positive collect hit on the CURRENT
+      screenshot is sufficient; the facility label is OR evidence only (post-collect toast
+      can cover it). Legacy path still requires label co-detection; collect_button without
+      identity or label is insufficient. Off-grid badges (e.g. promotion badge) never match.
+    implementation_symbols:
+      - "army_task.py: ArmyState.BARRACKS_READY"
+      - "army_task.py: ArmyTask.detect_ready_slots"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml COMPOSITE-001"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_collect_button READ-ONLY"
+    open_questions: []
+
+  MECH_WORKSHOP_IDLE:
+    canonical_name: MECH_WORKSHOP_IDLE
+    definition: >
+      Mech Workshop row idle. Composite mech_workshop_label + slot_idle.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Grid primary: SLOT_IDLE_REF_BOXES r1c3/r2c1 positive hit (SQDIFF <=0.16) with facility attribution from box identity (facility_from_box); legacy fallback: frame_mech_workshop_label ((0.43,0.1779),(0.6025,0.2025)) AND frame_slot_idle ((0.035,0.2531),(0.2025,0.2761)) both <=0.15"
+      confidence_threshold: "Normalized SQDIFF <= 0.16 on the 4-box grid path; <= 0.15 on the legacy label-gated path"
+    required_landmarks:
+      - MECH_WORKSHOP_LABEL
+      - SLOT_IDLE
+    valid_from:
+      - ARMY_MENU_OPEN
+    possible_next_states:
+      - ARMY_DETAIL_OPEN
+    false_positive_constraints: >
+      Grid path: known box identity (r1c3/r2c1 = mech) plus a positive hit is sufficient;
+      the facility label is OR evidence only (toast occlusion). Legacy path still requires
+      the facility label. Off-grid idle matches (row2 col2 / row2 col3) stay excluded.
+    implementation_symbols:
+      - "army_task.py: ArmyState.MECH_WORKSHOP_IDLE"
+      - "army_task.py: ArmyTask.detect_idle_slots"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml COMPOSITE-001"
+      - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_mech_workshop_label READ-ONLY"
+    open_questions: []
+
+  MECH_WORKSHOP_TRAINING:
+    canonical_name: MECH_WORKSHOP_TRAINING
+    definition: >
+      Mech Workshop inferred training with same inference rule as BARRACKS_TRAINING.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Inferred facility certain + slot normal + no idle + no ready + no popup/overlay"
+      confidence_threshold: "Logical inference strict"
+    required_landmarks: []
+    valid_from:
+      - ARMY_MENU_OPEN
+    possible_next_states:
+      - MECH_WORKSHOP_READY
+      - ARMY_MENU_OPEN
+    false_positive_constraints: >
+      No countdown landmark; fail closed to UNKNOWN.
+    implementation_symbols:
+      - "army_task.py: ArmyState.MECH_WORKSHOP_TRAINING"
+      - "army_task.py: ArmyTask.infer_training"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml TRAINING-001"
+    open_questions: []
+
+  MECH_WORKSHOP_READY:
+    canonical_name: MECH_WORKSHOP_READY
+    definition: >
+      Mech Workshop ready. Composite mech_workshop_label + collect_button.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Grid primary: COLLECT_REF_BOXES mech-column boxes positive hit (SQDIFF <=0.16) with facility attribution from box identity (facility_from_box: y1>0.30 or x1>=0.4 => mech); legacy fallback: frame_mech_workshop_label AND frame_collect_button ((0.265,0.25),(0.37,0.2761)) both <=0.15"
+      confidence_threshold: "Normalized SQDIFF <= 0.16 on the multi-box collect path; <= 0.15 on the legacy label-gated path"
+    required_landmarks:
+      - MECH_WORKSHOP_LABEL
+      - COLLECT_BUTTON
+    valid_from:
+      - ARMY_MENU_OPEN
+      - MECH_WORKSHOP_TRAINING
+    possible_next_states:
+      - MECH_WORKSHOP_IDLE
+      - ARMY_MENU_OPEN
+    false_positive_constraints: >
+      Grid path: known mech box identity (col3 row1, or row2 col1/col3) plus a positive
+      collect hit is sufficient; the facility label is OR evidence only (toast occlusion).
+      Legacy path still requires facility label co-detection.
+    implementation_symbols:
+      - "army_task.py: ArmyState.MECH_WORKSHOP_READY"
+      - "army_task.py: ArmyTask.detect_ready_slots"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml COMPOSITE-001"
+    open_questions: []
+
+  UNKNOWN:
+    canonical_name: UNKNOWN
+    definition: >
+      Fail-closed sentinel: insufficient confidence, missing facility context, unresolved strip layout, or conflicting detectors.
+      Must abort/ESC and preserve evidence per authority fail-closed.
+    status: DRAFT
+    task_owners:
+      - aoz-army-worker
+    detection:
+      method: "Fail-closed when no landmark matches or facility context lost in ARMY_DETAIL_OPEN or strip not detected"
+      confidence_threshold: "Any detector confidence >0.15 or missing context"
+    required_landmarks: []
+    valid_from:
+      - ENTRY
+      - ARMY_MENU_OPEN
+      - ARMY_DETAIL_OPEN
+      - RECRUIT_RESOURCE_POPUP
+    possible_next_states:
+      - ENTRY
+      - ARMY_MENU_OPEN
+    false_positive_constraints: >
+      Never invent training; emit ERR-UNKNOWN_STATE and ESC recovery.
+    implementation_symbols:
+      - "army_task.py: ArmyState.UNKNOWN"
+      - "army_task.py: ArmyTask._detect_state"
+      - "army_task.py: ArmyErrorCode.ERR_UNKNOWN_STATE"
+    supporting_tests:
+      - test_army_task.py
+    evidence:
+      - "army_task.py: ArmyState.UNKNOWN"
+      - "test_army_task.py:test_esc_on_detail_and_unknown"
+    open_questions: []
+
