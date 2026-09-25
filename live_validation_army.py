@@ -190,6 +190,7 @@ def main():
     terminal_state = "UNKNOWN"
     panel_open_verified = False
     detail_verified = False
+    summary_printed = False
 
     # We will store last screenshot for analysis
     last_scores = {}
@@ -539,6 +540,7 @@ def main():
         with open(os.path.join(debug_dir, "live_validation_report.txt"), "w", encoding="utf-8") as f:
             f.write(f"Panel open: {panel_open_verified}\nDetail verified: {detail_verified}\nIdle: {idle_list}\nReady: {ready_list}\nTraining: {training_report}\nClicks: {clicks_used}/{MAX_CLICKS}\nESC: {escs_used}/{MAX_ESC}\nCaptures: {captures_used}/{MAX_CAPTURES}\nTerminal: {terminal_state}\nOverall: {overall}\nReason: {reason}\n")
 
+        summary_printed = True
         sys.exit(0 if overall=="PASS" else 1)
 
     except SafetyViolation as e:
@@ -548,7 +550,7 @@ def main():
         sys.exit(4)
     except SystemExit as se:
         # graceful fail-closed handling
-        if se.code == 0:
+        if se.code == 0 and not summary_printed:
             # we already printed; need to ensure summary printed even on early exit
             # print minimal summary
             print("\n[Early Stop] Fail-closed UNKNOWN handling")
