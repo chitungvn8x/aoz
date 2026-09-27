@@ -9,14 +9,23 @@ Adheres to ADR-0005 Programmatic Application Integration Contract:
   - Standard CityHarvestState and CityHarvestResult enums
   - Public contract methods: __init__, run, cancel, status, is_running
   - Fail-closed error handling and safety rules (no blind ESC at MAIN_CITY)
+
+Application-contract facets (additive, fully backward compatible):
+  - configuration: CityHarvestTask.config_schema()
+  - lifecycle: CityHarvestTask._LIFECYCLE + status()["lifecycle"] / lifecycle_history
+  - result: CityHarvestTaskResult via last_result() and status()["last_result"]
+  - error: CityHarvestErrorCode (ERR-*) + error_code/recoverable/recovery_action
+  - events: CityHarvestEventType (STATE_CHANGED / PROGRESS_UPDATED / WARNING /
+    ERROR / COMPLETED) delivered to the optional on_event callback
 """
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 import os
 import subprocess
 import time
-from typing import Callable, Optional, Tuple, Dict, Any
+from typing import Callable, List, Optional, Tuple, Dict, Any
 
 import numpy as np
 
@@ -45,6 +54,78 @@ class CityHarvestResult(Enum):
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
 
 
+class CityHarvestEventType(Enum):
+    """Typed application-observable event names (application-contract events facet)."""
+    STATE_CHANGED = "STATE_CHANGED"
+    PROGRESS_UPDATED = "PROGRESS_UPDATED"
+    WARNING = "WARNING"
+    ERROR = "ERROR"
+    COMPLETED = "COMPLETED"
+
+
+class CityHarvestErrorCode(Enum):
+    """Standard ERR-* error taxonomy (application-contract error facet, pattern ^ERR-[A-Z0-9_-]+$)."""
+    ERR_ENTRY_STATE_INVALID = "ERR-ENTRY_STATE_INVALID"
+    ERR_SCREEN_STABILIZATION_FAILED = "ERR-SCREEN_STABILIZATION_FAILED"
+    ERR_SHAKE_EXECUTION_FAILED = "ERR-SHAKE_EXECUTION_FAILED"
+    ERR_CANCELLED = "ERR-CANCELLED"
+    ERR_TECHNICAL_FAILURE = "ERR-TECHNICAL_FAILURE"
+
+
+# Terminal CityHarvestResult -> (error_code, recoverable, recovery_action)
+_RESULT_ERROR_INFO: Dict[CityHarvestResult, Tuple[Optional[str], Optional[bool], Optional[str]]] = {
+    CityHarvestResult.SUCCESS: (None, None, None),
+    CityHarvestResult.ENTRY_STATE_INVALID: (
+        CityHarvestErrorCode.ERR_ENTRY_STATE_INVALID.value,
+        True,
+        "RETRY_ENTRY_RECOVERY",
+    ),
+    CityHarvestResult.SCREEN_STABILIZATION_FAILED: (
+        CityHarvestErrorCode.ERR_SCREEN_STABILIZATION_FAILED.value,
+        True,
+        "MANUAL_MODAL_DISMISS_AND_RETRY",
+    ),
+    CityHarvestResult.SHAKE_EXECUTION_FAILED: (
+        CityHarvestErrorCode.ERR_SHAKE_EXECUTION_FAILED.value,
+        True,
+        "RETRY_SHAKE",
+    ),
+    CityHarvestResult.CANCELLED: (
+        CityHarvestErrorCode.ERR_CANCELLED.value,
+        True,
+        "RESUME_OR_RESTART",
+    ),
+    CityHarvestResult.TECHNICAL_FAILURE: (
+        CityHarvestErrorCode.ERR_TECHNICAL_FAILURE.value,
+        False,
+        "INSPECT_LOGS_AND_RESTART",
+    ),
+}
+
+
+@dataclass
+class CityHarvestTaskResult:
+    """Structured execution result (application-contract result facet)."""
+    success: bool
+    result_type: str
+    payload: Dict[str, Any]
+    summary: str
+    error_code: Optional[str] = None
+    recoverable: Optional[bool] = None
+    recovery_action: Optional[str] = None
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "success": self.success,
+            "result_type": self.result_type,
+            "payload": dict(self.payload),
+            "summary": self.summary,
+            "error_code": self.error_code,
+            "recoverable": self.recoverable,
+            "recovery_action": self.recovery_action,
+        }
+
+
 @dataclass
 class CityHarvestConfig:
     """Strongly-typed configuration for City Resource Harvest."""
@@ -67,6 +148,46 @@ class CityHarvestTask:
       5. COMPLETE: terminal success.
     """
 
+    # task lifecycle states (task-lifecycle.schema.yaml lifecycle_state enum)
+    _LIFECYCLE: List[str] = [
+        "CREATED",
+        "INITIALIZED",
+        "READY",
+        "RUNNING",
+        "PAUSED",
+        "STOPPING",
+        "STOPPED",
+        "COMPLETED",
+        "FAILED",
+        "CANCELLED",
+    ]
+
+    # authoritative legal transitions (task-lifecycle.schema.yaml allowed_transitions)
+    _ALLOWED_TRANSITIONS: Dict[str, Tuple[str, ...]] = {
+        "CREATED": ("INITIALIZED",),
+        "INITIALIZED": ("READY", "FAILED"),
+        "READY": ("RUNNING", "CANCELLED"),
+        "RUNNING": ("PAUSED", "STOPPING", "COMPLETED", "FAILED", "CANCELLED"),
+        "PAUSED": ("RUNNING", "STOPPING", "CANCELLED"),
+        "STOPPING": ("STOPPED", "FAILED"),
+        "STOPPED": ("INITIALIZED", "READY"),
+        "COMPLETED": ("INITIALIZED", "READY"),
+        "FAILED": ("INITIALIZED", "READY"),
+        "CANCELLED": ("INITIALIZED", "READY"),
+    }
+
+    # domain step -> progress percentage for PROGRESS_UPDATED events
+    _PROGRESS_PCT: Dict[str, float] = {
+        "ENTRY": 10.0,
+        "MAIN_CITY": 30.0,
+        "STABILIZING_SCREEN": 50.0,
+        "SHAKING_DEVICE": 70.0,
+        "HARVEST_VERIFY": 90.0,
+        "COMPLETE": 100.0,
+    }
+
+    _MAX_EVENT_HISTORY = 200
+
     def __init__(
         self,
         adapter=None,
@@ -75,12 +196,14 @@ class CityHarvestTask:
         sleep_fn: Callable[[float], None] = time.sleep,
         on_state_change: Optional[Callable[[CityHarvestState, CityHarvestState], None]] = None,
         on_progress: Optional[Callable[[str, str], None]] = None,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         self.adapter = adapter
         self.config = config or CityHarvestConfig()
         self.sleep_fn = sleep_fn
         self.on_state_change = on_state_change
         self.on_progress = on_progress
+        self.on_event = on_event
 
         if entry_recovery is not None:
             self.entry_recovery = entry_recovery
@@ -100,15 +223,219 @@ class CityHarvestTask:
         self._start_time: Optional[float] = None
         self._end_time: Optional[float] = None
 
+        # Application-contract substance (additive)
+        self.lifecycle_state: str = "CREATED"
+        self._lifecycle_history: List[Dict[str, Any]] = []
+        self.events: List[Dict[str, Any]] = []
+        self._progress_pct: float = 0.0
+        self._last_result: Optional[CityHarvestTaskResult] = None
+        self._error_code: Optional[str] = None
+        self._recoverable: Optional[bool] = None
+        self._recovery_action: Optional[str] = None
+
+    # -- application-contract substance (additive) -------------------------
+
+    @staticmethod
+    def config_schema() -> Dict[str, Any]:
+        """Expose CityHarvestConfig schema (application-contract configuration facet)."""
+        return {
+            "max_stabilize_attempts": {
+                "type": "integer",
+                "default": 6,
+                "description": "Maximum stabilization attempts before fail-closed",
+            },
+            "post_shake_delay_s": {
+                "type": "number",
+                "default": 2.0,
+                "description": "Seconds to wait for harvest animation after shake",
+            },
+            "timeout_s": {
+                "type": "number",
+                "default": 30.0,
+                "description": "Overall execution timeout in seconds",
+            },
+            "close_threshold": {
+                "type": "number",
+                "default": 0.12,
+                "description": "Template match threshold for the promotional Close X button",
+            },
+            "pattern_dir": {
+                "type": "string",
+                "default": "patterns",
+                "description": "Directory containing entry-recovery pattern templates",
+            },
+        }
+
+    def last_result(self) -> Optional[CityHarvestTaskResult]:
+        """Return the structured result of the most recent run(), if any."""
+        return self._last_result
+
+    @classmethod
+    def _can_transition(cls, current: str, target: str) -> bool:
+        return target in cls._ALLOWED_TRANSITIONS.get(current, ())
+
+    def _set_lifecycle(
+        self,
+        new_state: str,
+        trigger: str,
+        reason: Optional[str] = None,
+    ) -> bool:
+        """Record a lifecycle transition, its audit entry, and a STATE_CHANGED event."""
+        old_state = self.lifecycle_state
+        if old_state == new_state:
+            return True
+        if new_state not in self._LIFECYCLE:
+            print(f"[CityHarvestTask] Warning: unknown lifecycle state {new_state}")
+            return False
+        if not self._can_transition(old_state, new_state):
+            print(
+                f"[CityHarvestTask] Warning: illegal lifecycle transition "
+                f"{old_state} -> {new_state} ({trigger}); applying anyway"
+            )
+        self.lifecycle_state = new_state
+        self._lifecycle_history.append(
+            {
+                "from_state": old_state,
+                "to_state": new_state,
+                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "trigger": trigger,
+                "reason": reason,
+            }
+        )
+        self._emit_event(
+            CityHarvestEventType.STATE_CHANGED.value,
+            scope="LIFECYCLE",
+            from_state=old_state,
+            to_state=new_state,
+            trigger=trigger,
+            reason=reason,
+        )
+        return True
+
+    def _ensure_lifecycle_running(self) -> None:
+        """Normalize lifecycle up to RUNNING using legal transitions only."""
+        guard = 0
+        while self.lifecycle_state != "RUNNING" and guard <= len(self._LIFECYCLE):
+            guard += 1
+            for target in ("INITIALIZED", "READY", "RUNNING"):
+                if target != self.lifecycle_state and self._can_transition(self.lifecycle_state, target):
+                    self._set_lifecycle(target, "CMD_START")
+                    break
+            else:
+                self._set_lifecycle("RUNNING", "CMD_START", reason="forced normalization")
+                break
+
+    def _emit_event(self, event_type: str, **payload: Any) -> None:
+        """Append a typed contract event and forward it to the optional on_event callback."""
+        event: Dict[str, Any] = {"event_type": event_type, "timestamp": time.time()}
+        event.update(payload)
+        self.events.append(event)
+        if len(self.events) > self._MAX_EVENT_HISTORY:
+            del self.events[: len(self.events) - self._MAX_EVENT_HISTORY]
+        if self.on_event is not None:
+            try:
+                self.on_event(event)
+            except Exception as e:
+                print(f"[CityHarvestTask] Warning: on_event callback error: {e}")
+
+    def _build_task_result(
+        self,
+        success: bool,
+        error_code: Optional[str],
+        recoverable: Optional[bool],
+        recovery_action: Optional[str],
+    ) -> CityHarvestTaskResult:
+        result_value = self._result.value if self._result is not None else None
+        payload: Dict[str, Any] = {
+            "state": self._state.value,
+            "domain_result": result_value,
+            "lifecycle": self.lifecycle_state,
+            "error": self._error,
+            "cancelled": self._cancelled,
+            "elapsed_time": round(
+                (self._end_time - self._start_time) if self._start_time and self._end_time else 0.0, 3
+            ),
+        }
+        summary = f"CityHarvest result={result_value}, state={self._state.value}"
+        if self._error:
+            summary = f"{summary}, error={self._error}"
+        return CityHarvestTaskResult(
+            success=success,
+            result_type=result_value or CityHarvestResult.TECHNICAL_FAILURE.value,
+            payload=payload,
+            summary=summary,
+            error_code=error_code,
+            recoverable=recoverable,
+            recovery_action=recovery_action,
+        )
+
+    def _finalize_run(self) -> None:
+        """Derive structured result, error taxonomy, terminal lifecycle and events."""
+        try:
+            if self._result is None:
+                self._result = CityHarvestResult.TECHNICAL_FAILURE
+                if self._error is None:
+                    self._error = "Run terminated without a result"
+            success = self._result is CityHarvestResult.SUCCESS
+            error_code, recoverable, recovery_action = _RESULT_ERROR_INFO.get(
+                self._result, (None, None, None)
+            )
+            self._error_code = error_code
+            self._recoverable = recoverable
+            self._recovery_action = recovery_action
+            self._last_result = self._build_task_result(
+                success, error_code, recoverable, recovery_action
+            )
+
+            if success:
+                terminal = "COMPLETED"
+            elif self._result is CityHarvestResult.CANCELLED:
+                terminal = "CANCELLED"
+            else:
+                terminal = "FAILED"
+            if self.lifecycle_state in ("RUNNING", "PAUSED"):
+                self._set_lifecycle(terminal, "EVT_FINISHED", reason=error_code)
+
+            if not success and error_code:
+                self._emit_event(
+                    CityHarvestEventType.ERROR.value,
+                    error_code=error_code,
+                    message=self._error or error_code,
+                    recoverable=bool(recoverable),
+                    recovery_action=recovery_action,
+                    result_type=self._result.value,
+                )
+            self._emit_event(
+                CityHarvestEventType.COMPLETED.value,
+                success=success,
+                summary=self._last_result.summary,
+                result_type=self._last_result.result_type,
+                error_code=error_code,
+            )
+        except Exception as e:
+            print(f"[CityHarvestTask] Warning: result finalization error: {e}")
+
     def _set_state(self, new_state: CityHarvestState) -> None:
         """Update current task state and invoke transition callback."""
         old_state = self._state
         self._state = new_state
+        if old_state != new_state:
+            self._emit_event(
+                CityHarvestEventType.STATE_CHANGED.value,
+                scope="DOMAIN",
+                from_state=old_state.value,
+                to_state=new_state.value,
+            )
         if self.on_state_change is not None and old_state != new_state:
             try:
                 self.on_state_change(old_state, new_state)
             except Exception as e:
                 print(f"[CityHarvestTask] Warning: on_state_change callback error: {e}")
+                self._emit_event(
+                    CityHarvestEventType.WARNING.value,
+                    message=f"on_state_change callback error: {e}",
+                    operation="STATE_CHANGED",
+                )
 
     def _report_progress(self, step: str, message: str) -> None:
         """Emit progress update event."""
@@ -117,6 +444,18 @@ class CityHarvestTask:
                 self.on_progress(step, message)
             except Exception as e:
                 print(f"[CityHarvestTask] Warning: on_progress callback error: {e}")
+                self._emit_event(
+                    CityHarvestEventType.WARNING.value,
+                    message=f"on_progress callback error: {e}",
+                    operation=step,
+                )
+        self._progress_pct = self._PROGRESS_PCT.get(step, self._progress_pct)
+        self._emit_event(
+            CityHarvestEventType.PROGRESS_UPDATED.value,
+            percentage=self._progress_pct,
+            operation=step,
+            message=message,
+        )
 
     def _check_cancellation(self, cancel_token=None) -> bool:
         """Check if task cancellation was requested."""
@@ -260,8 +599,13 @@ class CityHarvestTask:
         self._is_running = True
         self._error = None
         self._result = None
+        self._error_code = None
+        self._recoverable = None
+        self._recovery_action = None
+        self._last_result = None
         self._start_time = time.time()
         self._end_time = None
+        self._ensure_lifecycle_running()
 
         try:
             # Immediate pre-flight cancellation check
@@ -317,6 +661,11 @@ class CityHarvestTask:
 
                 screenshot = self.entry_recovery.capture_screenshot()
                 if screenshot is None:
+                    self._emit_event(
+                        CityHarvestEventType.WARNING.value,
+                        message="capture_screenshot returned None during stabilization",
+                        operation="STABILIZING_SCREEN",
+                    )
                     self.sleep_fn(0.5)
                     continue
 
@@ -414,10 +763,13 @@ class CityHarvestTask:
         finally:
             self._is_running = False
             self._end_time = time.time()
+            self._finalize_run()
 
     def cancel(self) -> None:
         """Signal the task to gracefully cancel at the next opportunity."""
         self._cancelled = True
+        if self._can_transition(self.lifecycle_state, "CANCELLED"):
+            self._set_lifecycle("CANCELLED", "CMD_CANCEL")
 
     def is_running(self) -> bool:
         """Return True if task is currently executing."""
@@ -426,6 +778,9 @@ class CityHarvestTask:
     def status(self) -> Dict[str, Any]:
         """
         Return structured telemetry and execution status conforming to ADR-0005.
+
+        Legacy keys (state/result/is_running/cancelled/error/elapsed_time) are
+        unchanged; lifecycle/result/error/event contract fields are additive.
         """
         now = time.time()
         start = self._start_time or now
@@ -439,6 +794,12 @@ class CityHarvestTask:
             "cancelled": self._cancelled,
             "error": self._error,
             "elapsed_time": round(elapsed, 3),
+            "lifecycle": self.lifecycle_state,
+            "lifecycle_history": list(self._lifecycle_history),
+            "last_result": self._last_result.as_dict() if self._last_result else None,
+            "error_code": self._error_code,
+            "recoverable": self._recoverable,
+            "recovery_action": self._recovery_action,
         }
 
 

@@ -15,9 +15,12 @@ import numpy as np
 
 from city_harvest_task import (
     CityHarvestConfig,
+    CityHarvestErrorCode,
+    CityHarvestEventType,
     CityHarvestResult,
     CityHarvestState,
     CityHarvestTask,
+    CityHarvestTaskResult,
 )
 from entry_recovery import EntryState
 
@@ -363,6 +366,249 @@ class TestCityHarvestTask(unittest.TestCase):
         sig = inspect.signature(EntryRecovery.handle_login_reward_or_modal)
         self.assertIn("allow_esc", sig.parameters)
         self.assertIs(sig.parameters["allow_esc"].default, True)
+
+
+    # ------------------------------------------------------------------
+    # Application-contract substance facets (additive)
+    # ------------------------------------------------------------------
+
+    def test_config_schema_exposes_city_harvest_config(self):
+        """configuration facet: config_schema() returns a typed property mapping."""
+        schema = CityHarvestTask.config_schema()
+        self.assertIsInstance(schema, dict)
+        expected_keys = [
+            "max_stabilize_attempts",
+            "post_shake_delay_s",
+            "timeout_s",
+            "close_threshold",
+            "pattern_dir",
+        ]
+        defaults = CityHarvestConfig()
+        for key in expected_keys:
+            self.assertIn(key, schema)
+            self.assertIn("type", schema[key])
+            self.assertIn("default", schema[key])
+            self.assertIn("description", schema[key])
+            self.assertEqual(schema[key]["default"], getattr(defaults, key))
+        self.assertEqual(schema["max_stabilize_attempts"]["type"], "integer")
+        self.assertEqual(schema["pattern_dir"]["type"], "string")
+
+    def test_lifecycle_tracking_on_trivial_run(self):
+        """lifecycle facet: CREATED -> ... -> RUNNING -> COMPLETED with legal history."""
+        task = CityHarvestTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        self.assertEqual(task.lifecycle_state, "CREATED")
+        self.assertEqual(task.status()["lifecycle"], "CREATED")
+
+        result = task.run()
+
+        self.assertEqual(result, CityHarvestResult.SUCCESS)
+        status = task.status()
+        self.assertEqual(status["lifecycle"], "COMPLETED")
+        # domain state key must still be the CityHarvestState value
+        self.assertEqual(status["state"], CityHarvestState.COMPLETE.value)
+
+        history = status["lifecycle_history"]
+        traversed = [entry["to_state"] for entry in history]
+        self.assertIn("RUNNING", traversed)
+        self.assertEqual(traversed[-1], "COMPLETED")
+        for entry in history:
+            self.assertIn(entry["to_state"], CityHarvestTask._LIFECYCLE)
+            self.assertIn(
+                entry["to_state"],
+                CityHarvestTask._ALLOWED_TRANSITIONS[entry["from_state"]],
+                f"illegal lifecycle transition {entry}",
+            )
+            self.assertIn("timestamp", entry)
+            self.assertIn("trigger", entry)
+
+    def test_lifecycle_terminal_state_on_failure_and_cancel(self):
+        """lifecycle facet: FAILED on fail-closed, CANCELLED on cancellation."""
+        # Failure path: sticky modal
+        self.mock_recovery.find_close_x_button.return_value = (350, 120)
+        self.mock_recovery.detect_state.return_value = (EntryState.UNKNOWN, 0.99)
+        failing_task = CityHarvestTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(failing_task.run(), CityHarvestResult.SCREEN_STABILIZATION_FAILED)
+        self.assertEqual(failing_task.status()["lifecycle"], "FAILED")
+
+        # Cancel path
+        cancelled_task = CityHarvestTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+        cancelled_task.cancel()
+        self.assertEqual(cancelled_task.run(), CityHarvestResult.CANCELLED)
+        self.assertEqual(cancelled_task.status()["lifecycle"], "CANCELLED")
+
+    def test_structured_result_fields_after_run(self):
+        """result facet: success/result_type/payload/summary exposed additively."""
+        task = CityHarvestTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+        self.assertIsNone(task.last_result())
+
+        result = task.run()
+        self.assertEqual(result, CityHarvestResult.SUCCESS)
+
+        structured = task.last_result()
+        self.assertIsInstance(structured, CityHarvestTaskResult)
+        self.assertTrue(structured.success)
+        self.assertEqual(structured.result_type, CityHarvestResult.SUCCESS.value)
+        self.assertIsInstance(structured.payload, dict)
+        self.assertIn("state", structured.payload)
+        self.assertIn("elapsed_time", structured.payload)
+        self.assertGreaterEqual(len(structured.summary), 5)
+        self.assertIsNone(structured.error_code)
+
+        # status() mirror (status["result"] keeps the legacy enum value)
+        status = task.status()
+        self.assertEqual(status["result"], CityHarvestResult.SUCCESS.value)
+        self.assertIsInstance(status["last_result"], dict)
+        self.assertEqual(status["last_result"]["result_type"], CityHarvestResult.SUCCESS.value)
+        self.assertEqual(status["last_result"]["success"], True)
+        self.assertIn("payload", status["last_result"])
+        self.assertIn("summary", status["last_result"])
+
+    def test_error_code_set_on_forced_failure(self):
+        """error facet: ERR-* code + recoverable + recovery_action on forced failure."""
+        self.mock_recovery.find_close_x_button.return_value = (350, 120)
+        self.mock_recovery.detect_state.return_value = (EntryState.UNKNOWN, 0.99)
+
+        task = CityHarvestTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+        result = task.run()
+
+        self.assertEqual(result, CityHarvestResult.SCREEN_STABILIZATION_FAILED)
+        status = task.status()
+        self.assertEqual(
+            status["error_code"],
+            CityHarvestErrorCode.ERR_SCREEN_STABILIZATION_FAILED.value,
+        )
+        self.assertRegex(status["error_code"], r"^ERR-[A-Z0-9_-]+$")
+        self.assertTrue(status["recoverable"])
+        self.assertTrue(status["recovery_action"])
+        # legacy string error key unchanged
+        self.assertEqual(status["error"], task._error)
+
+        structured = task.last_result()
+        self.assertFalse(structured.success)
+        self.assertEqual(structured.error_code, status["error_code"])
+        self.assertEqual(structured.recoverable, True)
+        self.assertTrue(structured.recovery_action)
+
+    def test_typed_events_emitted_with_event_type(self):
+        """events facet: STATE_CHANGED / PROGRESS_UPDATED / COMPLETED carry event_type."""
+        emitted = []
+        task = CityHarvestTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+            on_event=emitted.append,
+        )
+        result = task.run()
+        self.assertEqual(result, CityHarvestResult.SUCCESS)
+
+        self.assertTrue(emitted)
+        for event in emitted:
+            self.assertIn("event_type", event)
+        event_types = {event["event_type"] for event in emitted}
+        self.assertIn(CityHarvestEventType.STATE_CHANGED.value, event_types)
+        self.assertIn(CityHarvestEventType.PROGRESS_UPDATED.value, event_types)
+        self.assertIn(CityHarvestEventType.COMPLETED.value, event_types)
+
+        domain_states = [
+            event
+            for event in emitted
+            if event["event_type"] == CityHarvestEventType.STATE_CHANGED.value
+            and event.get("scope") == "DOMAIN"
+        ]
+        self.assertTrue(
+            any(event["to_state"] == CityHarvestState.COMPLETE.value for event in domain_states)
+        )
+        lifecycle_states = [
+            event
+            for event in emitted
+            if event["event_type"] == CityHarvestEventType.STATE_CHANGED.value
+            and event.get("scope") == "LIFECYCLE"
+        ]
+        self.assertTrue(any(event["to_state"] == "COMPLETED" for event in lifecycle_states))
+
+        progress_events = [
+            event for event in emitted if event["event_type"] == CityHarvestEventType.PROGRESS_UPDATED.value
+        ]
+        self.assertTrue(progress_events)
+        for event in progress_events:
+            self.assertIn("percentage", event)
+            self.assertIn("operation", event)
+
+        completed = [event for event in emitted if event["event_type"] == CityHarvestEventType.COMPLETED.value]
+        self.assertEqual(completed[-1]["success"], True)
+
+    def test_error_event_emitted_on_failure(self):
+        """events facet: ERROR event carries error_code + recoverable."""
+        self.mock_recovery.find_close_x_button.return_value = (350, 120)
+        self.mock_recovery.detect_state.return_value = (EntryState.UNKNOWN, 0.99)
+
+        emitted = []
+        task = CityHarvestTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+            on_event=emitted.append,
+        )
+        task.run()
+
+        error_events = [e for e in emitted if e["event_type"] == CityHarvestEventType.ERROR.value]
+        self.assertEqual(len(error_events), 1)
+        self.assertEqual(
+            error_events[0]["error_code"],
+            CityHarvestErrorCode.ERR_SCREEN_STABILIZATION_FAILED.value,
+        )
+        self.assertIn("recoverable", error_events[0])
+        self.assertIn("message", error_events[0])
+        completed = [e for e in emitted if e["event_type"] == CityHarvestEventType.COMPLETED.value]
+        self.assertEqual(completed[-1]["success"], False)
+
+    def test_warning_event_emitted_on_missing_screenshot(self):
+        """events facet: WARNING emitted for non-fatal anomalies (None screenshot)."""
+        self.mock_recovery.capture_screenshot.return_value = None
+
+        emitted = []
+        task = CityHarvestTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+            on_event=emitted.append,
+        )
+        result = task.run()
+
+        self.assertEqual(result, CityHarvestResult.SUCCESS)
+        warnings = [e for e in emitted if e["event_type"] == CityHarvestEventType.WARNING.value]
+        self.assertTrue(warnings)
+        for event in warnings:
+            self.assertIn("message", event)
 
 
 if __name__ == "__main__":
