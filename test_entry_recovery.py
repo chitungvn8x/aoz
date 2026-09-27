@@ -202,5 +202,88 @@ class TestEntryRecovery(unittest.TestCase):
         self.assertEqual(len(self.adapter.keyevents), 3)
 
 
+class TestHandleLoginRewardAllowEsc(unittest.TestCase):
+    """D3 regression: allow_esc=False must suppress ALL ESC emission in handle_login_reward_or_modal."""
+
+    def setUp(self):
+        self.adapter = MockAdapter()
+        self.recovery = EntryRecovery(
+            adapter=self.adapter,
+            pattern_dir="patterns",
+            sleep_fn=lambda _: None,
+        )
+        # Deterministic pattern set: only the sub-page back arrow can match,
+        # so the back-arrow branch is the only branch that can fire.
+        self.back_pat = np.full((8, 8, 3), 255, dtype=np.uint8)
+        self.recovery.reward_patterns = {"top_left_back_arrow.png": self.back_pat}
+        # Deterministic sub-page/back-arrow-style screenshot
+        self.screenshot = np.zeros((652, 400, 3), dtype=np.uint8)
+        self.screenshot[15:23, 15:23] = self.back_pat
+        # Neutralize unrelated detections so only branch 4 can trigger
+        self.recovery.find_close_x_button = MagicMock(return_value=None)
+
+    def _assert_back_arrow_detected(self, handled):
+        """Back-arrow branch must be reached and still return handled=True."""
+        self.assertTrue(handled)
+
+    def test_back_arrow_allow_esc_false_sends_zero_esc(self):
+        """allow_esc=False -> branch handled, but ZERO keyevents recorded."""
+        handled = self.recovery.handle_login_reward_or_modal(self.screenshot, allow_esc=False)
+
+        self._assert_back_arrow_detected(handled)
+        self.assertEqual(self.adapter.keyevents, [])
+        self.assertEqual(self.adapter.keys, [])
+
+    def test_back_arrow_allow_esc_true_sends_esc(self):
+        """allow_esc=True (default) -> ESC keyevent 4 IS sent (gating proven both ways)."""
+        handled = self.recovery.handle_login_reward_or_modal(self.screenshot, allow_esc=True)
+
+        self._assert_back_arrow_detected(handled)
+        self.assertEqual(self.adapter.keyevents, [4])
+
+    def test_back_arrow_default_allows_esc(self):
+        """Backward compatibility: omitted allow_esc defaults to True -> ESC sent."""
+        handled = self.recovery.handle_login_reward_or_modal(self.screenshot)
+
+        self._assert_back_arrow_detected(handled)
+        self.assertEqual(self.adapter.keyevents, [4])
+
+    def test_ensure_entry_state_allow_esc_false_propagates_no_esc(self):
+        """ensure_entry_state(allow_esc=False) propagates -> sub-page branch emits no ESC."""
+        self.recovery.capture_screenshot = MagicMock(return_value=self.screenshot)
+        self.recovery.detect_state = MagicMock(
+            side_effect=[
+                (EntryState.UNKNOWN, 1.0),
+                (EntryState.WORLD_MAP_READY, 0.01),
+            ]
+        )
+
+        success, final_state = self.recovery.ensure_entry_state(
+            EntryState.WORLD_MAP_READY, allow_esc=False
+        )
+
+        self.assertTrue(success)
+        self.assertEqual(final_state, EntryState.WORLD_MAP_READY)
+        self.assertEqual(self.adapter.keyevents, [])
+
+    def test_ensure_entry_state_allow_esc_true_propagates_esc(self):
+        """ensure_entry_state(allow_esc=True) propagates -> sub-page branch sends ESC."""
+        self.recovery.capture_screenshot = MagicMock(return_value=self.screenshot)
+        self.recovery.detect_state = MagicMock(
+            side_effect=[
+                (EntryState.UNKNOWN, 1.0),
+                (EntryState.WORLD_MAP_READY, 0.01),
+            ]
+        )
+
+        success, final_state = self.recovery.ensure_entry_state(
+            EntryState.WORLD_MAP_READY, allow_esc=True
+        )
+
+        self.assertTrue(success)
+        self.assertEqual(final_state, EntryState.WORLD_MAP_READY)
+        self.assertEqual(self.adapter.keyevents, [4])
+
+
 if __name__ == "__main__":
     unittest.main()

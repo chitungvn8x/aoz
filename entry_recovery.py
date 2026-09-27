@@ -125,6 +125,16 @@ class EntryRecovery:
                     if img is not None:
                         self.close_patterns.append((pat_name, img))
 
+        # Load login-reward / modal patterns from Shared
+        self.reward_patterns: Dict[str, np.ndarray] = {}
+        if os.path.exists(shared_dir):
+            for r_name in ["header_congrats.png", "header_daily_login_vn.png", "header_login_reward_vi.png", "header_login_reward_en.png", "btn_daily_claim_green.png", "btn_login_claim_teal.png", "btn_nhan_thuong.png", "top_left_back_arrow.png"]:
+                r_path = os.path.join(shared_dir, r_name)
+                if os.path.exists(r_path):
+                    r_img = cv2.imread(r_path)
+                    if r_img is not None:
+                        self.reward_patterns[r_name] = r_img
+
     def capture_screenshot(self) -> Optional[np.ndarray]:
         """Capture screenshot using configured capture_fn or adapter."""
         if self.capture_fn is not None:
@@ -241,6 +251,86 @@ class EntryRecovery:
 
         return None
 
+    def handle_login_reward_or_modal(self, screenshot: np.ndarray, allow_esc: bool = True) -> bool:
+        """
+        Detect and claim/dismiss login rewards, congratulations banners, or sub-menu pages.
+
+        Args:
+            screenshot: Full emulator screenshot (400x652).
+            allow_esc: When False, NO ESC keyevent may be emitted by this handler
+                (the sub-page back-arrow branch skips its ESC press). Default True
+                preserves existing callers.
+        """
+        if screenshot is None or screenshot.ndim != 3 or screenshot.shape[2] != 3:
+            return False
+        if screenshot.dtype != np.uint8:
+            screenshot = screenshot.astype(np.uint8)
+
+        sh, sw = screenshot.shape[:2]
+
+        # Branch 1: congratulations banner -> neutral tap
+        h_cong = self.reward_patterns.get("header_congrats.png")
+        if h_cong is not None and sh >= h_cong.shape[0] and sw >= h_cong.shape[1]:
+            res = cv2.matchTemplate(screenshot, h_cong, cv2.TM_SQDIFF_NORMED)
+            if cv2.minMaxLoc(res)[0] <= 0.12:
+                self.click(200, 500)
+                self.sleep_fn(1.2)
+                return True
+
+        # Branch 2: login reward dialog (VI or EN) -> claim button else fallback coords
+        for h_name in ["header_daily_login_vn.png", "header_login_reward_vi.png", "header_login_reward_en.png"]:
+            h_pat = self.reward_patterns.get(h_name)
+            if h_pat is not None and sh >= h_pat.shape[0] and sw >= h_pat.shape[1]:
+                res = cv2.matchTemplate(screenshot, h_pat, cv2.TM_SQDIFF_NORMED)
+                if cv2.minMaxLoc(res)[0] <= 0.12:
+                    clicked_btn = False
+                    for b_name in ["btn_daily_claim_green.png", "btn_login_claim_teal.png"]:
+                        btn_pat = self.reward_patterns.get(b_name)
+                        if btn_pat is not None and sh >= btn_pat.shape[0] and sw >= btn_pat.shape[1]:
+                            res_b = cv2.matchTemplate(screenshot, btn_pat, cv2.TM_SQDIFF_NORMED)
+                            min_v, _, min_l, _ = cv2.minMaxLoc(res_b)
+                            if min_v <= 0.15:
+                                cx = min_l[0] + btn_pat.shape[1] // 2
+                                cy = min_l[1] + btn_pat.shape[0] // 2
+                                self.click(cx, cy)
+                                clicked_btn = True
+                                break
+                    if not clicked_btn:
+                        self.click(200, 522)
+                    self.sleep_fn(1.5)
+                    # Neutral tap to dismiss follow-on congrats
+                    self.click(200, 500)
+                    self.sleep_fn(1.0)
+                    return True
+
+        # Branch 3: 'Nhan thuong' event button -> click center
+        btn_nhan = self.reward_patterns.get("btn_nhan_thuong.png")
+        if btn_nhan is not None and sh >= btn_nhan.shape[0] and sw >= btn_nhan.shape[1]:
+            res = cv2.matchTemplate(screenshot, btn_nhan, cv2.TM_SQDIFF_NORMED)
+            min_v, _, min_l, _ = cv2.minMaxLoc(res)
+            if min_v <= 0.12:
+                cx = min_l[0] + btn_nhan.shape[1] // 2
+                cy = min_l[1] + btn_nhan.shape[0] // 2
+                self.click(cx, cy)
+                self.sleep_fn(1.5)
+                return True
+
+        # Branch 4: sub-page back arrow in ROI [10:55, 10:70], threshold 0.25
+        back_pat = self.reward_patterns.get("top_left_back_arrow.png")
+        if back_pat is not None and sh >= 55 and sw >= 70:
+            roi_back = screenshot[10:55, 10:70]
+            if roi_back.shape[0] >= back_pat.shape[0] and roi_back.shape[1] >= back_pat.shape[1]:
+                res = cv2.matchTemplate(roi_back, back_pat, cv2.TM_SQDIFF_NORMED)
+                if cv2.minMaxLoc(res)[0] <= 0.25:
+                    if allow_esc:
+                        self.press_esc()
+                        self.sleep_fn(1.5)
+                    else:
+                        self.sleep_fn(1.5)
+                    return True
+
+        return False
+
     def toggle_entry_state(
         self,
         current_state: EntryState,
@@ -273,6 +363,7 @@ class EntryRecovery:
         self,
         target_state: EntryState = EntryState.WORLD_MAP_READY,
         max_attempts: int = 6,
+        allow_esc: bool = True,
     ) -> Tuple[bool, EntryState]:
         """
         Ensure emulator reaches target_state safely.
@@ -306,9 +397,19 @@ class EntryRecovery:
                 continue
 
             # Step 3: UNKNOWN (popup, banner, dialog, submenu)
-            # 3a. Primary: Send ESC once
-            self.press_esc()
-            self.sleep_fn(0.6)
+            # 3a. First: login rewards / congrats / sub-menu pages (ESC-gated inside)
+            handled_modal = self.handle_login_reward_or_modal(screenshot, allow_esc=allow_esc)
+            if handled_modal:
+                continue
+
+            # 3b. Primary: Send ESC once (gated by allow_esc)
+            if allow_esc:
+                self.press_esc()
+                self.sleep_fn(0.6)
+            else:
+                # ESC suppressed: neutral tap instead (ZERO ESC emission)
+                self.click(350, 400)
+                self.sleep_fn(0.6)
 
             # Re-check state immediately after ESC to prevent over-ESCing
             screenshot = self.capture_screenshot()
@@ -348,10 +449,11 @@ def ensure_entry_state(
     adapter,
     target_state: EntryState = EntryState.WORLD_MAP_READY,
     max_attempts: int = 6,
+    allow_esc: bool = True,
     pattern_dir: str = "patterns",
 ) -> Tuple[bool, EntryState]:
     """
     Convenience function for tasks to ensure entry state in one call.
     """
     recovery = EntryRecovery(adapter=adapter, pattern_dir=pattern_dir)
-    return recovery.ensure_entry_state(target_state=target_state, max_attempts=max_attempts)
+    return recovery.ensure_entry_state(target_state=target_state, max_attempts=max_attempts, allow_esc=allow_esc)

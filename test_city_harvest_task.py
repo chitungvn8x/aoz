@@ -338,6 +338,32 @@ class TestCityHarvestTask(unittest.TestCase):
         self.assertEqual(result, CityHarvestResult.SCREEN_STABILIZATION_FAILED)
         self.assertEqual(task.status()["state"], CityHarvestState.FAILED.value)
 
+    def test_stabilization_login_reward_call_suppresses_esc(self):
+        """CITY :324 call site must pass allow_esc=False (D3) so no ESC can be emitted."""
+        task = CityHarvestTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        result = task.run()
+
+        self.assertEqual(result, CityHarvestResult.SUCCESS)
+        self.mock_recovery.handle_login_reward_or_modal.assert_called_once_with(
+            self.dummy_screen, allow_esc=False
+        )
+
+    def test_handle_login_reward_signature_accepts_allow_esc(self):
+        """Contract check: real EntryRecovery API accepts allow_esc (no silent drift)."""
+        import inspect
+
+        from entry_recovery import EntryRecovery
+
+        sig = inspect.signature(EntryRecovery.handle_login_reward_or_modal)
+        self.assertIn("allow_esc", sig.parameters)
+        self.assertIs(sig.parameters["allow_esc"].default, True)
+
 
 if __name__ == "__main__":
     unittest.main()

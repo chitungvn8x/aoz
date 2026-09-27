@@ -321,7 +321,7 @@ class CityHarvestTask:
                     continue
 
                 # Priority A: Check and handle login rewards / congratulations modal
-                if self.entry_recovery.handle_login_reward_or_modal(screenshot):
+                if self.entry_recovery.handle_login_reward_or_modal(screenshot, allow_esc=False):
                     self.sleep_fn(1.0)
                     continue
 
