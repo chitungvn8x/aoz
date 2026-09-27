@@ -1,0 +1,322 @@
+﻿schema: AOZ_TASK_CONTEXT_V1
+version: 1.0.0
+task_id: CITY-RESOURCE-HARVEST-001
+context_pack_id: CTX-CITY-RESOURCE-HARVEST-001
+created_at: "2026-09-25T09:25:54Z"
+provider: aoz-doc-agent
+source_message_id: MSG-CTX-REQ-CITY-HARVEST-001
+
+task_identity_and_objective:
+  task_id: CITY-RESOURCE-HARVEST-001
+  title: "City Resource Harvest (Lắc thiết bị thu hoạch tài nguyên trong thành)"
+  objective: >
+    Triển khai task thu hoạch tài nguyên trong thành phố (Age of Origins / Binh Đoàn Z).
+    Đảm bảo game bắt đầu hoặc phục hồi về entry state MAIN_CITY.
+    Ổn định màn hình bằng cách kiểm tra và đóng hết các banner quảng cáo, sự kiện hoặc khuyến mãi
+    bằng module EntryRecovery, sau đó kích hoạt thao tác lắc thiết bị (device shake) trên giả lập
+    LDPlayer để tự động gom toàn bộ tài nguyên đã sản xuất trong thành.
+  assigned_worker: aoz-army-worker
+  domain_task_name: CityHarvestTask
+  domain_purpose: >
+    Tự động hóa hành vi lắc thiết bị để thu hoạch nhanh tài nguyên (Lương thực, Dầu mỏ, Thép, Khoáng sản)
+    được tạo ra bởi các công trình tài nguyên bên trong Thành chính mà không cần bấm thủ công từng mỏ.
+
+entry_assumptions_and_preconditions:
+  entry_states:
+    - EntryState.MAIN_CITY
+  state_resolution_order:
+    - "1. Kiểm tra màn hình hiện tại bằng EntryRecovery.detect_state()."
+    - "2. Nếu đã ở MAIN_CITY: Tiến hành kiểm tra và ổn định màn hình (dismiss các popup/ads nếu có)."
+    - "3. Nếu ở WORLD_MAP_READY: Kích hoạt toggle_entry_state(current=WORLD_MAP_READY, target=MAIN_CITY) chuyển về thành chính qua icon Castle (45, 620)."
+    - "4. Nếu ở UNKNOWN (bị che bởi modal quảng cáo, sự kiện, rương đăng nhập): Kích hoạt handle_login_reward_or_modal(screenshot, allow_esc=False) hoặc ensure_entry_state(target=MAIN_CITY, max_attempts=8)."
+    - "5. Nếu không thể đạt MAIN_CITY sau số lần thử giới hạn: Hủy bỏ ngay lập tức (Fail-Closed) với mã lỗi ENTRY_STATE_INVALID."
+  preconditions:
+    - "Giả lập LDPlayer đang chạy và kết nối được qua LDPlayerAdapter."
+    - "Game client (Age of Origins / Binh Đoàn Z) đang ở foreground."
+    - "Không có thao tác nào can thiệp phá vỡ giao diện trong quá trình thực thi."
+
+canonical_concepts_and_terminology:
+  primary_concepts:
+    - id: MAIN_CITY
+      canonical_name: MAIN_CITY
+      definition: >
+        Giao diện bên trong thành phố hiển thị các công trình kiến trúc (Thành chủ, Tường thành,
+        các mỏ tài nguyên, doanh trại), thanh thông tin tài nguyên phía trên và thanh công cụ HUD phía dưới.
+        Đây là entry state bắt buộc để tính năng lắc thiết bị thu hoạch tài nguyên hoạt động hợp lệ.
+      status: DRAFT
+      detection_criteria: >
+        Sử dụng EntryRecovery.detect_state():
+        - Khớp template frame_main_city_island (đối với bản Binh Đoàn Z, threshold <= 0.40).
+        - Khớp template frame_main_city_map_menu (nút chuyển bản đồ hình tròn góc dưới bên trái, threshold <= 0.15).
+        - Fallback: Icon Túi đồ (bag_icon_vn / bag_icon_en) ở thanh HUD dưới (threshold <= 0.12).
+      evidence: "entry_recovery.py:168-200, docs/knowledge/states.yaml: MAIN_CITY"
+
+    - id: SCREEN_STABILIZATION
+      canonical_name: SCREEN_STABILIZATION
+      definition: >
+        Quá trình làm sạch màn hình trước khi thực hiện hành động chính, đảm bảo không có modal quảng cáo,
+        gói khuyến mãi nạp tiền, thông báo sự kiện, hoặc rương đăng nhập che khuất màn hình thành chính.
+      status: DRAFT
+      mechanism: >
+        Tận dụng EntryRecovery.handle_login_reward_or_modal(screenshot, allow_esc=False) hoặc find_close_x_button() + handle_login_reward_or_modal().
+        Quét vùng ROI góc trên bên phải (x: [300, 390], y: [80, 200]) để tìm nút X đóng banner (x1.png, x2.png, x3.png, x4.png).
+        Tuyệt đối không gửi phím ESC mù quáng khi màn hình đã là MAIN_CITY nhằm tránh bật hộp thoại xác nhận thoát game.
+      evidence: "entry_recovery.py:202-252, 254-332, 362-445"
+
+    - id: DEVICE_SHAKE
+      canonical_name: DEVICE_SHAKE
+      definition: >
+        Cơ chế kích hoạt cảm biến gia tốc / thao tác lắc thiết bị trên giả lập Android LDPlayer 9.
+        Trong game Age of Origins / Binh Đoàn Z, hành động lắc thiết bị kích hoạt hiệu ứng thu gom toàn bộ
+        các bong bóng tài nguyên đang sẵn sàng tại tất cả các công trình sản xuất tài nguyên trong thành.
+      status: DRAFT
+      trigger_mechanisms:
+        - primary: "Lệnh CLI điều khiển giả lập: ldconsole.exe action --index <idx> --key call.shake"
+        - secondary_hotkey: "Tổ hợp phím tắt Win32 mô phỏng LDPlayer: Ctrl + 6 qua adapter.press_key_combo('ctrl', '6')"
+        - fallback_sensor: "Android shell command nếu hỗ trợ hoặc Win32 PostMessage tới window của LDPlayer"
+      safety_guard: "Phải thực hiện thông qua LDPlayerAdapter với timeout xác định (<= 10s) và bắt mọi ngoại lệ Subprocess/Win32."
+      evidence: "ldplayer_adapter.py:195-241, 712-825, docs/adr/ADR-0005-task-programmatic-application-integration.md"
+
+    - id: CITY_RESOURCE_HARVEST
+      canonical_name: CITY_RESOURCE_HARVEST
+      definition: >
+        Domain task tự động hoàn chỉnh: Bắt đầu từ trạng thái trung lập -> Ổn định màn hình thành phố
+        -> Lắc thiết bị -> Chờ 1.5 - 2.0s để hoạt ảnh tài nguyên bay về túi -> Xác nhận hoàn thành -> Kết thúc sạch sẽ.
+      status: DRAFT
+
+known_states:
+  code_state_enum: CityHarvestState
+  code_states:
+    - symbol: CityHarvestState.ENTRY
+      semantic: Trạng thái khởi đầu, chuẩn bị kiểm tra kết nối adapter và màn hình hiện tại.
+      canonical_ref: ENTRY
+    - symbol: CityHarvestState.MAIN_CITY
+      semantic: Đã xác định được màn hình Thành chính (hoặc đã chuyển từ World Map về).
+      canonical_ref: MAIN_CITY
+    - symbol: CityHarvestState.STABILIZING_SCREEN
+      semantic: Đang tiến hành quét và đóng các banner quảng cáo / popup nếu có.
+      canonical_ref: STABILIZING_SCREEN
+    - symbol: CityHarvestState.SHAKING_DEVICE
+      semantic: Đang phát lệnh lắc thiết bị tới giả lập LDPlayer.
+      canonical_ref: SHAKING_DEVICE
+    - symbol: CityHarvestState.HARVEST_VERIFY
+      semantic: Chờ hoạt ảnh thu hoạch diễn ra và xác nhận màn hình vẫn ở trạng thái ổn định.
+      canonical_ref: HARVEST_VERIFY
+    - symbol: CityHarvestState.COMPLETE
+      semantic: Hoàn tất quy trình thu hoạch thành công tại MAIN_CITY.
+      canonical_ref: COMPLETE
+    - symbol: CityHarvestState.FAILED
+      semantic: Kết thúc do lỗi không thể khắc phục hoặc vi phạm quy tắc an toàn.
+      canonical_ref: FAILED
+    - symbol: CityHarvestState.UNKNOWN
+      semantic: Màn hình không nhận diện được sau các lượt xử lý phục hồi.
+      canonical_ref: UNKNOWN
+
+  terminal_results:
+    enum: CityHarvestResult
+    success_results:
+      - "SUCCESS: Thu hoạch tài nguyên thành công, màn hình ổn định tại MAIN_CITY."
+    failure_results:
+      - "ENTRY_STATE_INVALID: Không thể xác định hoặc chuyển đổi về MAIN_CITY."
+      - "SCREEN_STABILIZATION_FAILED: Không thể đóng hết các banner quảng cáo sau số lần thử tối đa."
+      - "SHAKE_EXECUTION_FAILED: Lệnh lắc thiết bị gặp lỗi subprocess hoặc adapter timeout."
+      - "CANCELLED: Task bị dừng bởi CancellationToken bên ngoài trước hoặc trong khi chạy."
+      - "TECHNICAL_FAILURE: Lỗi ngoại lệ hệ thống không mong muốn."
+
+known_actions:
+  actions:
+    - canonical_name: DETECT_ENTRY_STATE
+      code_method: "EntryRecovery.detect_state(screenshot)"
+      interaction_type: PASSIVE_CV
+      source_states: [ENTRY, UNKNOWN]
+      expected_transition: MAIN_CITY or WORLD_MAP_READY
+      safety_class: SAFE_INSPECTION
+      asset_dependency: "patterns/Gather/frame_main_city_island, frame_main_city_map_menu"
+
+    - canonical_name: RECOVER_TO_MAIN_CITY
+      code_method: "EntryRecovery.ensure_entry_state(target_state=EntryState.MAIN_CITY, max_attempts=8)"
+      interaction_type: ACTIVE_NAVIGATION
+      source_states: [WORLD_MAP_READY, UNKNOWN]
+      expected_transition: MAIN_CITY
+      safety_class: SAFE_NAVIGATION
+      asset_dependency: "patterns/Gather/frame_world_map_castle, patterns/Shared/x*.png"
+
+    - canonical_name: DISMISS_PROMOTION_BANNERS
+      code_method: "EntryRecovery.handle_login_reward_or_modal(screenshot, allow_esc=False)"
+      interaction_type: ACTIVE_CLICK_OR_ESC
+      source_states: [MAIN_CITY, UNKNOWN]
+      expected_transition: MAIN_CITY
+      safety_class: REVERSIBLE_UI
+      asset_dependency: "patterns/Shared/x1.png, x2.png, x3.png, x4.png"
+
+    - canonical_name: TRIGGER_SHAKE_ACTION
+      code_method: "LDPlayerAdapter.shake() or ldconsole action --key call.shake / press_key_combo('ctrl', '6')"
+      interaction_type: EMULATOR_ACTION
+      source_states: [STABILIZING_SCREEN, MAIN_CITY]
+      expected_transition: HARVEST_VERIFY
+      safety_class: SAFE_EMULATOR_EVENT
+      asset_dependency: "ldconsole.exe / Win32 keybd_event"
+
+    - canonical_name: VERIFY_HARVEST_COMPLETE
+      code_method: "CityHarvestTask._verify_post_harvest()"
+      interaction_type: PASSIVE_CV
+      source_states: [HARVEST_VERIFY]
+      expected_transition: COMPLETE
+      safety_class: SAFE_INSPECTION
+      asset_dependency: "capture_game_area()"
+
+existing_components_and_integration_points:
+  components:
+    - name: entry_recovery.py
+      role: Universal Entry State Guard & Ads Dismissal Module
+      integration_points:
+        - "detect_state(screenshot) -> Tuple[EntryState, float]: Kiểm tra trạng thái màn hình không gây side-effect."
+        - "find_close_x_button(screenshot, threshold=0.12, roi_bounds=(80, 200, 300, 390)) -> Optional[Tuple[int, int]]: Tìm nút X đóng quảng cáo."
+        - "press_esc() -> None: Gửi ESC an toàn (chỉ khi allow_esc=True hoặc màn hình UNKNOWN có sub-page)."
+        - "handle_login_reward_or_modal(screenshot, allow_esc=True) -> bool: Tự động nhận rương đăng nhập hoặc đóng modal chúc mừng."
+        - "toggle_entry_state(current, target) -> bool: Chuyển giữa WORLD_MAP_READY và MAIN_CITY qua nút góc dưới trái (45, 620)."
+        - "ensure_entry_state(target_state=EntryState.MAIN_CITY, max_attempts=8, allow_esc=True) -> Tuple[bool, EntryState]: Cổng chính phục hồi về MAIN_CITY."
+
+    - name: ldplayer_adapter.py
+      role: LDPlayer 9 Win32 & Console Automation Driver
+      integration_points:
+        - "_run_android_shell(command: str): Chạy lệnh adb shell qua ldconsole."
+        - "_resolve_instance_index() -> int: Lấy chỉ số index của instance LDPlayer theo HWND."
+        - "_resolve_ldconsole_path() -> str: Định vị đường dẫn ldconsole.exe."
+        - "press_key_combo(modifier='ctrl', key='6'): Gửi phím tắt Win32 mô phỏng thao tác lắc máy."
+        - "shake() helper method: Kiến nghị bổ sung hoặc triển khai trực tiếp qua ldconsole action --index <idx> --key call.shake."
+
+    - name: task_contract (ADR-0005)
+      role: Programmatic Application Integration Contract
+      integration_points:
+        - "CityHarvestConfig: Strongly-typed dataclass cấu hình task (max_stabilize_attempts=6, post_shake_delay_s=2.0, timeout_s=30.0)."
+        - "CityHarvestTask.run(cancel_token=None): Thực thi non-blocking hoặc tuần tự có hỗ trợ kiểm tra token dừng."
+        - "CityHarvestTask.cancel(): Yêu cầu hủy task nhẹ nhàng."
+        - "CityHarvestTask.status(): Trả về CityHarvestState, elapsed_time, last_error."
+        - "Event callbacks: on_state_change(from_state, to_state), on_progress(step, message)."
+
+safety_rules_and_invariants:
+  rules:
+    - id: SR-001
+      name: FAIL_CLOSED_ON_INVALID_ENTRY
+      rule: >
+        Nếu sau khi gọi EntryRecovery.ensure_entry_state(target_state=MAIN_CITY) mà màn hình vẫn không phải là MAIN_CITY,
+        task PHẢI fail-closed ngay lập tức, trả về CityHarvestResult.ENTRY_STATE_INVALID và KHÔNG được thực hiện hành động lắc.
+      rationale: "Tránh kích hoạt các chức năng ngoài ý muốn ở World Map hoặc các menu nhạy cảm."
+      policy_ref: ADR-0003
+
+    - id: SR-002
+      name: BOUNDED_STABILIZATION_ATTEMPTS
+      rule: >
+        Số lượt đóng popup/banner quảng cáo tối đa là cố định (mặc định 6-8 lượt).
+        Nếu sau giới hạn này màn hình vẫn bị che khuất hoặc không đạt MAIN_CITY sạch, task phải dừng lại với lỗi
+        SCREEN_STABILIZATION_FAILED, tuyệt đối không lặp vô hạn.
+      rationale: "Ngăn ngừa việc treo luồng do các popup đệ quy hoặc không thể đóng."
+
+    - id: SR-003
+      name: NO_UNCONTROLLED_ESC_SPAM
+      rule: >
+        Không được gửi phím ESC liên tục khi màn hình đã là MAIN_CITY.
+        Gửi ESC khi đang ở MAIN_CITY sẽ làm hiện hộp thoại xác nhận thoát game (Exit Confirmation Dialog).
+      rationale: "Tuân thủ chính sách OVER_ESC_PREVENTION trong entry_recovery.py."
+
+    - id: SR-004
+      name: SAFE_SHAKE_EXECUTION
+      rule: >
+        Thao tác lắc giả lập phải được thực hiện với cơ chế timeout (tối đa 10s) và bọc try-except toàn diện.
+        Nếu tiến trình ldconsole hoặc lệnh gọi Win32 bị lỗi, task phải bắt ngoại lệ và trả về SHAKE_EXECUTION_FAILED
+        thay vì để văng crash unhandled exception ra ngoài ứng dụng.
+      rationale: "Đảm bảo tính ổn định của tiến trình điều phối và không làm sập emulator."
+
+scope_boundaries_and_owned_files:
+  owned_files:
+    - "city_harvest_task.py: File triển khai nghiệp vụ chính của CityHarvestTask."
+    - "test_city_harvest_task.py: Bộ unit test offline toàn diện với mock adapter và mock screens."
+  shared_components:
+    - file: "entry_recovery.py"
+      access: READ_ONLY
+      constraints: "Không sửa đổi logic nội bộ nếu không có phê duyệt cấp kiến trúc."
+    - file: "ldplayer_adapter.py"
+      access: EXTENSION_OR_REFERENCE
+      constraints: "Được gọi qua adapter public API. Nếu bổ sung method shake(), phải đảm bảo tương thích ngược 100%."
+  forbidden_operations:
+    - "Không can thiệp vào các task khác (monster_task, gather_task, quest_task, read_email_task)."
+    - "Không gọi live emulator trong unit tests."
+    - "Không hardcode tọa độ click tuyệt đối không kiểm chứng."
+
+unit_and_offline_test_strategy:
+  test_file: test_city_harvest_task.py
+  test_framework: pytest
+  test_cases:
+    - name: test_happy_path_already_in_clean_main_city
+      description: "Màn hình ban đầu là MAIN_CITY sạch, không có quảng cáo -> Ổn định tức thì -> Lắc máy thành công -> Hoàn tất SUCCESS."
+      assertions:
+        - "result == CityHarvestResult.SUCCESS"
+        - "shake_called == 1"
+        - "click_count == 0"
+
+    - name: test_recovery_from_world_map_to_main_city
+      description: "Màn hình ban đầu là WORLD_MAP_READY -> Kích hoạt toggle về MAIN_CITY -> Lắc máy -> Hoàn tất SUCCESS."
+      assertions:
+        - "result == CityHarvestResult.SUCCESS"
+        - "toggle_called == 1"
+        - "shake_called == 1"
+
+    - name: test_stabilization_dismisses_ads_banner_then_harvests
+      description: "Màn hình ban đầu có banner quảng cáo (Close X) -> Click nút X đóng quảng cáo -> Màn hình trở về MAIN_CITY sạch -> Lắc máy -> Hoàn tất SUCCESS."
+      assertions:
+        - "result == CityHarvestResult.SUCCESS"
+        - "close_x_clicked == 1"
+        - "shake_called == 1"
+
+    - name: test_fail_closed_when_entry_state_unreachable
+      description: "Màn hình là UNKNOWN và sau max_attempts vẫn không thể đạt MAIN_CITY -> Dừng fail-closed ngay lập tức."
+      assertions:
+        - "result == CityHarvestResult.ENTRY_STATE_INVALID"
+        - "shake_called == 0"
+
+    - name: test_fail_closed_when_banner_cannot_be_dismissed
+      description: "Modal quảng cáo bị kẹt, sau max_stabilize_attempts màn hình vẫn bị che -> Dừng với SCREEN_STABILIZATION_FAILED."
+      assertions:
+        - "result == CityHarvestResult.SCREEN_STABILIZATION_FAILED"
+        - "shake_called == 0"
+
+    - name: test_shake_command_failure_handling
+      description: "Lệnh lắc thiết bị ném lỗi SubprocessError hoặc RuntimeError -> Bắt ngoại lệ và trả về SHAKE_EXECUTION_FAILED."
+      assertions:
+        - "result == CityHarvestResult.SHAKE_EXECUTION_FAILED"
+
+    - name: test_cancellation_token_handling
+      description: "Cancellation token được kích hoạt trước hoặc trong quá trình ổn định -> Dừng với CANCELLED."
+      assertions:
+        - "result == CityHarvestResult.CANCELLED"
+        - "shake_called == 0"
+
+    - name: test_adr_0005_contract_compliance
+      description: "Xác minh các phương thức lifecycle (run, cancel, status, is_running) và strongly-typed CityHarvestConfig."
+
+related_adrs:
+  - id: ADR-0003
+    title: "Fail-Closed Live Test Policy and HUMAN ENTRY WAIT Safety Model"
+    status: PROPOSED
+    relevance: "Quy tắc an toàn cốt lõi: fail-closed khi entry state không hợp lệ, không thao tác mù quáng."
+  - id: ADR-0005
+    title: "Programmatic Application Integration Contracts for AOZ Tasks"
+    status: PROPOSED
+    relevance: "Quy chuẩn giao tiếp ứng dụng: Configuration, Lifecycle, Telemetry, Cancellation và Result enums."
+
+open_questions_and_recommendations:
+  items:
+    - id: OQ-HARVEST-001
+      question: "Cơ chế nào kích hoạt shake tối ưu nhất trên LDPlayer 9?"
+      analysis: >
+        1. Lệnh CLI: ldconsole.exe action --index <idx> --key call.shake (Rất tin cậy, không phụ thuộc cửa sổ foreground/focus).
+        2. Hotkey Win32: press_key_combo('ctrl', '6') (Đơn giản nhưng đòi hỏi LDPlayer window phải có foreground focus).
+      recommendation: >
+        Triển khai phương thức shake() trong LDPlayerAdapter (hoặc CityHarvestTask helper) ưu tiên gọi CLI
+        ldconsole action --index <idx> --key call.shake; nếu không có ldconsole_path thì fallback sang press_key_combo('ctrl', '6').
+    - id: OQ-HARVEST-002
+      question: "Có cần kiểm tra hoạt ảnh (animation) bong bóng tài nguyên bay về túi không?"
+      recommendation: >
+        Sau khi lắc, chờ 1.5 - 2.0s để hoạt ảnh diễn ra tự nhiên. Không cần bắt buộc kiểm tra pixel tài nguyên bay
+        vì việc này dễ gây false negative do góc nhìn thành phố và các loại tài nguyên khác nhau.

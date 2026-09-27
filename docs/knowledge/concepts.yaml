@@ -33,6 +33,8 @@ concepts:
         symbol: MonsterGameState.MAIN_CITY
       - file: aooutils/Navigator.py
         symbol: frame_main_city
+      - file: city_harvest_task.py
+        symbol: CityHarvestState.MAIN_CITY
     aliases:
       - main_city
       - Main City
@@ -44,11 +46,13 @@ concepts:
       - WORLD_MAP_CITY_NODE
       - PLAYER_CITY
       - IN_GAME_MAIL
+      - CITY_RESOURCE_HARVEST
     related_tasks:
       - GatherTask
       - ReadEmailTask
       - QuestTask
       - MonsterTask
+      - CityHarvestTask
       - Navigator
     invariants:
       - Displays inner city buildings and the bottom-left circular map button (map_menu).
@@ -1064,4 +1068,110 @@ concepts:
       - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
       - "D:\\Automation AI Tool\\AOZ_ARMY_LANDMARK_STAGING frame_detail_back_button READ-ONLY"
       - "army_task.py: ArmyState.ARMY_DETAIL_OPEN"
+    open_questions: []
+
+  CITY_RESOURCE_HARVEST:
+    canonical_name: CITY_RESOURCE_HARVEST
+    definition: >
+      Automated workflow collecting produced in-city resources (Food, Oil, Steel, Minerals)
+      from in-city production buildings by stabilizing the screen at MAIN_CITY and triggering
+      LDPlayer emulator device shake.
+    category: DOMAIN_OPERATION
+    status: DRAFT
+    code_symbols:
+      - file: city_harvest_task.py
+        symbol: CityHarvestTask
+      - file: city_harvest_task.py
+        symbol: CityHarvestConfig
+      - file: city_harvest_task.py
+        symbol: CityHarvestState
+      - file: city_harvest_task.py
+        symbol: CityHarvestResult
+    aliases:
+      - city_harvest
+      - thu_hoach_thanh
+    deprecated_aliases: []
+    related_concepts:
+      - MAIN_CITY_UI
+      - SCREEN_STABILIZATION
+      - DEVICE_SHAKE
+    related_tasks:
+      - CityHarvestTask
+    invariants:
+      - "Requires verified MAIN_CITY entry state (fail-closed otherwise via ENTRY_STATE_INVALID)."
+      - "Dismisses all promotional banners and popups before triggering shake."
+      - "Never sends blind ESC when at MAIN_CITY to avoid exit confirmation modal."
+      - "Implements ADR-0005 programmatic integration contract with cancellation and telemetry."
+    evidence:
+      - "city_harvest_task.py:1-456"
+      - "test_city_harvest_task.py:1-369"
+      - "orchestration/context/CITY-RESOURCE-HARVEST-001.yaml"
+    open_questions: []
+
+  SCREEN_STABILIZATION:
+    canonical_name: SCREEN_STABILIZATION
+    definition: >
+      Pre-flight cleansing sequence ensuring the game screen is free from promotional banners,
+      purchase popups, event notifications, or daily login modals before initiating domain actions.
+    category: SAFETY_MECHANISM
+    status: DRAFT
+    code_symbols:
+      - file: city_harvest_task.py
+        symbol: CityHarvestState.STABILIZING_SCREEN
+      - file: entry_recovery.py
+        symbol: EntryRecovery.find_close_x_button
+      - file: entry_recovery.py
+        symbol: EntryRecovery.handle_login_reward_or_modal
+    aliases:
+      - screen_stabilize
+      - dismiss_popups
+    deprecated_aliases: []
+    related_concepts:
+      - MAIN_CITY_UI
+      - CITY_RESOURCE_HARVEST
+    related_tasks:
+      - CityHarvestTask
+      - GatherTask
+    invariants:
+      - "Bounded loop (default 6 attempts) preventing infinite hangs on sticky modals."
+      - "Inspects upper-right banner quadrant for Close X templates (x1.png, x2.png, x3.png, x4.png)."
+      - "Falls back to neutral non-destructive tap (350, 400) without blind ESC at MAIN_CITY."
+    evidence:
+      - "city_harvest_task.py:301-360"
+      - "entry_recovery.py:202-252, 254-332, 362-445"
+      - "test_city_harvest_task.py:112-153"
+    open_questions: []
+
+  DEVICE_SHAKE:
+    canonical_name: DEVICE_SHAKE
+    definition: >
+      Triggering the Android accelerometer shake gesture on the LDPlayer 9 emulator to aggregate
+      all pending resource bubbles in the inner city into the commander's storehouse.
+    category: EMULATOR_ACTION
+    status: DRAFT
+    code_symbols:
+      - file: city_harvest_task.py
+        symbol: CityHarvestState.SHAKING_DEVICE
+      - file: city_harvest_task.py
+        symbol: CityHarvestTask._trigger_shake
+      - file: ldplayer_adapter.py
+        symbol: LDPlayerAdapter.press_key_combo
+    aliases:
+      - shake
+      - emulator_shake
+      - call.shake
+    deprecated_aliases: []
+    related_concepts:
+      - CITY_RESOURCE_HARVEST
+      - MAIN_CITY_UI
+    related_tasks:
+      - CityHarvestTask
+    invariants:
+      - "Priority fallback order: adapter.shake() -> adapter.ldconsole_action('call.shake') -> subprocess ldconsole action -> Win32 Ctrl+6 hotkey."
+      - "Execution bounded by timeout (10s) with full exception isolation."
+      - "Fail-closed with SHAKE_EXECUTION_FAILED on unhandled emulator fault."
+    evidence:
+      - "city_harvest_task.py:143-248"
+      - "test_city_harvest_task.py:173-189, 291-320"
+      - "orchestration/context/CITY-RESOURCE-HARVEST-001.yaml"
     open_questions: []

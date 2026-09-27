@@ -1,0 +1,29 @@
+schema: AOZ_APPROVAL_V1
+version: 1.0.0
+approval_id: APP-CITY-D3-ENTRY-001
+task_id: CITY-RESOURCE-HARVEST-001
+approval_type: SHARED_LOCK_CHANGE
+requested_by: aoz-manager
+requested_at: "2026-09-25T13:45:00Z"
+target: "D:\\Automation AI Tool\\AOZ_INTEGRATION (integration/aoz)"
+scope:
+  files:
+    - entry_recovery.py
+    - test_entry_recovery.py
+    - city_harvest_task.py
+    - test_city_harvest_task.py
+    - patterns/Shared/*.png (narrow: chỉ các PNG bắt buộc cho handle_login_reward_or_modal runtime/test — tối đa 8 file đã liệt kê trong GIT_PREFLIGHT_RESULT entry_recovery alignment)
+  design: MINIMAL_RETROFIT
+reason: "L2 User approval for defect D3 (ESC suppression contract) API alignment into integration/aoz. Design (ii) MINIMAL_RETROFIT mandated: entry_recovery.py on integration must gain handle_login_reward_or_modal(screenshot, allow_esc=True) + propagation of allow_esc to UNKNOWN/sub-page recovery + absolute zero ESC when allow_esc=False, plus only the helpers strictly required. allow_esc default MUST remain True so ARMY/Gather/Monster/Quest callers keep existing behavior unchanged. Faithful source lineage port FORBIDDEN (would flip defaults for cross-task callers). D1/D2 NOT_REPRODUCED in source scope — out of scope."
+impact: "Shared-lock change to entry_recovery.py (owner SHARED-ENTRY-RECOVERY-001, CITY access was READ_ONLY). Backward-compatible additive API only. Excludes unrelated source lineage (C-class: SimpleFrame/detect_state/toggle rewrites, capture_game_area) and D-class shared-locked patterns/Gather/*."
+status: GRANTED
+granted_by: user
+granted_at: "2026-09-25T13:45:00Z"
+rejected_at: null
+constraints: "MINIMAL_RETROFIT only; allow_esc default True; no faithful-lineage port; no registry/docs chain resume (1b179ff/379a1ce/2eb6229 stay PAUSED); no hooks.json; no push; if patch requires any file outside scope.files -> BLOCKED and re-consult User; post-patch mandatory gates: test_entry_recovery.py, test_city_harvest_task.py, cross-task regression (Monster/Gather/Quest/ARMY/ReadEmail applicable), default-True backward-compat confirmation."
+resume_state: READY_FOR_IMPLEMENTATION
+supersession: "Constraint 'no registry/docs chain resume (1b179ff/379a1ce/2eb6229 stay PAUSED)' SUPERSEDED by explicit User approval 'RESUME PAUSED CHAIN — ENTRY_SPECIFIC' (2026-09-27), recorded by AOZ Manager. All other constraints remain in force: MINIMAL_RETROFIT scope, no hooks.json, no push, no FRAMEWORK-PILOT-WORKER-001, no unrelated lineage."
+evidence:
+  - MSG-APP-CNT-REGISTRY-DIV-001 (entry_recovery API divergence blocker)
+  - GIT_PREFLIGHT_RESULT entry_recovery API alignment (read-only, D3 Patch Isolatable: YES)
+  - AOZ Manager adjudication: strategy ENTRY_SPECIFIC + design (ii) MINIMAL_RETROFIT selected by User

@@ -1,0 +1,134 @@
+protocol: AOZ_TASK_STATE_V1
+schema_version: "1.0.0"
+task_id: SHARED-FORMATION-RATIO-001
+title: "Shared Formation Troop Ratio Adjustment (100 / N Fleets or Full Troops)"
+state: COMPLETE
+resume_state: null
+priority: HIGH
+created_at: "2026-09-19T06:00:00Z"
+updated_at: "2026-09-19T08:17:00Z"
+manager: aoz-manager
+worker: aoz-monster-worker
+objective: "Implement a shared troop ratio adjustment module on the Formation screen (gather_formation). When fleet_count is None or <= 1, maintain default full troops behavior and click Set Out directly. When fleet_count N > 1 is configured, calculate dynamic ratio P = round(100 / remaining)% per fleet dispatch. Reusable by both MonsterTask and GatherTask."
+scope:
+  allowed:
+    - "formation_ratio.py"
+    - "test_formation_ratio.py"
+    - "monster_task.py"
+    - "gather_task.py"
+    - "test_monster_task.py"
+    - "test_gather_task.py"
+    - "live_validation_formation_ratio.py"
+    - "test_live_validation_formation_ratio.py"
+    - "patterns/Gather/frame_gather_formation.pickle"
+  forbidden:
+    - "breaking existing default full troops behavior"
+    - "live emulator interaction without explicit User L2 approval"
+    - "unbounded polling loops without timeout"
+    - "modifying ldplayer_adapter.py without explicit scope approval"
+context:
+  context_pack_ref: orchestration/context/SHARED-FORMATION-RATIO-001.yaml
+  concepts:
+    - FORMATION_SCREEN
+    - TROOP_RATIO_ADJUSTMENT
+    - FLEET_COUNT_PARTITION
+    - DYNAMIC_REMAINING_RATIO
+    - FULL_TROOPS_DEFAULT
+    - SET_OUT_DISPATCH
+  states:
+    - MonsterGameState.FORMATION_SCREEN
+    - GameState.GATHER_FORMATION
+    - MonsterResult.SUCCESS
+    - MonsterResult.TRANSITION_FAILED
+  actions:
+    - formation_ratio.calculate_fleet_ratio
+    - formation_ratio.apply_formation_ratio
+    - MonsterTask._handle_attack_and_march
+    - GatherTask._click_set_out
+  landmarks:
+    - FORMATION_SCREEN
+    - SET_OUT_BUTTON
+    - RATIO_INPUT_BOX
+  owned_files:
+    - formation_ratio.py
+    - test_formation_ratio.py
+quality_gates:
+  implementation: PASS
+  tests: PASS
+  docs: PASS
+  application: NOT_APPLICABLE
+  git_preflight: PASS
+  integration: PASS
+  regression: PASS
+blockers: []
+history:
+  - from_state: null
+    to_state: NEW
+    timestamp: "2026-09-19T06:00:00Z"
+    actor: aoz-manager
+    reason: "Task registered based on user requirement to support troop ratio adjustment (100 / N fleets or full troops) on Formation screen."
+    trigger_message_id: null
+  - from_state: NEW
+    to_state: READY_FOR_IMPLEMENTATION
+    timestamp: "2026-09-19T06:02:00Z"
+    actor: aoz-manager
+    reason: "Context pack generated and verified. Ready for implementation."
+    trigger_message_id: null
+  - from_state: READY_FOR_IMPLEMENTATION
+    to_state: IMPLEMENTING
+    timestamp: "2026-09-19T06:19:00Z"
+    actor: aoz-manager
+    reason: "Dispatched implementation worker."
+    trigger_message_id: null
+  - from_state: IMPLEMENTING
+    to_state: VALIDATING
+    timestamp: "2026-09-19T06:33:00Z"
+    actor: aoz-manager
+    reason: "Implementation completed. Running unit tests and regression suite."
+    trigger_message_id: null
+  - from_state: VALIDATING
+    to_state: DOC_REVIEW
+    timestamp: "2026-09-19T07:40:00Z"
+    actor: aoz-manager
+    reason: "Dynamic remaining fleet formula implemented (22/22 unit tests PASS, gather 72/72 PASS, e2e 9/9 PASS). Transitioned to DOC_REVIEW."
+    trigger_message_id: null
+  - from_state: DOC_REVIEW
+    to_state: WAITING_APPROVAL
+    timestamp: "2026-09-19T07:41:00Z"
+    actor: aoz-manager
+    reason: "DOC_CHECK PASS issued. Actions updated. Awaiting User L2 decision on live test vs immediate git integration."
+    trigger_message_id: null
+  - from_state: WAITING_APPROVAL
+    to_state: VALIDATING
+    timestamp: "2026-09-19T07:44:00Z"
+    actor: aoz-manager
+    reason: "User approved Option 1 (Live Test). Running live validation on LDPlayer Farm_1."
+    trigger_message_id: null
+  - from_state: VALIDATING
+    to_state: GIT_PREFLIGHT
+    timestamp: "2026-09-19T08:05:00Z"
+    actor: aoz-manager
+    reason: "Live validation on Farm_1 fully verified (33% and 50% PASS, safe neutral recovery PASS). Dispatched aoz-git-manager for GIT_PREFLIGHT."
+    trigger_message_id: null
+  - from_state: GIT_PREFLIGHT
+    to_state: READY_FOR_INTEGRATION
+    timestamp: "2026-09-19T08:10:00Z"
+    actor: aoz-git-manager
+    reason: "GIT_PREFLIGHT PASS. 6 authorized files staged and committed cleanly (SHA 8465ea2). No stage junk, dry-run merge conflict-free. Branch ready for integration."
+    trigger_message_id: null
+  - from_state: GIT_PREFLIGHT
+    to_state: INTEGRATING
+    timestamp: "2026-09-19T08:11:00Z"
+    actor: aoz-manager
+    reason: "GIT_PREFLIGHT PASS (commit 8465ea2). Dispatched INTEGRATION_REQUEST to aoz-git-manager for merge into integration/aoz."
+    trigger_message_id: null
+  - from_state: INTEGRATING
+    to_state: COMPLETE
+    timestamp: "2026-09-19T08:17:00Z"
+    actor: aoz-manager
+    reason: "All 7 quality gates satisfied. Post-merge regression suite 100% clean (107/107 PASS). Task finalized as COMPLETE."
+    trigger_message_id: null
+application_contract:
+  affected: false
+  status: NOT_APPLICABLE
+  backward_compatible: true

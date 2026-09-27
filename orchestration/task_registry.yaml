@@ -2,7 +2,7 @@ schema: AOZ_TASK_REGISTRY_V1
 version: 1.0.0
 project: AOZ_AUTOMATION
 description: Authoritative central registry of AOZ automation development tasks.
-updated_at: "2026-09-18T08:44:00Z"
+updated_at: "2026-09-25T13:25:00Z"
 tasks:
   PILOT-READEMAIL-001:
     protocol: AOZ_TASK_STATE_V1
@@ -1801,6 +1801,905 @@ tasks:
       status: NOT_APPLICABLE
       backward_compatible: true
 
+  SHARED-FORMATION-RATIO-001:
+    protocol: AOZ_TASK_STATE_V1
+    schema_version: "1.0.0"
+    task_id: SHARED-FORMATION-RATIO-001
+    title: "Shared Formation Troop Ratio Adjustment (100 / N Fleets or Full Troops)"
+    state: COMPLETE
+    resume_state: null
+    priority: HIGH
+    created_at: "2026-09-19T06:00:00Z"
+    updated_at: "2026-09-19T08:17:00Z"
+    manager: aoz-manager
+    worker: aoz-monster-worker
+    objective: "Implement a shared troop ratio adjustment module on the Formation screen (gather_formation). When fleet_count is None or <= 1, maintain default full troops behavior and click Set Out directly. When fleet_count N > 1 is configured, calculate dynamic ratio P = round(100 / remaining)% per fleet dispatch. Reusable by both MonsterTask and GatherTask."
+    scope:
+      allowed:
+        - "formation_ratio.py"
+        - "test_formation_ratio.py"
+        - "monster_task.py"
+        - "gather_task.py"
+        - "test_monster_task.py"
+        - "test_gather_task.py"
+        - "live_validation_formation_ratio.py"
+        - "test_live_validation_formation_ratio.py"
+        - "patterns/Gather/frame_gather_formation.pickle"
+      forbidden:
+        - "breaking existing default full troops behavior"
+        - "live emulator interaction without explicit User L2 approval"
+        - "unbounded polling loops without timeout"
+        - "modifying ldplayer_adapter.py without explicit scope approval"
+    context:
+      context_pack_ref: orchestration/context/SHARED-FORMATION-RATIO-001.yaml
+      concepts:
+        - FORMATION_SCREEN
+        - TROOP_RATIO_ADJUSTMENT
+        - FLEET_COUNT_PARTITION
+        - FULL_TROOPS_DEFAULT
+        - SET_OUT_DISPATCH
+      states:
+        - MonsterGameState.FORMATION_SCREEN
+        - GameState.GATHER_FORMATION
+        - MonsterResult.SUCCESS
+        - MonsterResult.TRANSITION_FAILED
+      actions:
+        - formation_ratio.calculate_fleet_ratio
+        - formation_ratio.apply_formation_ratio
+        - MonsterTask._handle_attack_and_march
+        - GatherTask._click_set_out
+      landmarks:
+        - FORMATION_SCREEN
+        - SET_OUT_BUTTON
+        - RATIO_INPUT_BOX
+      owned_files:
+        - formation_ratio.py
+        - test_formation_ratio.py
+    quality_gates:
+      implementation: PASS
+      tests: PASS
+      docs: PASS
+      application: NOT_APPLICABLE
+      git_preflight: PASS
+      integration: PASS
+      regression: PASS
+    blockers: []
+    history:
+      - from_state: null
+        to_state: NEW
+        timestamp: "2026-09-19T06:00:00Z"
+        actor: aoz-manager
+        reason: "Task registered based on user requirement to support troop ratio adjustment (100 / N fleets or full troops) on Formation screen."
+        trigger_message_id: null
+      - from_state: NEW
+        to_state: READY_FOR_IMPLEMENTATION
+        timestamp: "2026-09-19T06:02:00Z"
+        actor: aoz-manager
+        reason: "Context pack generated and verified. Ready for implementation."
+        trigger_message_id: null
+      - from_state: READY_FOR_IMPLEMENTATION
+        to_state: IMPLEMENTING
+        timestamp: "2026-09-19T06:19:00Z"
+        actor: aoz-manager
+        reason: "Dispatched implementation worker."
+        trigger_message_id: null
+      - from_state: IMPLEMENTING
+        to_state: VALIDATING
+        timestamp: "2026-09-19T06:33:00Z"
+        actor: aoz-manager
+        reason: "Implementation completed. Running unit tests and regression suite."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: DOC_REVIEW
+        timestamp: "2026-09-19T07:40:00Z"
+        actor: aoz-manager
+        reason: "Dynamic remaining fleet formula implemented (22/22 unit tests PASS, gather 72/72 PASS, e2e 9/9 PASS). Transitioned to DOC_REVIEW."
+        trigger_message_id: null
+      - from_state: DOC_REVIEW
+        to_state: WAITING_APPROVAL
+        timestamp: "2026-09-19T07:41:00Z"
+        actor: aoz-manager
+        reason: "DOC_CHECK PASS issued. Actions updated. Awaiting User L2 decision on live test vs immediate git integration."
+        trigger_message_id: null
+      - from_state: WAITING_APPROVAL
+        to_state: VALIDATING
+        timestamp: "2026-09-19T07:44:00Z"
+        actor: aoz-manager
+        reason: "User approved Option 1 (Live Test). Running live validation on LDPlayer Farm_1."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: GIT_PREFLIGHT
+        timestamp: "2026-09-19T08:05:00Z"
+        actor: aoz-manager
+        reason: "Live validation on Farm_1 fully verified (33% and 50% PASS, safe neutral recovery PASS). Dispatched aoz-git-manager for GIT_PREFLIGHT."
+        trigger_message_id: null
+      - from_state: GIT_PREFLIGHT
+        to_state: INTEGRATING
+        timestamp: "2026-09-19T08:11:00Z"
+        actor: aoz-manager
+        reason: "GIT_PREFLIGHT PASS (commit 8465ea2). Dispatched INTEGRATION_REQUEST to aoz-git-manager for merge into integration/aoz."
+        trigger_message_id: null
+      - from_state: INTEGRATING
+        to_state: COMPLETE
+        timestamp: "2026-09-19T08:17:00Z"
+        actor: aoz-manager
+        reason: "All 7 quality gates satisfied. Post-merge regression suite 100% clean (107/107 PASS). Task finalized as COMPLETE."
+        trigger_message_id: null
+    application_contract:
+      affected: false
+      status: NOT_APPLICABLE
+      backward_compatible: true
 
-
+  MONSTER-LOOP-DISPATCH-001:
+    protocol: AOZ_TASK_STATE_V1
+    schema_version: "1.0.0"
+    task_id: MONSTER-LOOP-DISPATCH-001
+    title: "Monster Multi-Dispatch Loop, Mobility Guard & Fleet Tracking"
+    state: COMPLETE
+    resume_state: null
+    priority: HIGH
+    created_at: "2026-09-19T09:00:00Z"
+    updated_at: "2026-09-19T09:40:15Z"
+    manager: aoz-manager
+    worker: aoz-monster-worker
+    objective: "Implement robustness guards for Monster task: detect out of mobility (toast banner 'Not enough Mobility!' or formation mobility remaining < 10) and queue full popups (frame_queue_full). Safely handle both blockers by returning OUT_OF_MOBILITY or QUEUE_FULL and safely recovering via ESC to WORLD_MAP_READY."
+    scope:
+      allowed:
+        - "monster_task.py"
+        - "fleet_tracker.py"
+        - "test_monster_task.py"
+        - "test_monster_mobility_queue.py"
+        - "test_fleet_tracker.py"
+        - "test_monster_loop.py"
+        - "patterns/Monster/toast_not_enough_mobility.png"
+        - "patterns/Monster/wheel_icon_exact.png"
+        - "patterns/Monster/toast_exact.png"
+        - "patterns/Monster/digit_1_more.png"
+        - "patterns/Monster/dropdown_triangle.png"
+        - "patterns/Monster/speed_up_button.png"
+      forbidden:
+        - "breaking existing single dispatch happy path"
+        - "live emulator interaction without explicit User L2 approval"
+        - "clicking to purchase mobility with Gold"
+        - "modifying ldplayer_adapter.py"
+    context:
+      context_pack_ref: orchestration/context/MONSTER-LOOP-DISPATCH-001.yaml
+      concepts:
+        - OUT_OF_MOBILITY_GUARD
+        - QUEUE_FULL_GUARD
+        - FORMATION_MOBILITY_METRIC
+        - TOAST_BANNER_DETECTION
+        - SAFE_NEUTRAL_RECOVERY
+      states:
+        - MonsterGameState.WORLD_MAP_READY
+        - MonsterGameState.MONSTER_ATTACK_MENU
+        - MonsterGameState.FORMATION_SCREEN
+        - MonsterGameState.QUEUE_FULL
+        - MonsterGameState.OUT_OF_MOBILITY
+        - MonsterResult.OUT_OF_MOBILITY
+        - MonsterResult.QUEUE_FULL
+        - MonsterResult.NO_TROOPS
+      actions:
+        - MonsterTask._detect_out_of_mobility
+        - MonsterTask._detect_queue_full
+        - MonsterTask._handle_queue_full
+        - MonsterTask._handle_attack_and_march
+      landmarks:
+        - TOAST_NOT_ENOUGH_MOBILITY
+        - WHEEL_ICON
+        - QUEUE_FULL_POPUP
+        - SPEED_UP_BUTTON
+        - DROPDOWN_TRIANGLE
+      owned_files:
+        - monster_task.py
+        - fleet_tracker.py
+        - test_fleet_tracker.py
+        - test_monster_mobility_queue.py
+        - test_monster_loop.py
+    quality_gates:
+      implementation: PASS
+      tests: PASS
+      docs: PASS
+      application: NOT_APPLICABLE
+      git_preflight: PASS
+      integration: PASS
+      regression: PASS
+    blockers: []
+    history:
+      - from_state: null
+        to_state: NEW
+        timestamp: "2026-09-19T09:00:00Z"
+        actor: aoz-manager
+        reason: "Task registered based on user requirement for Monster loop dispatch with mobility & queue guards."
+        trigger_message_id: null
+      - from_state: NEW
+        to_state: READY_FOR_IMPLEMENTATION
+        timestamp: "2026-09-19T09:02:00Z"
+        actor: aoz-manager
+        reason: "Context pack generated and verified. Ready for implementation."
+        trigger_message_id: null
+      - from_state: READY_FOR_IMPLEMENTATION
+        to_state: IMPLEMENTING
+        timestamp: "2026-09-19T09:05:00Z"
+        actor: aoz-manager
+        reason: "Dispatched implementation worker."
+        trigger_message_id: null
+      - from_state: IMPLEMENTING
+        to_state: VALIDATING
+        timestamp: "2026-09-19T09:25:00Z"
+        actor: aoz-manager
+        reason: "Worker completed all 3 slices. All offline unit test suites 100% clean (46/46 assertions PASS)."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: DOC_REVIEW
+        timestamp: "2026-09-19T09:26:00Z"
+        actor: aoz-manager
+        reason: "DOC_CHECK PASS issued. Public APIs and concepts verified against Context Pack."
+        trigger_message_id: null
+      - from_state: DOC_REVIEW
+        to_state: GIT_PREFLIGHT
+        timestamp: "2026-09-19T09:27:00Z"
+        actor: aoz-manager
+        reason: "Dispatched aoz-git-manager for Git preflight and branch staging."
+        trigger_message_id: null
+      - from_state: GIT_PREFLIGHT
+        to_state: READY_FOR_INTEGRATION
+        timestamp: "2026-09-19T09:30:31Z"
+        actor: aoz-git-manager
+        reason: "GIT_PREFLIGHT PASS. Staged 11 authorized files into commit bc6c987. Ready for merge."
+        trigger_message_id: null
+      - from_state: READY_FOR_INTEGRATION
+        to_state: VALIDATING
+        timestamp: "2026-09-19T09:31:05Z"
+        actor: aoz-manager
+        reason: "User selected Option 1 (Live Validation). Executed live validation on Farm_1."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: INTEGRATING
+        timestamp: "2026-09-19T09:36:00Z"
+        actor: aoz-manager
+        reason: "Live validation on Farm_1 fully PASS (Fleet 1 33% dispatched, out-of-mobility 7 < 10 detected, ESC recovery verified). Dispatched INTEGRATION_REQUEST."
+        trigger_message_id: null
+      - from_state: INTEGRATING
+        to_state: COMPLETE
+        timestamp: "2026-09-19T09:40:15Z"
+        actor: aoz-manager
+        reason: "Integrated into integration/aoz cleanly (merge commit 7cf79c4). Post-merge regression suite 100% clean (55/55 PASS). Task finalized as COMPLETE."
+        trigger_message_id: null
+    application_contract:
+      affected: false
+      status: NOT_APPLICABLE
+      backward_compatible: true
+  SHARED-ENTRY-RECOVERY-001:
+    protocol: AOZ_TASK_STATE_V1
+    schema_version: "1.0.0"
+    task_id: SHARED-ENTRY-RECOVERY-001
+    title: "Universal Entry State Guard & Ads Dismissal Module"
+    state: COMPLETE
+    resume_state: null
+    priority: HIGH
+    created_at: "2026-09-19T10:00:00Z"
+    updated_at: "2026-09-27T04:20:28Z"
+    manager: aoz-manager
+    worker: aoz-monster-worker
+    objective: "Implement a universal Entry State recovery module (entry_recovery.py) that detects EntryState (WORLD_MAP_READY / MAIN_CITY), safely dismisses popups/ads (login-reward / congrats / sub-menu modals handled first via handle_login_reward_or_modal, then ESC, then Close X fallback x1-x4 + close_x_gold/silver/white), toggles between City and Map via bottom-left menu, and prevents accidental exit-game popups. Since a63669c (APP-CITY-D3-ENTRY-001 MINIMAL_RETROFIT): allow_esc gates every ESC emission - allow_esc=False emits zero ESC (neutral tap at 350,400 instead), default allow_esc=True preserves existing callers."
+    scope:
+      allowed:
+        - "entry_recovery.py"
+        - "test_entry_recovery.py"
+        - "test_entry_recovery_integration.py"
+        - "patterns/Shared/*"
+        - "monster_task.py"
+        - "gather_task.py"
+      forbidden:
+        - "live game interaction without user notification/agreement"
+        - "hardcoding ads banners as static landmarks"
+        - "unbounded ESC spam"
+        - "modifying ldplayer_adapter.py without authorization"
+    context:
+      context_pack_ref: orchestration/context/SHARED-ENTRY-RECOVERY-001.yaml
+      concepts:
+        - UNIVERSAL_ENTRY_GUARD
+        - ADS_BANNER_DISMISSAL
+        - ESC_PRIORITY_RECOVERY
+        - ENTRY_TOGGLE
+        - OVER_ESC_PREVENTION
+      states:
+        - EntryState.WORLD_MAP_READY
+        - EntryState.MAIN_CITY
+        - EntryState.UNKNOWN
+      actions:
+        - EntryRecovery.detect_entry_state  # canonical action name; implementation symbol EntryRecovery.detect_state (entry_recovery.py:168)
+        - EntryRecovery.handle_login_reward_or_modal
+        - EntryRecovery.find_close_x_button
+        - EntryRecovery.toggle_entry_state
+        - EntryRecovery.ensure_entry_state
+      landmarks:
+        - RADAR_ICON
+        - CITY_ICON
+        - CLOSE_X_BUTTONS
+      owned_files:
+        - entry_recovery.py
+        - test_entry_recovery.py
+        - test_entry_recovery_integration.py
+    quality_gates:
+      implementation: PASS
+      tests: PASS
+      docs: PASS
+      application: NOT_APPLICABLE
+      git_preflight: PASS
+      integration: PASS
+      regression: PASS
+    blockers: []
+    history:
+      - from_state: null
+        to_state: NEW
+        timestamp: "2026-09-19T10:00:00Z"
+        actor: aoz-manager
+        reason: "Task created based on user requirement for universal entry state checking and ads dismissal before running tasks."
+        trigger_message_id: null
+      - from_state: NEW
+        to_state: READY_FOR_IMPLEMENTATION
+        timestamp: "2026-09-19T10:02:00Z"
+        actor: aoz-manager
+        reason: "Context pack created and validated. Ready for implementation."
+        trigger_message_id: null
+      - from_state: READY_FOR_IMPLEMENTATION
+        to_state: IMPLEMENTING
+        timestamp: "2026-09-19T10:05:00Z"
+        actor: aoz-manager
+        reason: "Dispatched implementation of universal entry recovery module."
+        trigger_message_id: null
+      - from_state: IMPLEMENTING
+        to_state: VALIDATING
+        timestamp: "2026-09-19T10:40:00Z"
+        actor: aoz-manager
+        reason: "Implementation completed. 11/11 unit tests PASS, 4/4 integration tests PASS, regression tests PASS."
+        trigger_message_id: null
+      - from_state: VALIDATING
+        to_state: DOC_REVIEW
+        timestamp: "2026-09-19T10:45:00Z"
+        actor: aoz-manager
+        reason: "DOC_CHECK PASS issued. Context pack verified, concepts and API contract fully aligned."
+        trigger_message_id: null
+      - from_state: DOC_REVIEW
+        to_state: GIT_PREFLIGHT
+        timestamp: "2026-09-19T10:50:00Z"
+        actor: aoz-manager
+        reason: "Dispatched GIT_PREFLIGHT to verify clean stage and commit preparation."
+        trigger_message_id: null
+      - from_state: GIT_PREFLIGHT
+        to_state: READY_FOR_INTEGRATION
+        timestamp: "2026-09-19T10:55:00Z"
+        actor: aoz-manager
+        reason: "GIT_PREFLIGHT PASS. Commit b72de37 verified clean and conflict-free for integration/aoz."
+        trigger_message_id: null
+      - from_state: READY_FOR_INTEGRATION
+        to_state: INTEGRATING
+        timestamp: "2026-09-19T11:00:00Z"
+        actor: aoz-manager
+        reason: "User approved Option 1 (immediate merge into integration/aoz). Merging commit b72de37."
+        trigger_message_id: null
+      - from_state: INTEGRATING
+        to_state: COMPLETE
+        timestamp: "2026-09-19T11:10:00Z"
+        actor: aoz-manager
+        reason: "Merged cleanly into integration/aoz. Post-merge regression suite 100% clean (31/31 PASS). Task finalized as COMPLETE."
+        trigger_message_id: null
+      - from_state: COMPLETE
+        to_state: COMPLETE
+        timestamp: "2026-09-27T04:20:28Z"
+        actor: aoz-manager
+        reason: "Documentation reconciliation for integration/aoz a63669c (CITY D3 allow_esc MINIMAL_RETROFIT, APP-CITY-D3-ENTRY-001): actions corrected to implementation symbols detect_state / handle_login_reward_or_modal / find_close_x_button (canonical action name detect_entry_state retained), allow_esc gating added to objective, CLOSE_X file set corrected to x1-x4 + close_x_gold/silver/white, dependencies corrected from non-existent patterns/Monster radar + search icon PNG paths to the patterns/Gather frame_world_map_ready + frame_world_map_castle composite (entry_recovery.py:179), test_entry_recovery_integration.py added to context owned_files. Documentation-only; no state transition."
+        trigger_message_id: null
+    application_contract:
+      affected: false
+      status: NOT_APPLICABLE
+      backward_compatible: true
+  ARMY-RECRUITMENT-COLLECTION-001:
+    protocol: AOZ_TASK_STATE_V1
+    schema_version: 1.0.0
+    task_id: ARMY-RECRUITMENT-COLLECTION-001
+    title: Recruitment & Troop Collection
+    state: COMPLETE
+    resume_state: null
+    priority: HIGH
+    created_at: '2026-09-23T00:00:00Z'
+    updated_at: '2026-09-24'
+    manager: aoz-manager
+    worker: aoz-army-worker
+    objective: Production task ARMY_RECRUITMENT_COLLECTION covering Recruitment and Troop Collection flows. All gameplay requirements have been defined via user-provided videos and confirmed landmarks. Task is ready for Context Pack and BOOTSTRAP_NEW Worker implementation. No business logic implemented yet; no emulator interaction until worktree and implementation gates.
+    scope:
+      allowed:
+      - orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml
+      - orchestration/agent_manifests/aoz-army-worker.yaml
+      - orchestration/agent_registry.yaml (Worker registration only)
+      - .agents/agents/aoz-army-worker/**
+      - .opencode/agents/aoz-army-worker.md
+      - D:\Automation AI Tool\AOZ_MIMO_ARMY (future worktree, not yet created)
+      - patterns/Army/** (future, shared-lock via APP-*)
+      - army_task.py and test_army_task.py (future, in worktree)
+      - landmark staging D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING (READ-ONLY validation already completed)
+      forbidden:
+      - modification of orchestration/task_registry.yaml (until state-controller persistence)
+      - modification or deletion of orchestration/tasks/MONSTER-VN-LANDMARKS-001.yaml
+      - cleaning, reverting, staging, committing, or altering unrelated existing dirty files
+      - shared-lock modifications without L2 APP-* approval
+      - live LDPlayer/ADB interaction before implementation gates
+      - hardcoding absolute screen coordinates in production code
+    context:
+      context_pack_ref: null
+      concepts:
+      - ARMY_RECRUITMENT_COLLECTION
+      - RECRUITMENT_FLOW
+      - TROOP_COLLECTION_CLAIM_FLOW
+      - ARMY_MENU_OPEN
+      - ARMY_DETAIL_OPEN
+      - RECRUIT_RESOURCE_POPUP
+      - RESOURCE_REQUIRED_NOT_ALLOWED
+      - BARRACKS_IDLE
+      - BARRACKS_TRAINING
+      - BARRACKS_READY
+      - MECH_WORKSHOP_IDLE
+      - MECH_WORKSHOP_TRAINING
+      - MECH_WORKSHOP_READY
+      states:
+      - ENTRY
+      - ARMY_MENU_OPEN
+      - ARMY_DETAIL_OPEN
+      - RECRUIT_RESOURCE_POPUP
+      - BARRACKS_IDLE
+      - BARRACKS_TRAINING
+      - BARRACKS_READY
+      - MECH_WORKSHOP_IDLE
+      - MECH_WORKSHOP_TRAINING
+      - MECH_WORKSHOP_READY
+      - RESOURCE_REQUIRED_NOT_ALLOWED
+      - UNKNOWN
+      actions:
+      - OPEN_ARMY_MENU
+      - CLICK_SLOT_IDLE
+      - SELECT_LEVEL
+      - SELECT_TROOP_TYPE
+      - CLICK_RECRUIT
+      - HANDLE_RESOURCE_POPUP
+      - CLICK_COLLECT
+      - CLOSE_ARMY_MENU
+      - ESC_RECOVERY
+      landmarks:
+      - frame_recruit_panel_header
+      - frame_barracks_label
+      - frame_mech_workshop_label
+      - frame_slot_idle
+      - frame_resource_popup
+      - frame_detail_back_button
+      - frame_quick_menu_arrow
+      - frame_collect_button
+      - frame_recruit_button
+      - frame_resource_popup_confirm
+      - frame_level_tab_strip
+      - frame_troop_type_strip_odd
+      - frame_troop_type_strip_even
+      owned_files:
+      - army_task.py
+      - test_army_task.py
+      - patterns/Army/frame_*.png
+      - patterns/Army/frame_*.pickle
+      - config/army_config.yaml
+      shared_components:
+      - ldplayer_adapter.py (SHARED_LOCK)
+      - aooutils/Navigator.py (SHARED_COMPONENT)
+      - patterns/Gather/* (SHARED_LOCK, reference only)
+      - aooutils/ocr.py
+      - aooutils/image.py
+      adrs:
+      - ADR-0003-fail-closed-live-test-safety
+      - ADR-0005-task-programmatic-application-integration
+      safety_rules:
+      - Zero business logic until worktree created and Context Pack issued.
+      - Fail closed on unknown state, missing facility context, or unresolved strip layout.
+      - No hardcoded absolute screen coordinates; all action positions from validated pickle/landmark data.
+      - Only offset relative inside 3 confirmed strips (level + 2 troop strips) is allowed.
+      - Strip not detected or Level 2 reset not safely clickable -> FAIL CLOSED.
+      - Training inferred only when facility certain + slot normal + no idle + no ready + no popup/overlay; otherwise UNKNOWN.
+      - Resource popup with use_resources=false -> ESC to close, terminate with RESOURCE_REQUIRED_NOT_ALLOWED, no further recruitment.
+      - Shared-locked components require L2 APP-* before modification.
+      - All 13 landmarks are LANDMARK_CONFIRMATION_REQUIRED until validated; ESC closes resource popup (frame_resource_popup_cancel not needed).
+      open_questions:
+      - 'PLAN-001: Worker Decision = BOOTSTRAP_NEW; Selected Worker = aoz-army-worker (bootstrap pending -> ACTIVE after manifest/registry/discovery/delegation/authority validation).'
+      - 'PLAN-002: Proposed Branch = feature/army-recruitment-collection.'
+      - 'PLAN-003: Proposed Worktree = D:\Automation AI Tool\AOZ_MIMO_ARMY (path and branch verified free by Git preflight 2026-09-24; NOT created yet; creation is next gate requiring user approval).'
+      - 'PLAN-004: Recommended Base = integration/aoz @ 776116d (vs main @ fcfe7e6 stale).'
+      - 'PLAN-005: Shared-Lock Concern = YES; future patterns/Army/*, ldplayer_adapter, Navigator are shared-locked.'
+      - 'FLOW-001: Recruitment = ENTRY -> quick_menu_arrow -> ARMY_MENU_OPEN -> per IDLE slot (facility+idle composite) -> ARMY_DETAIL_OPEN (detail_back_button + facility context) -> select Level (reset via Level2 then target 1-4) -> select troop (odd/even strip) -> recruit_button -> [resource popup branch] -> ESC -> ARMY_MENU_OPEN (training inferred) -> repeat until no IDLE or RESOURCE_REQUIRED_NOT_ALLOWED -> close via island/castle -> ENTRY.'
+      - 'FLOW-002: Collection = ENTRY -> quick_menu_arrow -> ARMY_MENU_OPEN -> per READY slot (facility+collect_button composite) -> click collect_button -> slot -> IDLE -> repeat until no READY -> close -> ENTRY.'
+      - 'FLOW-003: Detail Level reset = each entry to ARMY_DETAIL_OPEN: detect level_tab_strip -> click Level2 (anchor) -> re-detect -> select target Level 1/2/3/4 via relative offset. No highlight detection, no shifted-strip landmark needed.'
+      - 'LANDMARK-001: 13 landmarks validated READ-ONLY in D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING (frame_barracks_label, frame_collect_button, frame_detail_back_button, frame_level_tab_strip, frame_mech_workshop_label, frame_quick_menu_arrow, frame_recruit_button, frame_recruit_panel_header, frame_resource_popup, frame_resource_popup_confirm, frame_slot_idle, frame_troop_type_strip_odd, frame_troop_type_strip_even). frame_resource_popup_cancel intentionally omitted (ESC closes popup, confirmed). All pickles contain normalized ref_box/click.'
+      - 'OFFSET-001: frame_level_tab_strip 362x28 ref_box((0.0225,0.0015),(0.9275,0.0445)): L1(60,16)=0.1657,0.5714 measured; L2(150,16)=0.4144,0.5714 derived; L3(240,16)=0.6629,0.5714 derived; L4(330,16)=0.9116,0.5714 derived. All within standard layout after Level2 reset. Shifted layout not needed per current 1-Level-per-Detail flow.'
+      - 'OFFSET-002: frame_troop_type_strip_odd 104x45 ((0.365,0.704),(0.625,0.773)): odd_slot_1(24,22)=0.2308,0.4889 measured; odd_slot_2(83,22)=0.7981,0.4889 measured. For odd Levels.'
+      - 'OFFSET-003: frame_troop_type_strip_even 102x45 ((0.3675,0.7025),(0.6225,0.7715)): even_slot_1(23,23)=0.2255,0.5111 measured; even_slot_2(82,23)=0.8039,0.5111 measured. For even Levels.'
+      - 'CONFIG-001: use_resources: boolean, default false, checkbox Su dung tai nguyen on bot UI. Passed via config/contract (application-contract config_schema), not hardcoded. Popup handling: no popup -> continue; popup+true -> confirm -> continue; popup+false -> ESC -> terminate RESOURCE_REQUIRED_NOT_ALLOWED.'
+      - 'TRAINING-001: Training inferred when facility certain + slot normal + no idle + no ready + no popup/overlay; otherwise UNKNOWN/FAIL CLOSED. No landmark from countdown.'
+      - 'COMPOSITE-001: BARRACKS_IDLE=barracks_label+slot_idle; BARRACKS_READY=barracks_label+collect_button; MECH_IDLE=mech_label+slot_idle; MECH_READY=mech_label+collect_button; TRAINING variants inferred as above.'
+    approvals:
+      pending: []
+      granted: []
+    landmarks:
+      required:
+      - landmark_id: frame_recruit_panel_header
+        target_state: ARMY_MENU_OPEN
+        reason: Detect panel sliding from left
+      - landmark_id: frame_barracks_label
+        target_state: ARMY_MENU_OPEN
+        reason: Facility identification - Barracks
+      - landmark_id: frame_mech_workshop_label
+        target_state: ARMY_MENU_OPEN
+        reason: Facility identification - Mech Workshop
+      - landmark_id: frame_slot_idle
+        target_state: ARMY_MENU_OPEN
+        reason: Slot IDLE status (composite with facility)
+      - landmark_id: frame_resource_popup
+        target_state: RECRUIT_RESOURCE_POPUP
+        reason: Resource popup detection
+      - landmark_id: frame_detail_back_button
+        target_state: ARMY_DETAIL_OPEN
+        reason: Common Detail screen confirmation + facility context
+      - landmark_id: frame_quick_menu_arrow
+        target_state: ENTRY
+        reason: Open army menu - action target
+      - landmark_id: frame_collect_button
+        target_state: ARMY_MENU_OPEN
+        reason: Slot READY/COLLECT - action + state
+      - landmark_id: frame_recruit_button
+        target_state: ARMY_DETAIL_OPEN
+        reason: Recruit action - bottom-right green button
+      - landmark_id: frame_resource_popup_confirm
+        target_state: RECRUIT_RESOURCE_POPUP
+        reason: Confirm resource usage when use_resources=true
+      - landmark_id: frame_level_tab_strip
+        target_state: ARMY_DETAIL_OPEN
+        reason: Level selection strip (COMPOSITE_STRIP, also Level 2 reset anchor)
+      - landmark_id: frame_troop_type_strip_odd
+        target_state: ARMY_DETAIL_OPEN
+        reason: Troop strip for odd Levels (COMPOSITE_STRIP 2 slots)
+      - landmark_id: frame_troop_type_strip_even
+        target_state: ARMY_DETAIL_OPEN
+        reason: Troop strip for even Levels (COMPOSITE_STRIP 2 slots)
+      confirmed:
+      - landmark_id: frame_recruit_panel_header
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_recruit_panel_header.png
+      - landmark_id: frame_barracks_label
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_barracks_label.png
+      - landmark_id: frame_mech_workshop_label
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_mech_workshop_label.png
+      - landmark_id: frame_slot_idle
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_slot_idle.png
+      - landmark_id: frame_resource_popup
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_resource_popup.png
+      - landmark_id: frame_detail_back_button
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_detail_back_button.png
+      - landmark_id: frame_quick_menu_arrow
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_quick_menu_arrow.png
+      - landmark_id: frame_collect_button
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_collect_button.png
+      - landmark_id: frame_recruit_button
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_recruit_button.png
+      - landmark_id: frame_resource_popup_confirm
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_resource_popup_confirm.png
+      - landmark_id: frame_level_tab_strip
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_level_tab_strip.png
+      - landmark_id: frame_troop_type_strip_odd
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_troop_type_strip_odd.png
+      - landmark_id: frame_troop_type_strip_even
+        confirmed_by: user
+        confirmed_at: '2026-09-24T00:00:00Z'
+        template_path: D:\Automation AI Tool\AOZ_ARMY_LANDMARK_STAGING\frame_troop_type_strip_even.png
+    shared_locks:
+      requested: []
+      granted: []
+    live_test: null
+    quality_gates:
+      implementation: PASS
+      tests: PASS
+      docs: PASS
+      application: PASS
+      git_preflight: PASS
+      integration: PASS
+      regression: PASS
+    evidence:
+    - gate: implementation
+      status: PASS
+      timestamp: '2026-09-24T10:00:00Z'
+      details: Implementation complete in worktree D:\Automation AI Tool\AOZ_MIMO_ARMY on feature/army-recruitment-collection commit 0290590 with 29 files including army_task.py, test_army_task.py, config/army_config.yaml, patterns/Army 13 pickle/png pairs (frame_recruit_panel_header, frame_barracks_label, frame_mech_workshop_label, frame_slot_idle, frame_resource_popup, frame_detail_back_button, frame_quick_menu_arrow, frame_collect_button, frame_recruit_button, frame_resource_popup_confirm, frame_level_tab_strip, frame_troop_type_strip_odd, frame_troop_type_strip_even); no absolute coords, no shared-lock violation.
+      artifacts:
+      - D:\Automation AI Tool\AOZ_MIMO_ARMY\army_task.py
+      - D:\Automation AI Tool\AOZ_MIMO_ARMY\test_army_task.py
+      - D:\Automation AI Tool\AOZ_MIMO_ARMY\config\army_config.yaml
+      - D:\Automation AI Tool\AOZ_MIMO_ARMY\patterns\Army\frame_*.png (13 pairs)
+      - D:\Automation AI Tool\AOZ_MIMO_ARMY\patterns\Army\frame_*.pickle (13 pairs)
+      - commit 0290590
+    - gate: tests
+      status: PASS
+      timestamp: '2026-09-24T10:15:00Z'
+      details: Offline unit tests 16/16 PASS (test_army_task.py) covering recruitment, collection, resource popup handling, Level reset, strip offsets, training inference, composite states, ESC recovery, and use_resources contract; no emulator interaction.
+      artifacts:
+      - D:\Automation AI Tool\AOZ_MIMO_ARMY\test_army_task.py
+      - 16/16 PASS
+    - gate: docs
+      status: PASS
+      timestamp: '2026-09-24T10:30:00Z'
+      details: DOC_CHECK PASS (9/9 after reconciliation) issued by aoz-doc-agent; 13 landmarks, 3 strip offset tables, composite states, and config documented in canonical knowledge base.
+      artifacts:
+      - docs/knowledge/landmarks.yaml
+      - docs/knowledge/states.yaml
+      - docs/knowledge/actions.yaml
+      - config/army_config.yaml
+    - gate: application
+      status: PASS
+      timestamp: '2026-09-24T10:45:00Z'
+      details: APPLICATION_CONTRACT PASS issued by aoz-application-integration-agent; config_schema validated for use_resources boolean (default false), backward compatible, no breaking changes.
+      artifacts:
+      - config/army_config.yaml
+      - application-contract
+    - gate: git_preflight
+      status: PASS
+      timestamp: '2026-09-24T11:00:00Z'
+      details: GIT_PREFLIGHT PASS issued by aoz-git-manager; worktree D:\Automation AI Tool\AOZ_MIMO_ARMY feature/army-recruitment-collection commit 0290590 verified clean, base integration/aoz @ 776116d, 29 files within allowed scope, no live-test, no shared-lock violation, no absolute coords.
+      artifacts:
+      - commit 0290590
+      - branch feature/army-recruitment-collection
+      - worktree D:\Automation AI Tool\AOZ_MIMO_ARMY
+    - gate: integration
+      status: PASS
+      timestamp: '2026-09-24T11:15:00Z'
+      details: Integration merged into integration/aoz as 9d8509e (776116d + 0290590) via deterministic merge; 0 conflicts, target worktree clean.
+      artifacts:
+      - 9d8509e
+      - 776116d
+      - 0290590
+      - integration/aoz
+    - gate: regression
+      status: PASS
+      timestamp: '2026-09-24T11:30:00Z'
+      details: Post-merge regression suite 16/16 PASS verified in integration/aoz at 9d8509e; no live-test, no shared-lock violation, no absolute coords, no regression.
+      artifacts:
+      - D:\Automation AI Tool\AOZ_MIMO_ARMY\test_army_task.py
+      - 9d8509e
+    doc_delta:
+      concepts:
+      - ARMY_RECRUITMENT_COLLECTION
+      - RECRUITMENT_FLOW
+      - TROOP_COLLECTION_CLAIM_FLOW
+      states:
+      - ENTRY
+      - ARMY_MENU_OPEN
+      - ARMY_DETAIL_OPEN
+      - RECRUIT_RESOURCE_POPUP
+      - BARRACKS_IDLE
+      - BARRACKS_READY
+      - MECH_WORKSHOP_IDLE
+      - MECH_WORKSHOP_READY
+      - RESOURCE_REQUIRED_NOT_ALLOWED
+      actions:
+      - OPEN_ARMY_MENU
+      - CLICK_SLOT_IDLE
+      - SELECT_LEVEL
+      - SELECT_TROOP_TYPE
+      - CLICK_RECRUIT
+      - HANDLE_RESOURCE_POPUP
+      - CLICK_COLLECT
+      - CLOSE_ARMY_MENU
+      landmarks:
+      - frame_recruit_panel_header
+      - frame_barracks_label
+      - frame_mech_workshop_label
+      - frame_slot_idle
+      - frame_resource_popup
+      - frame_detail_back_button
+      - frame_quick_menu_arrow
+      - frame_collect_button
+      - frame_recruit_button
+      - frame_resource_popup_confirm
+      - frame_level_tab_strip
+      - frame_troop_type_strip_odd
+      - frame_troop_type_strip_even
+      components:
+      - army_task.py
+      - test_army_task.py
+      - patterns/Army/**
+      adrs: []
+      summary: Task complete, 13 landmarks implemented, 16 tests PASS, merged 9d8509e
+    blockers: []
+    history:
+    - from_state: NEW
+      to_state: NEW
+      timestamp: '2026-09-23T00:00:00Z'
+      actor: aoz-manager
+      reason: Task record created under explicit user instruction (AOZ TASK REGISTRATION ONLY).
+      trigger_message_id: null
+    - from_state: NEW
+      to_state: NEW
+      timestamp: '2026-09-24T00:00:00Z'
+      actor: aoz-manager
+      reason: 'Task definition updated to reflect finalized requirements: video flows (recruit + collect), 13 validated landmarks/pickles (READ-ONLY staging), 3 strip offset tables (level 362x28 + troop odd/even measured), Level reset via Level2, use_resources=false default, training inference, and BOOTSTRAP_NEW Worker aoz-army-worker assignment. No state transition; remains NEW pending Worker ACTIVE and Context Pack.'
+      trigger_message_id: null
+    - from_state: NEW
+      to_state: COMPLETE
+      timestamp: '2026-09-24T11:35:00Z'
+      actor: aoz-manager
+      reason: All gates PASS, integrated 9d8509e, 16/16 PASS
+      trigger_message_id: null
+    application_contract:
+      affected: true
+      status: PASS
+      backward_compatible: true
+  CITY-RESOURCE-HARVEST-001:
+    protocol: AOZ_TASK_STATE_V1
+    schema_version: "1.0.0"
+    task_id: CITY-RESOURCE-HARVEST-001
+    title: "City Resource Harvest (Lắc thiết bị thu hoạch tài nguyên trong thành)"
+    state: READY_FOR_INTEGRATION
+    resume_state: null
+    priority: MEDIUM
+    created_at: "2026-09-25T09:25:00Z"
+    updated_at: "2026-09-25T13:25:00Z"
+    manager: aoz-manager
+    worker: aoz-army-worker
+    objective: "Triển khai task thu hoạch tài nguyên trong thành phố. Entry state: MAIN_CITY. Ổn định màn hình bằng cách kiểm tra và đóng hết các banner quảng cáo, sự kiện hoặc khuyến mãi bằng entry_recovery, sau đó thực hiện thao tác lắc thiết bị để thu hoạch tài nguyên tự động."
+    scope:
+      allowed:
+        - "orchestration/tasks/CITY-RESOURCE-HARVEST-001.yaml"
+        - "orchestration/context/CITY-RESOURCE-HARVEST-001.yaml"
+        - "city_harvest_task.py"
+        - "test_city_harvest_task.py"
+        - "entry_recovery.py (read-only reference)"
+        - "ldplayer_adapter.py"
+      forbidden:
+        - "live LDPlayer/ADB interaction before implementation gates"
+        - "hardcoding unverified absolute coordinates"
+        - "modifying shared-locked components without L2 approval"
+        - "direct git mutation without git manager"
+    context:
+      context_pack_ref: "orchestration/context/CITY-RESOURCE-HARVEST-001.yaml"
+      concepts:
+        - MAIN_CITY
+        - ENTRY_RECOVERY
+        - ADS_DISMISSAL
+        - DEVICE_SHAKE
+        - CITY_RESOURCE_HARVEST
+      states:
+        - ENTRY
+        - MAIN_CITY
+        - STABILIZING_SCREEN
+        - SHAKING_DEVICE
+        - HARVEST_VERIFY
+        - COMPLETE
+        - UNKNOWN
+      actions:
+        - DETECT_ENTRY_STATE
+        - RECOVER_TO_MAIN_CITY
+        - DISMISS_PROMOTION_BANNERS
+        - TRIGGER_SHAKE_ACTION
+        - VERIFY_HARVEST_COMPLETE
+      landmarks: []
+      owned_files:
+        - city_harvest_task.py
+        - test_city_harvest_task.py
+      shared_components:
+        - entry_recovery.py
+        - ldplayer_adapter.py
+      adrs:
+        - ADR-0003-fail-closed-live-test-safety
+        - ADR-0005-task-programmatic-application-integration
+      safety_rules:
+        - "Invalid Entry State: If game state cannot reach MAIN_CITY via entry_recovery within max retries, fail closed immediately."
+        - "Screen Stabilization: Must verify all promotion banners / modals are dismissed before issuing shake."
+        - "Safe Shake Command: Shake action must be performed via verified adapter method without hanging or disrupting emulator state."
+      open_questions:
+        - "Best mechanism for LDPlayer shake action (ldconsole action --key call.shake vs hotkey Ctrl+6 vs ADB sensor/keyevent)."
+    approvals:
+      pending: []
+      granted: []
+    landmarks:
+      required: []
+      confirmed: []
+    shared_locks:
+      requested: []
+      granted: []
+    live_test: null
+    quality_gates:
+      implementation: PASS
+      tests: PASS
+      docs: PASS
+      application: PASS
+      git_preflight: PASS
+      integration: PENDING
+      regression: PENDING
+    evidence: []
+    doc_delta:
+      concepts: []
+      states: []
+      actions: []
+      landmarks: []
+      components: []
+      adrs: []
+      summary: ""
+    blockers: []
+    history:
+      - from_state: null
+        to_state: NEW
+        timestamp: "2026-09-25T09:25:00Z"
+        actor: aoz-manager
+        reason: "Task created from User intent"
+        trigger_message_id: null
+      - from_state: NEW
+        to_state: CONTEXT_PENDING
+        timestamp: "2026-09-25T09:25:00Z"
+        actor: aoz-manager
+        reason: "Request Task Context Pack from aoz-doc-agent"
+        trigger_message_id: "MSG-STATE-CTRL-CREATE-001"
+      - from_state: CONTEXT_PENDING
+        to_state: READY_FOR_IMPLEMENTATION
+        timestamp: "2026-09-25T11:40:00Z"
+        actor: aoz-manager
+        reason: "Transition CITY-RESOURCE-HARVEST-001 to READY_FOR_IMPLEMENTATION after Context Pack PASS"
+        trigger_message_id: "MSG-STATE-CTRL-UPDATE-002"
+      - from_state: READY_FOR_IMPLEMENTATION
+        to_state: IMPLEMENTING
+        timestamp: "2026-09-25T11:45:00Z"
+        actor: aoz-manager
+        reason: "Dispatching implementation to Worker"
+        trigger_message_id: "MSG-STATE-CTRL-UPDATE-003"
+      - from_state: IMPLEMENTING
+        to_state: DOC_REVIEW
+        timestamp: "2026-09-25T12:15:00Z"
+        actor: aoz-manager
+        reason: "Transition CITY-RESOURCE-HARVEST-001 to DOC_REVIEW following successful implementation and 100% passing tests"
+        trigger_message_id: "MSG-STATE-CTRL-UPDATE-004"
+      - from_state: DOC_REVIEW
+        to_state: APPLICATION_REVIEW
+        timestamp: "2026-09-25T12:52:00Z"
+        actor: aoz-manager
+        reason: "Transition CITY-RESOURCE-HARVEST-001 to APPLICATION_REVIEW after DOC_CHECK PASS"
+        trigger_message_id: "MSG-STATE-CTRL-UPDATE-005"
+      - from_state: APPLICATION_REVIEW
+        to_state: GIT_PREFLIGHT
+        timestamp: "2026-09-25T13:00:00Z"
+        actor: aoz-manager
+        reason: "Transition CITY-RESOURCE-HARVEST-001 to GIT_PREFLIGHT after APPLICATION_CONTRACT_RESULT PASS"
+        trigger_message_id: "MSG-STATE-CTRL-UPDATE-006"
+      - from_state: GIT_PREFLIGHT
+        to_state: READY_FOR_INTEGRATION
+        timestamp: "2026-09-25T13:25:00Z"
+        actor: aoz-manager
+        reason: "Transition CITY-RESOURCE-HARVEST-001 to READY_FOR_INTEGRATION after GIT_PREFLIGHT_RESULT PASS"
+        trigger_message_id: "MSG-STATE-CTRL-UPDATE-007"
+    application_contract:
+      affected: false
+      status: PASS
+      backward_compatible: true
 

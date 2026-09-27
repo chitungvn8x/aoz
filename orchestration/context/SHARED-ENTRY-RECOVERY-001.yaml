@@ -1,0 +1,45 @@
+schema: AOZ_CONTEXT_PACK_V1
+task_id: SHARED-ENTRY-RECOVERY-001
+title: "Universal Entry State Guard & Ads Dismissal Module"
+created_at: "2026-09-19T10:00:00Z"
+target_module: entry_recovery.py
+concepts:
+  - UNIVERSAL_ENTRY_GUARD: "Mechanism to ensure bot starts from a valid entry state (WORLD_MAP_READY or MAIN_CITY) regardless of current screen"
+  - ADS_BANNER_DISMISSAL: "Automatic detection and dismissal of promotion/advertisement banners and popups without hardcoding them as fixed landmarks"
+  - ESC_PRIORITY_RECOVERY: "Safe escalation order: try ESC first; if still blocked, fallback to top-right Close/X button detection"
+  - ENTRY_TOGGLE: "Seamless switching between MAIN_CITY and WORLD_MAP_READY via bottom-left menu toggle (20, 622)"
+  - OVER_ESC_PREVENTION: "Immediately stop ESC upon detecting MAIN_CITY or WORLD_MAP_READY to avoid triggering game exit dialog"
+states:
+  - EntryState.WORLD_MAP_READY
+  - EntryState.MAIN_CITY
+  - EntryState.UNKNOWN
+actions:
+  - EntryRecovery.detect_entry_state: "Check whether the current screen is WORLD_MAP_READY, MAIN_CITY, or UNKNOWN (implementation symbol EntryRecovery.detect_state; WORLD_MAP_READY requires the patterns/Gather frame_world_map_ready + frame_world_map_castle composite, entry_recovery.py:179)"
+  - EntryRecovery.handle_login_reward_or_modal: "Detect and claim/dismiss login-reward, congrats banners and sub-menu back-arrow pages before any ESC; allow_esc gates the ESC emission (default True) - added at a63669c"
+  - EntryRecovery.find_close_x_button: "Fallback Close X template match over patterns/Shared x1-x4 and close_x_gold/silver/white in ROI y [80, 200] x [300, 390] at threshold 0.06; click match center"
+  - EntryRecovery.toggle_entry_state: "Toggle between MAIN_CITY and WORLD_MAP_READY using bottom-left button (20, 622)"
+  - EntryRecovery.ensure_entry_state: "High-level entry point guaranteeing target entry state with bounded attempts"
+landmarks:
+  - RADAR_ICON: "Radar / search icon on WORLD_MAP_READY (34, 622)"
+  - CITY_ICON: "City / map toggle icon at bottom-left (20, 622)"
+  - CLOSE_X_BUTTONS: "Shared X icons (patterns/Shared/x1.png, x2.png, x3.png, x4.png, close_x_gold.png, close_x_silver.png, close_x_white.png) in top-right popup area"
+owned_files:
+  - entry_recovery.py
+  - test_entry_recovery.py
+  - test_entry_recovery_integration.py
+  - patterns/Shared/x1.png
+  - patterns/Shared/x2.png
+  - patterns/Shared/x3.png
+  - patterns/Shared/x4.png
+  - patterns/Shared/close_x_gold.png
+  - patterns/Shared/close_x_silver.png
+  - patterns/Shared/close_x_white.png
+dependencies:
+  - patterns/Gather/frame_main_city_map_menu.pickle
+  - patterns/Gather/frame_world_map_ready.pickle
+  - patterns/Gather/frame_world_map_castle.pickle
+safety_rules:
+  - "Never issue ESC if current state is already WORLD_MAP_READY or MAIN_CITY."
+  - "Max ESC attempts bounded (default 6) with pause between keyevents to prevent ANR or exit prompts."
+  - "Close X button detection strictly bounded to top-right modal regions (x in [310, 390], y in [90, 180])."
+  - "Fail closed (return False) if entry state cannot be achieved after max attempts."

@@ -1,0 +1,125 @@
+protocol: AOZ_TASK_STATE_V1
+schema_version: "1.0.0"
+task_id: SHARED-ENTRY-RECOVERY-001
+title: "Universal Entry State Guard & Ads Dismissal Module"
+state: COMPLETE
+resume_state: null
+priority: HIGH
+created_at: "2026-09-19T10:00:00Z"
+updated_at: "2026-09-27T04:20:28Z"
+manager: aoz-manager
+worker: aoz-monster-worker
+objective: "Implement a universal Entry State recovery module (entry_recovery.py) that detects EntryState (WORLD_MAP_READY / MAIN_CITY), safely dismisses popups/ads (login-reward / congrats / sub-menu modals handled first via handle_login_reward_or_modal, then ESC, then Close X fallback x1-x4 + close_x_gold/silver/white), toggles between City and Map via bottom-left menu, and prevents accidental exit-game popups. Since a63669c (APP-CITY-D3-ENTRY-001 MINIMAL_RETROFIT): allow_esc gates every ESC emission - allow_esc=False emits zero ESC (neutral tap at 350,400 instead), default allow_esc=True preserves existing callers."
+scope:
+  allowed:
+    - "entry_recovery.py"
+    - "test_entry_recovery.py"
+    - "test_entry_recovery_integration.py"
+    - "patterns/Shared/*"
+    - "monster_task.py"
+    - "gather_task.py"
+  forbidden:
+    - "live game interaction without user notification/agreement"
+    - "hardcoding ads banners as static landmarks"
+    - "unbounded ESC spam"
+    - "modifying ldplayer_adapter.py without authorization"
+context:
+  context_pack_ref: orchestration/context/SHARED-ENTRY-RECOVERY-001.yaml
+  concepts:
+    - UNIVERSAL_ENTRY_GUARD
+    - ADS_BANNER_DISMISSAL
+    - ESC_PRIORITY_RECOVERY
+    - ENTRY_TOGGLE
+    - OVER_ESC_PREVENTION
+  states:
+    - EntryState.WORLD_MAP_READY
+    - EntryState.MAIN_CITY
+    - EntryState.UNKNOWN
+  actions:
+    - EntryRecovery.detect_entry_state  # canonical action name; implementation symbol EntryRecovery.detect_state (entry_recovery.py:168)
+    - EntryRecovery.handle_login_reward_or_modal
+    - EntryRecovery.find_close_x_button
+    - EntryRecovery.toggle_entry_state
+    - EntryRecovery.ensure_entry_state
+  landmarks:
+    - RADAR_ICON
+    - CITY_ICON
+    - CLOSE_X_BUTTONS
+  owned_files:
+    - entry_recovery.py
+    - test_entry_recovery.py
+    - test_entry_recovery_integration.py
+quality_gates:
+  implementation: PASS
+  tests: PASS
+  docs: PASS
+  application: NOT_APPLICABLE
+  git_preflight: PASS
+  integration: PASS
+  regression: PASS
+blockers: []
+history:
+  - from_state: null
+    to_state: NEW
+    timestamp: "2026-09-19T10:00:00Z"
+    actor: aoz-manager
+    reason: "Task created based on user requirement for universal entry state checking and ads dismissal before running tasks."
+    trigger_message_id: null
+  - from_state: NEW
+    to_state: READY_FOR_IMPLEMENTATION
+    timestamp: "2026-09-19T10:02:00Z"
+    actor: aoz-manager
+    reason: "Context pack created and validated. Ready for implementation."
+    trigger_message_id: null
+  - from_state: READY_FOR_IMPLEMENTATION
+    to_state: IMPLEMENTING
+    timestamp: "2026-09-19T10:05:00Z"
+    actor: aoz-manager
+    reason: "Dispatched implementation of universal entry recovery module."
+    trigger_message_id: null
+  - from_state: IMPLEMENTING
+    to_state: VALIDATING
+    timestamp: "2026-09-19T10:40:00Z"
+    actor: aoz-manager
+    reason: "Implementation completed. 11/11 unit tests PASS, 4/4 integration tests PASS, regression tests PASS."
+    trigger_message_id: null
+  - from_state: VALIDATING
+    to_state: DOC_REVIEW
+    timestamp: "2026-09-19T10:45:00Z"
+    actor: aoz-manager
+    reason: "DOC_CHECK PASS issued. Context pack verified, concepts and API contract fully aligned."
+    trigger_message_id: null
+  - from_state: DOC_REVIEW
+    to_state: GIT_PREFLIGHT
+    timestamp: "2026-09-19T10:50:00Z"
+    actor: aoz-manager
+    reason: "Dispatched GIT_PREFLIGHT to verify clean stage and commit preparation."
+    trigger_message_id: null
+  - from_state: GIT_PREFLIGHT
+    to_state: READY_FOR_INTEGRATION
+    timestamp: "2026-09-19T10:55:00Z"
+    actor: aoz-manager
+    reason: "GIT_PREFLIGHT PASS. Commit b72de37 verified clean and conflict-free for integration/aoz."
+    trigger_message_id: null
+  - from_state: READY_FOR_INTEGRATION
+    to_state: INTEGRATING
+    timestamp: "2026-09-19T11:00:00Z"
+    actor: aoz-manager
+    reason: "User approved Option 1 (immediate merge into integration/aoz). Merging commit b72de37."
+    trigger_message_id: null
+  - from_state: INTEGRATING
+    to_state: COMPLETE
+    timestamp: "2026-09-19T11:10:00Z"
+    actor: aoz-manager
+    reason: "Merged cleanly into integration/aoz. Post-merge regression suite 100% clean (31/31 PASS). Task finalized as COMPLETE."
+    trigger_message_id: null
+  - from_state: COMPLETE
+    to_state: COMPLETE
+    timestamp: "2026-09-27T04:20:28Z"
+    actor: aoz-manager
+    reason: "Documentation reconciliation for integration/aoz a63669c (CITY D3 allow_esc MINIMAL_RETROFIT, APP-CITY-D3-ENTRY-001): actions corrected to implementation symbols detect_state / handle_login_reward_or_modal / find_close_x_button (canonical action name detect_entry_state retained), allow_esc gating added to objective, CLOSE_X file set corrected to x1-x4 + close_x_gold/silver/white, dependencies corrected to the patterns/Gather frame_world_map_ready + frame_world_map_castle composite (entry_recovery.py:179), test_entry_recovery_integration.py added to context owned_files. Documentation-only; no state transition."
+    trigger_message_id: null
+application_contract:
+  affected: false
+  status: NOT_APPLICABLE
+  backward_compatible: true

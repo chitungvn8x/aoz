@@ -1015,3 +1015,79 @@ actions:
       - "test_army_task.py:test_esc_on_detail_and_unknown"
       - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml safety_rules ESC"
 
+  DISMISS_PROMOTION_BANNERS:
+    canonical_name: DISMISS_PROMOTION_BANNERS
+    definition: >
+      Scans upper-right screen quadrant for promotional banner close buttons (Close X)
+      and clicks them to stabilize the screen at MAIN_CITY.
+    status: DRAFT
+    allowed_from_states:
+      - MAIN_CITY
+      - STABILIZING_SCREEN
+    expected_transition: MAIN_CITY
+    interaction_type: "Click on detected Close X landmark or login reward claim"
+    safety_class: REVERSIBLE_UI
+    task_owner: CityHarvestTask
+    implementation_symbols:
+      - "city_harvest_task.py: CityHarvestTask.run (step 2)"
+      - "entry_recovery.py: EntryRecovery.find_close_x_button"
+      - "entry_recovery.py: EntryRecovery.handle_login_reward_or_modal"
+    shared_dependencies:
+      - entry_recovery.EntryRecovery
+      - patterns/Shared/x1.png
+      - patterns/Shared/x2.png
+      - patterns/Shared/x3.png
+      - patterns/Shared/x4.png
+    supporting_tests:
+      - test_city_harvest_task.py
+    evidence:
+      - "city_harvest_task.py:301-360"
+      - "entry_recovery.py:202-252, 254-332"
+      - "entry_recovery.py:254-262, 325-330 allow_esc ESC-gating (D3)"
+      - "test_city_harvest_task.py:112-153"
+
+  TRIGGER_SHAKE_ACTION:
+    canonical_name: TRIGGER_SHAKE_ACTION
+    definition: >
+      Sends device shake action to the Android emulator via LDPlayer CLI or Win32 hotkey
+      to trigger full in-city resource gathering.
+    status: DRAFT
+    allowed_from_states:
+      - STABILIZING_SCREEN
+      - MAIN_CITY
+    expected_transition: HARVEST_VERIFY
+    interaction_type: "LDPlayer console action call.shake or Ctrl+6 key combination"
+    safety_class: SAFE_EMULATOR_EVENT
+    task_owner: CityHarvestTask
+    implementation_symbols:
+      - "city_harvest_task.py: CityHarvestTask._trigger_shake"
+    shared_dependencies:
+      - ldplayer_adapter.LDPlayerAdapter
+    supporting_tests:
+      - test_city_harvest_task.py
+    evidence:
+      - "city_harvest_task.py:143-248"
+      - "test_city_harvest_task.py:173-189, 291-320"
+
+  VERIFY_HARVEST_COMPLETE:
+    canonical_name: VERIFY_HARVEST_COMPLETE
+    definition: >
+      Verifies post-shake screen stability and ensures client remains in clean MAIN_CITY.
+    status: DRAFT
+    allowed_from_states:
+      - HARVEST_VERIFY
+    expected_transition: COMPLETE
+    interaction_type: "CV state detection on post-shake screenshot"
+    safety_class: SAFE_INSPECTION
+    task_owner: CityHarvestTask
+    implementation_symbols:
+      - "city_harvest_task.py: CityHarvestTask.run (step 4)"
+    shared_dependencies:
+      - entry_recovery.EntryRecovery
+    supporting_tests:
+      - test_city_harvest_task.py
+    evidence:
+      - "city_harvest_task.py:383-406"
+      - "test_city_harvest_task.py:321-340"
+
+

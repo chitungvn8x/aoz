@@ -1,0 +1,141 @@
+protocol: AOZ_TASK_STATE_V1
+schema_version: "1.0.0"
+task_id: MONSTER-LOOP-DISPATCH-001
+title: "Monster Multi-Dispatch Loop, Mobility Guard & Fleet Tracking (Slice 1: Mobility & Queue Guards)"
+state: COMPLETE
+resume_state: null
+priority: HIGH
+created_at: "2026-09-19T09:00:00Z"
+updated_at: "2026-09-19T09:40:15Z"
+manager: aoz-manager
+worker: aoz-monster-worker
+objective: "Implement robustness guards for Monster task: detect out of mobility (toast banner 'Not enough Mobility!' or formation mobility remaining < 10) and queue full popups (frame_queue_full). Safely handle both blockers by returning OUT_OF_MOBILITY or QUEUE_FULL and safely recovering via ESC to WORLD_MAP_READY."
+scope:
+  allowed:
+    - "monster_task.py"
+    - "fleet_tracker.py"
+    - "test_monster_task.py"
+    - "test_monster_mobility_queue.py"
+    - "test_fleet_tracker.py"
+    - "test_monster_loop.py"
+    - "patterns/Monster/toast_not_enough_mobility.png"
+    - "patterns/Monster/wheel_icon_exact.png"
+    - "patterns/Monster/toast_exact.png"
+    - "patterns/Monster/digit_1_more.png"
+    - "patterns/Monster/dropdown_triangle.png"
+    - "patterns/Monster/speed_up_button.png"
+  forbidden:
+    - "breaking existing single dispatch happy path"
+    - "live emulator interaction without explicit User L2 approval"
+    - "clicking to purchase mobility with Gold"
+    - "modifying ldplayer_adapter.py"
+context:
+  context_pack_ref: orchestration/context/MONSTER-LOOP-DISPATCH-001.yaml
+  concepts:
+    - OUT_OF_MOBILITY_GUARD
+    - QUEUE_FULL_GUARD
+    - FORMATION_MOBILITY_METRIC
+    - TOAST_BANNER_DETECTION
+    - SAFE_NEUTRAL_RECOVERY
+  states:
+    - MonsterGameState.WORLD_MAP_READY
+    - MonsterGameState.MONSTER_ATTACK_MENU
+    - MonsterGameState.FORMATION_SCREEN
+    - MonsterGameState.QUEUE_FULL
+    - MonsterGameState.OUT_OF_MOBILITY
+    - MonsterResult.OUT_OF_MOBILITY
+    - MonsterResult.QUEUE_FULL
+    - MonsterResult.NO_TROOPS
+  actions:
+    - MonsterTask._detect_out_of_mobility
+    - MonsterTask._detect_queue_full
+    - MonsterTask._handle_queue_full
+    - MonsterTask._handle_attack_and_march
+  landmarks:
+    - TOAST_NOT_ENOUGH_MOBILITY
+    - WHEEL_ICON
+    - QUEUE_FULL_POPUP
+    - SPEED_UP_BUTTON
+    - DROPDOWN_TRIANGLE
+  owned_files:
+    - monster_task.py
+    - fleet_tracker.py
+    - test_fleet_tracker.py
+    - test_monster_mobility_queue.py
+    - test_monster_loop.py
+quality_gates:
+  implementation: PASS
+  tests: PASS
+  docs: PASS
+  application: NOT_APPLICABLE
+  git_preflight: PASS
+  integration: PASS
+  regression: PASS
+blockers: []
+history:
+  - from_state: null
+    to_state: NEW
+    timestamp: "2026-09-19T09:00:00Z"
+    actor: aoz-manager
+    reason: "Task registered based on user requirement for Monster loop dispatch with mobility & queue guards."
+    trigger_message_id: null
+  - from_state: NEW
+    to_state: READY_FOR_IMPLEMENTATION
+    timestamp: "2026-09-19T09:02:00Z"
+    actor: aoz-manager
+    reason: "Context pack generated and verified. Ready for implementation."
+    trigger_message_id: null
+  - from_state: READY_FOR_IMPLEMENTATION
+    to_state: IMPLEMENTING
+    timestamp: "2026-09-19T09:05:00Z"
+    actor: aoz-manager
+    reason: "Dispatched implementation worker."
+    trigger_message_id: null
+  - from_state: IMPLEMENTING
+    to_state: VALIDATING
+    timestamp: "2026-09-19T09:25:00Z"
+    actor: aoz-manager
+    reason: "Worker completed all 3 slices. All offline unit test suites 100% clean (46/46 assertions PASS)."
+    trigger_message_id: null
+  - from_state: VALIDATING
+    to_state: DOC_REVIEW
+    timestamp: "2026-09-19T09:26:00Z"
+    actor: aoz-manager
+    reason: "DOC_CHECK PASS issued. Public APIs and concepts verified against Context Pack."
+    trigger_message_id: null
+  - from_state: DOC_REVIEW
+    to_state: GIT_PREFLIGHT
+    timestamp: "2026-09-19T09:27:00Z"
+    actor: aoz-manager
+    reason: "Dispatched aoz-git-manager for Git preflight and branch staging."
+    trigger_message_id: null
+  - from_state: GIT_PREFLIGHT
+    to_state: READY_FOR_INTEGRATION
+    timestamp: "2026-09-19T09:30:31Z"
+    actor: aoz-git-manager
+    reason: "GIT_PREFLIGHT PASS. Staged 11 authorized files into commit bc6c987. Ready for merge."
+    trigger_message_id: null
+  - from_state: READY_FOR_INTEGRATION
+    to_state: VALIDATING
+    timestamp: "2026-09-19T09:31:05Z"
+    actor: aoz-manager
+    reason: "User selected Option 1 (Live Validation). Executed live validation on Farm_1."
+    trigger_message_id: null
+  - from_state: VALIDATING
+    to_state: INTEGRATING
+    timestamp: "2026-09-19T09:36:00Z"
+    actor: aoz-manager
+    reason: "Live validation on Farm_1 fully PASS (Fleet 1 33% dispatched, out-of-mobility 7 < 10 detected, ESC recovery verified). Dispatched INTEGRATION_REQUEST."
+    trigger_message_id: null
+  - from_state: INTEGRATING
+    to_state: COMPLETE
+    timestamp: "2026-09-19T09:40:15Z"
+    actor: aoz-manager
+    reason: "Integrated into integration/aoz cleanly (merge commit 7cf79c4). Post-merge regression suite 100% clean (55/55 PASS). Task finalized as COMPLETE."
+    trigger_message_id: null
+application_contract:
+  affected: false
+  status: NOT_APPLICABLE
+  backward_compatible: true
+
+

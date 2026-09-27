@@ -32,6 +32,8 @@ components:
       - test_read_email_live_slice2.py
       - capture_no_troops_template.py
       - phase1_test.py
+      - city_harvest_task.py
+      - test_city_harvest_task.py
     responsibilities: >
       Low-level bridge to LDPlayer 9 Android emulator via Win32 ctypes. Discovers LDPlayer main window
       and child 'RenderWindow' (540x960 Android canvas); captures exact game area without title bar using
@@ -416,3 +418,80 @@ components:
     open_questions:
       - "Future ADR for Level reset strategy change if highlighted-level detection added."
       - "Shared-lock promotion of patterns/Army/** to SHARED_LOCK after integration."
+
+  CityHarvestTask:
+    canonical_name: CityHarvestTask
+    status: DRAFT
+    files:
+      - city_harvest_task.py
+      - test_city_harvest_task.py
+    type: DOMAIN_TASK
+    observed_owner: aoz-army-worker
+    consumers:
+      - Standalone execution runner
+      - Future Application Integration TaskRunner / GUI
+    responsibilities: >
+      Automates harvesting of all in-city produced resources (Food, Oil, Steel, Minerals).
+      Ensures entry state is MAIN_CITY; performs bounded screen stabilization dismissing promotional
+      ads, popups, and daily login reward modals without blind ESC; triggers LDPlayer device shake
+      via adapter CLI or Win32 Ctrl+6 hotkey; verifies post-shake screen stability; implements ADR-0005
+      programmatic contract (run, cancel, status, is_running, CityHarvestConfig, event callbacks).
+    shared_risk: LOW
+    modification_policy: >
+      TASK_ISOLATED: owns city_harvest_task.py and test_city_harvest_task.py; consumes entry_recovery.py
+      and ldplayer_adapter.py via public APIs without modifying shared dependencies.
+    tests:
+      - test_city_harvest_task.py
+    evidence:
+      - "city_harvest_task.py:1-456"
+      - "test_city_harvest_task.py:1-369"
+      - "orchestration/context/CITY-RESOURCE-HARVEST-001.yaml"
+      - "docs/adr/ADR-0005-task-programmatic-application-integration.md"
+    open_questions: []
+
+  EntryRecovery:
+    canonical_name: EntryRecovery
+    status: DRAFT
+    files:
+      - entry_recovery.py
+      - test_entry_recovery.py
+      - test_entry_recovery_integration.py
+    type: UTILITY_LIBRARY
+    observed_owner: aoz-monster-worker
+    consumers:
+      - adaptive_entry_guard.py
+      - army_task.py
+      - city_harvest_task.py
+      - gather_task.py
+      - monster_task.py
+      - live_validation_army.py
+      - live_validation_collection.py
+      - live_validation_full.py
+    responsibilities: >
+      Universal Entry State guard and popup/banner dismissal coordinator: detects EntryState
+      (WORLD_MAP_READY / MAIN_CITY / UNKNOWN), toggles World Map <-> Main City through the
+      bottom-left menu, claims or dismisses login-reward and congratulation modals, falls back
+      to Close X templates (patterns/Shared/x1.png - x4.png), and bounds recovery attempts.
+    shared_risk: HIGH
+    modification_policy: >
+      SHARED_LOCK: entry_recovery.py is shared under SHARED-ENTRY-RECOVERY-001; consumers use it
+      read-only through the public API. D3 (APP-CITY-D3-ENTRY-001) added the allow_esc gate:
+      allow_esc=False suppresses every ESC keyevent in handle_login_reward_or_modal and in
+      ensure_entry_state (neutral tap (350, 400) fallback instead); allow_esc=True (default)
+      preserves legacy ESC-first recovery. No change to the shared contract without L2 approval.
+    tests:
+      - test_entry_recovery.py
+      - test_entry_recovery_integration.py
+      - test_city_harvest_task.py
+    evidence:
+      - "entry_recovery.py:33-37 EntryState"
+      - "entry_recovery.py:168-200 detect_state(screenshot)"
+      - "entry_recovery.py:202-252 find_close_x_button(screenshot, threshold, roi_bounds)"
+      - "entry_recovery.py:254-332 handle_login_reward_or_modal(screenshot, allow_esc=True)"
+      - "entry_recovery.py:362-445 EntryRecovery.ensure_entry_state(..., allow_esc=True)"
+      - "entry_recovery.py:448-459 module ensure_entry_state(..., allow_esc=True)"
+      - "test_entry_recovery.py:206-280 allow_esc gating (both directions)"
+      - "test_city_harvest_task.py:341-369 D3 allow_esc contract"
+      - "a63669c fix(entry): minimal-retrofit allow_esc API alignment for CITY D3"
+    open_questions: []
+

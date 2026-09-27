@@ -223,3 +223,28 @@ aliases:
     context_or_scope: "Application-contract config_schema boolean for ArmyTask resource popup handling"
     evidence: "config/army_config.yaml default false; army_task.py: ArmyConfig.use_resources; test_army_task.py:test_config_default_false"
     notes: "Canonical term itself; Vietnamese alias is 'Su dung tai nguyen'." 
+
+  shake:
+    alias: shake
+    canonical_target: DEVICE_SHAKE
+    semantic_relation: CODE_SYMBOL
+    context_or_scope: "LDPlayer emulator shake feature / Win32 shortcut Ctrl+6"
+    evidence: "city_harvest_task.py:143-248; test_city_harvest_task.py:38-45"
+    notes: "Informal term for DEVICE_SHAKE."
+
+  city_harvest:
+    alias: city_harvest
+    canonical_target: CITY_RESOURCE_HARVEST
+    semantic_relation: CODE_SYMBOL
+    context_or_scope: "Automation workflow for gathering city resources"
+    evidence: "city_harvest_task.py:1-12; test_city_harvest_task.py:1-6"
+    notes: "Shorthand for CITY_RESOURCE_HARVEST."
+
+  thu_hoach_thanh:
+    alias: thu_hoach_thanh
+    canonical_target: CITY_RESOURCE_HARVEST
+    semantic_relation: DOMAIN_SYNONYM
+    context_or_scope: "Vietnamese domain terminology for in-city resource harvest"
+    evidence: "orchestration/context/CITY-RESOURCE-HARVEST-001.yaml:11"
+    notes: "Colloquial Vietnamese term for CITY_RESOURCE_HARVEST."
+ 

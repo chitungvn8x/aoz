@@ -17,6 +17,7 @@ states:
       - ReadEmailTask
       - QuestTask
       - MonsterTask
+      - CityHarvestTask
       - Navigator
     detection:
       method: "Template matching on bottom-left circular map button (modern tasks) or event_menu / back_arrow absence (legacy Navigator)"
@@ -32,6 +33,7 @@ states:
       - QUEST_DAILY
       - MY_INFO
       - EVENT_MENU
+      - STABILIZING_SCREEN
     false_positive_constraints: >
       Must verify presence of bottom HUD toolbar and absence of back arrow.
       Modern tasks use map_menu to prevent confusion with sub-screens.
@@ -40,11 +42,13 @@ states:
       - "read_email_task.py: ReadEmailGameState.MAIN_CITY"
       - "AOZ_QUEST/quest_task.py: QuestGameState.MAIN_CITY"
       - "monster_task.py: MonsterGameState.MAIN_CITY"
+      - "city_harvest_task.py: CityHarvestState.MAIN_CITY"
       - "aooutils/Navigator.py: frame_main_city"
     supporting_tests:
       - test_gather_task.py
       - test_read_email_task.py
       - test_quest_task.py
+      - test_city_harvest_task.py
       - navigator_flow_test.py
     evidence:
       - "gather_task.py:25, 221"
@@ -949,6 +953,7 @@ states:
     status: DRAFT
     task_owners:
       - aoz-army-worker
+      - CityHarvestTask
     detection:
       method: >
         EntryRecovery.detect_state (canonical pack action name
@@ -987,14 +992,18 @@ states:
       - "army_task.py: ArmyTask._ensure_army_entry"
       - "adaptive_entry_guard.py: create_entry_recovery"
       - "entry_recovery.py: EntryRecovery.detect_state / ensure_entry_state"
+      - "city_harvest_task.py: CityHarvestState.ENTRY"
     supporting_tests:
       - test_army_task.py
       - test_entry_recovery.py
+      - test_city_harvest_task.py
     evidence:
       - "orchestration/context/ARMY-RECRUITMENT-COLLECTION-001.yaml states.ENTRY (canonical wording)"
       - "orchestration/context/SHARED-ENTRY-RECOVERY-001.yaml UNIVERSAL_ENTRY_GUARD"
       - "army_task.py: ArmyTask._detect_state - ENTRY via EntryRecovery (MAIN_CITY / WORLD_MAP_READY)"
       - "orchestration/tasks/ARMY-RECRUITMENT-COLLECTION-001.yaml@2026-09-24"
+      - "city_harvest_task.py:26-35, 272-294"
+      - "entry_recovery.py:366, 406-412 allow_esc ESC-gating (D3 APP-CITY-D3-ENTRY-001; CityHarvestTask calls allow_esc=False)"
     open_questions: []
 
   ARMY_MENU_OPEN:
@@ -1321,28 +1330,181 @@ states:
     status: DRAFT
     task_owners:
       - aoz-army-worker
+      - CityHarvestTask
     detection:
       method: "Fail-closed when no landmark matches or facility context lost in ARMY_DETAIL_OPEN or strip not detected"
       confidence_threshold: "Any detector confidence >0.15 or missing context"
     required_landmarks: []
     valid_from:
       - ENTRY
+      - MAIN_CITY
       - ARMY_MENU_OPEN
       - ARMY_DETAIL_OPEN
       - RECRUIT_RESOURCE_POPUP
     possible_next_states:
       - ENTRY
+      - MAIN_CITY
       - ARMY_MENU_OPEN
+      - FAILED
     false_positive_constraints: >
       Never invent training; emit ERR-UNKNOWN_STATE and ESC recovery.
     implementation_symbols:
       - "army_task.py: ArmyState.UNKNOWN"
       - "army_task.py: ArmyTask._detect_state"
       - "army_task.py: ArmyErrorCode.ERR_UNKNOWN_STATE"
+      - "city_harvest_task.py: CityHarvestState.UNKNOWN"
+      - "entry_recovery.py: EntryState.UNKNOWN"
     supporting_tests:
       - test_army_task.py
+      - test_city_harvest_task.py
     evidence:
       - "army_task.py: ArmyState.UNKNOWN"
       - "test_army_task.py:test_esc_on_detail_and_unknown"
+      - "city_harvest_task.py:26-35"
+      - "entry_recovery.py:33-37"
     open_questions: []
+
+  STABILIZING_SCREEN:
+    canonical_name: STABILIZING_SCREEN
+    definition: >
+      Active cleansing state during which popups, promotional banners, and login rewards are dismissed.
+    status: DRAFT
+    task_owners:
+      - CityHarvestTask
+    detection:
+      method: "EntryRecovery.detect_state, find_close_x_button, handle_login_reward_or_modal"
+      confidence_threshold: "Template SQDIFF <= 0.12 for Close X"
+    required_landmarks: []
+    valid_from:
+      - MAIN_CITY
+    possible_next_states:
+      - SHAKING_DEVICE
+      - FAILED
+    false_positive_constraints: >
+      Bounded to max_stabilize_attempts (default 6); never sends blind ESC at MAIN_CITY.
+      Stabilization calls handle_login_reward_or_modal(..., allow_esc=False) and
+      ensure_entry_state(..., allow_esc=False) (D3), so it emits zero ESC keyevents.
+    implementation_symbols:
+      - "city_harvest_task.py: CityHarvestState.STABILIZING_SCREEN"
+    supporting_tests:
+      - test_city_harvest_task.py
+    evidence:
+      - "city_harvest_task.py:301-360"
+      - "test_city_harvest_task.py:112-153"
+    open_questions: []
+
+  SHAKING_DEVICE:
+    canonical_name: SHAKING_DEVICE
+    definition: >
+      Active emulator command execution state sending device shake gesture to LDPlayer.
+    status: DRAFT
+    task_owners:
+      - CityHarvestTask
+    detection:
+      method: "Programmatic adapter shake invocation or ldconsole action execution"
+      confidence_threshold: "Return code 0 or successful Win32 dispatch"
+    required_landmarks: []
+    valid_from:
+      - STABILIZING_SCREEN
+    possible_next_states:
+      - HARVEST_VERIFY
+      - FAILED
+    false_positive_constraints: >
+      Bounded by 10s subprocess timeout; wraps all adapter calls in try-except.
+    implementation_symbols:
+      - "city_harvest_task.py: CityHarvestState.SHAKING_DEVICE"
+    supporting_tests:
+      - test_city_harvest_task.py
+    evidence:
+      - "city_harvest_task.py:362-381"
+      - "test_city_harvest_task.py:173-189"
+    open_questions: []
+
+  HARVEST_VERIFY:
+    canonical_name: HARVEST_VERIFY
+    definition: >
+      Post-shake stabilization check ensuring harvest animations complete and city screen remains intact.
+    status: DRAFT
+    task_owners:
+      - CityHarvestTask
+    detection:
+      method: "EntryRecovery.detect_state(post_sc) == EntryState.MAIN_CITY"
+      confidence_threshold: "Template SQDIFF <= 0.15"
+    required_landmarks:
+      - MAIN_CITY_MAP_MENU
+    valid_from:
+      - SHAKING_DEVICE
+    possible_next_states:
+      - COMPLETE
+      - FAILED
+    false_positive_constraints: >
+      Screen must remain clean MAIN_CITY; fail-closed if modal or unknown state observed.
+    implementation_symbols:
+      - "city_harvest_task.py: CityHarvestState.HARVEST_VERIFY"
+    supporting_tests:
+      - test_city_harvest_task.py
+    evidence:
+      - "city_harvest_task.py:383-400"
+      - "test_city_harvest_task.py:321-340"
+    open_questions: []
+
+  COMPLETE:
+    canonical_name: COMPLETE
+    definition: >
+      Terminal success state indicating automation task reached its goal cleanly.
+    status: DRAFT
+    task_owners:
+      - CityHarvestTask
+      - aoz-army-worker
+    detection:
+      method: "Programmatic task lifecycle completion"
+      confidence_threshold: "N/A"
+    required_landmarks: []
+    valid_from:
+      - HARVEST_VERIFY
+    possible_next_states: []
+    false_positive_constraints: >
+      Terminal state; no outbound transitions.
+    implementation_symbols:
+      - "city_harvest_task.py: CityHarvestState.COMPLETE"
+      - "army_task.py: ArmyState.COMPLETE"
+    supporting_tests:
+      - test_city_harvest_task.py
+    evidence:
+      - "city_harvest_task.py:402-406"
+      - "test_city_harvest_task.py:73-89"
+    open_questions: []
+
+  FAILED:
+    canonical_name: FAILED
+    definition: >
+      Terminal error state indicating task failed closed due to safety constraint, timeout, or technical fault.
+    status: DRAFT
+    task_owners:
+      - CityHarvestTask
+      - aoz-army-worker
+    detection:
+      method: "Programmatic fail-closed fault handling"
+      confidence_threshold: "N/A"
+    required_landmarks: []
+    valid_from:
+      - ENTRY
+      - MAIN_CITY
+      - STABILIZING_SCREEN
+      - SHAKING_DEVICE
+      - HARVEST_VERIFY
+      - UNKNOWN
+    possible_next_states: []
+    false_positive_constraints: >
+      Terminal state; retains error message and telemetry for diagnostics.
+    implementation_symbols:
+      - "city_harvest_task.py: CityHarvestState.FAILED"
+      - "army_task.py: ArmyState.FAILED"
+    supporting_tests:
+      - test_city_harvest_task.py
+    evidence:
+      - "city_harvest_task.py:288-292, 408-412"
+      - "test_city_harvest_task.py:135-172"
+    open_questions: []
+
 

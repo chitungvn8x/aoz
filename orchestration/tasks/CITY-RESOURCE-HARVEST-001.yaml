@@ -1,0 +1,144 @@
+protocol: AOZ_TASK_STATE_V1
+schema_version: "1.0.0"
+task_id: CITY-RESOURCE-HARVEST-001
+title: "City Resource Harvest (Lắc thiết bị thu hoạch tài nguyên trong thành)"
+state: READY_FOR_INTEGRATION
+resume_state: null
+priority: MEDIUM
+created_at: "2026-09-25T09:25:00Z"
+updated_at: "2026-09-25T13:25:00Z"
+manager: aoz-manager
+worker: aoz-army-worker
+objective: "Triển khai task thu hoạch tài nguyên trong thành phố. Entry state: MAIN_CITY. Ổn định màn hình bằng cách kiểm tra và đóng hết các banner quảng cáo, sự kiện hoặc khuyến mãi bằng entry_recovery, sau đó thực hiện thao tác lắc thiết bị để thu hoạch tài nguyên tự động."
+scope:
+  allowed:
+    - "orchestration/tasks/CITY-RESOURCE-HARVEST-001.yaml"
+    - "orchestration/context/CITY-RESOURCE-HARVEST-001.yaml"
+    - "city_harvest_task.py"
+    - "test_city_harvest_task.py"
+    - "entry_recovery.py (read-only reference)"
+    - "ldplayer_adapter.py"
+  forbidden:
+    - "live LDPlayer/ADB interaction before implementation gates"
+    - "hardcoding unverified absolute coordinates"
+    - "modifying shared-locked components without L2 approval"
+    - "direct git mutation without git manager"
+context:
+  context_pack_ref: "orchestration/context/CITY-RESOURCE-HARVEST-001.yaml"
+  concepts:
+    - MAIN_CITY
+    - ENTRY_RECOVERY
+    - ADS_DISMISSAL
+    - DEVICE_SHAKE
+    - CITY_RESOURCE_HARVEST
+  states:
+    - ENTRY
+    - MAIN_CITY
+    - STABILIZING_SCREEN
+    - SHAKING_DEVICE
+    - HARVEST_VERIFY
+    - COMPLETE
+    - UNKNOWN
+  actions:
+    - DETECT_ENTRY_STATE
+    - RECOVER_TO_MAIN_CITY
+    - DISMISS_PROMOTION_BANNERS
+    - TRIGGER_SHAKE_ACTION
+    - VERIFY_HARVEST_COMPLETE
+  landmarks: []
+  owned_files:
+    - city_harvest_task.py
+    - test_city_harvest_task.py
+  shared_components:
+    - entry_recovery.py
+    - ldplayer_adapter.py
+  adrs:
+    - ADR-0003-fail-closed-live-test-safety
+    - ADR-0005-task-programmatic-application-integration
+  safety_rules:
+    - "Invalid Entry State: If game state cannot reach MAIN_CITY via entry_recovery within max retries, fail closed immediately."
+    - "Screen Stabilization: Must verify all promotion banners / modals are dismissed before issuing shake."
+    - "Safe Shake Command: Shake action must be performed via verified adapter method without hanging or disrupting emulator state."
+  open_questions:
+    - "Best mechanism for LDPlayer shake action (ldconsole action --key call.shake vs hotkey Ctrl+6 vs ADB sensor/keyevent)."
+approvals:
+  pending: []
+  granted: []
+landmarks:
+  required: []
+  confirmed: []
+shared_locks:
+  requested: []
+  granted: []
+live_test: null
+quality_gates:
+  implementation: PASS
+  tests: PASS
+  docs: PASS
+  application: PASS
+  git_preflight: PASS
+  integration: PENDING
+  regression: PENDING
+evidence: []
+doc_delta:
+  concepts: []
+  states: []
+  actions: []
+  landmarks: []
+  components: []
+  adrs: []
+  summary: ""
+blockers: []
+history:
+  - from_state: null
+    to_state: NEW
+    timestamp: "2026-09-25T09:25:00Z"
+    actor: aoz-manager
+    reason: "Task created from User intent"
+    trigger_message_id: null
+  - from_state: NEW
+    to_state: CONTEXT_PENDING
+    timestamp: "2026-09-25T09:25:00Z"
+    actor: aoz-manager
+    reason: "Request Task Context Pack from aoz-doc-agent"
+    trigger_message_id: "MSG-STATE-CTRL-CREATE-001"
+  - from_state: CONTEXT_PENDING
+    to_state: READY_FOR_IMPLEMENTATION
+    timestamp: "2026-09-25T11:40:00Z"
+    actor: aoz-manager
+    reason: "Transition CITY-RESOURCE-HARVEST-001 to READY_FOR_IMPLEMENTATION after Context Pack PASS"
+    trigger_message_id: "MSG-STATE-CTRL-UPDATE-002"
+  - from_state: READY_FOR_IMPLEMENTATION
+    to_state: IMPLEMENTING
+    timestamp: "2026-09-25T11:45:00Z"
+    actor: aoz-manager
+    reason: "Dispatching implementation to Worker"
+    trigger_message_id: "MSG-STATE-CTRL-UPDATE-003"
+  - from_state: IMPLEMENTING
+    to_state: DOC_REVIEW
+    timestamp: "2026-09-25T12:15:00Z"
+    actor: aoz-manager
+    reason: "Transition CITY-RESOURCE-HARVEST-001 to DOC_REVIEW following successful implementation and 100% passing tests"
+    trigger_message_id: "MSG-STATE-CTRL-UPDATE-004"
+  - from_state: DOC_REVIEW
+    to_state: APPLICATION_REVIEW
+    timestamp: "2026-09-25T12:52:00Z"
+    actor: aoz-manager
+    reason: "Transition CITY-RESOURCE-HARVEST-001 to APPLICATION_REVIEW after DOC_CHECK PASS"
+    trigger_message_id: "MSG-STATE-CTRL-UPDATE-005"
+  - from_state: APPLICATION_REVIEW
+    to_state: GIT_PREFLIGHT
+    timestamp: "2026-09-25T13:00:00Z"
+    actor: aoz-manager
+    reason: "Transition CITY-RESOURCE-HARVEST-001 to GIT_PREFLIGHT after APPLICATION_CONTRACT_RESULT PASS"
+    trigger_message_id: "MSG-STATE-CTRL-UPDATE-006"
+  - from_state: GIT_PREFLIGHT
+    to_state: READY_FOR_INTEGRATION
+    timestamp: "2026-09-25T13:25:00Z"
+    actor: aoz-manager
+    reason: "Transition CITY-RESOURCE-HARVEST-001 to READY_FOR_INTEGRATION after GIT_PREFLIGHT_RESULT PASS"
+    trigger_message_id: "MSG-STATE-CTRL-UPDATE-007"
+application_contract:
+  affected: false
+  status: PASS
+  backward_compatible: true

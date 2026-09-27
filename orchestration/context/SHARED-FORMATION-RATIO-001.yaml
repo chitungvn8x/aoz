@@ -1,0 +1,78 @@
+schema_version: "1.0.0"
+task_id: SHARED-FORMATION-RATIO-001
+context_pack_id: CTX-SHARED-FORMATION-RATIO-001
+generated_at: "2026-09-19T06:00:00Z"
+generated_by: aoz-manager
+
+task_definition:
+  title: "Shared Formation Troop Ratio Adjustment (100 / N Fleets or Full Troops)"
+  objective: "Implement a shared troop ratio adjustment module on the Formation screen (gather_formation). When fleet_count is None or <= 1, maintain default full troops behavior and click Set Out directly. When fleet_count N > 1 is configured, calculate dynamic ratio P = round(100 / remaining)% per fleet dispatch. Reusable by both MonsterTask and GatherTask."
+  owner: aoz-monster-worker
+  priority: HIGH
+
+canonical_concepts:
+  - id: FORMATION_SCREEN
+    definition: "Troop deployment screen displayed prior to march dispatch, featuring troop distribution sliders, troop ratio percentage box, hero cards, and the Set Out button."
+  - id: TROOP_RATIO_ADJUSTMENT
+    definition: "Mechanism allowing users to configure fleet troop distribution percentage either as full troops (100%) or partitioned evenly across N fleets (round(100 / N)% per fleet)."
+  - id: RATIO_INPUT_BOX
+    definition: "The percentage input field located on the bottom toolbar of the Formation Screen above the slider, bounded at x in [102, 160], y in [591, 609] (center x=131, y=600 in 400x652 coordinates), displaying '<percentage> %'."
+  - id: RATIO_SLIDER_TRACK
+    definition: "The master troop distribution slider spanning x in [43, 219], y in [619, 627], with knob position corresponding to percentage P in [0, 100]."
+  - id: FULL_TROOPS_DEFAULT
+    definition: "Default operational mode preserving backward compatibility: when fleet_count is None or <= 1, ratio adjustment is skipped entirely and Set Out is clicked immediately."
+
+states:
+  - state_name: FORMATION_SCREEN
+    detector: "GatherFrame('gather_formation') with score <= 0.15"
+    valid_successors:
+      - WORLD_MAP_READY
+      - NO_TROOPS
+
+actions:
+  - action_name: formation_ratio.calculate_fleet_ratio
+    inputs:
+      - fleet_count: Optional[int]
+      - current_fleet_index: int (default 1)
+      - remaining_fleets: Optional[int] (overrides fleet_count / current_fleet_index)
+    outputs:
+      - Optional[int]: None when remaining fleets <= 1 (full troops); int(round(100 / remaining)) clamped to [1, 100] otherwise; raises ValueError when a count is outside [1, 10]
+  - action_name: formation_ratio.apply_formation_ratio
+    inputs:
+      - adapter: LDPlayerAdapter
+      - ratio_percent: int
+      - input_center: Tuple[int, int] (default 131, 600)
+      - sleep_fn: Callable (default time.sleep)
+    outputs:
+      - bool: True if ratio successfully adjusted, False otherwise
+  - action_name: click_set_out
+    inputs:
+      - center: Tuple[int, int] (default 333, 623)
+    outputs:
+      - bool: True on click dispatch
+
+landmarks:
+  - id: FORMATION_SCREEN
+    file: "patterns/Gather/frame_gather_formation.pickle"
+    key: "ref_box"
+    verified: true
+  - id: SET_OUT_BUTTON
+    file: "patterns/Gather/frame_gather_formation.pickle"
+    key: "set_out"
+    coords: [333, 623]
+    verified: true
+  - id: RATIO_INPUT_BOX
+    file: "formation_ratio.py"
+    coords: [131, 600]
+    verified: true
+  - id: RATIO_SLIDER_TRACK
+    file: "formation_ratio.py"
+    x_range: [43, 219]
+    y_center: 624
+    verified: true
+
+constraints:
+  - "Must preserve full backward compatibility: if fleet_count is not provided or is None/1, behave identically to existing code (immediate Set Out)."
+  - "Support fleet_count in range [1, 10]; for N > 1, calculate ratio = int(round(100.0 / N))."
+  - "No unbounded loops; adhere to strict safety timeouts."
+  - "Do not execute live emulator clicks without explicit User L2 approval."
