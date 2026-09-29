@@ -216,7 +216,17 @@ class PatternLandmark:
                     return False, 1.0, (def_click_x, def_click_y)
             res = cv2.matchTemplate(region, self.pattern, cv2.TM_SQDIFF_NORMED)
             score = float(res[0][0])
-            return score <= threshold, score, (def_click_x, def_click_y)
+            if score <= threshold:
+                return True, score, (def_click_x, def_click_y)
+            if len(region.shape) == 3 and region.shape[2] == 3:
+                try:
+                    res_sw = cv2.matchTemplate(cv2.cvtColor(region, cv2.COLOR_BGR2RGB), self.pattern, cv2.TM_SQDIFF_NORMED)
+                    score_sw = float(res_sw[0][0])
+                    if score_sw <= threshold or score_sw < score:
+                        return score_sw <= threshold, score_sw, (def_click_x, def_click_y)
+                except Exception:
+                    pass
+            return False, score, (def_click_x, def_click_y)
 
         res = cv2.matchTemplate(roi, self.pattern, cv2.TM_SQDIFF_NORMED)
         min_val, _, min_loc, _ = cv2.minMaxLoc(res)
@@ -224,7 +234,24 @@ class PatternLandmark:
         matched = score <= threshold
         click_x = rx1 + min_loc[0] + tw // 2
         click_y = ry1 + min_loc[1] + th // 2
-        return matched, score, (click_x, click_y)
+        if matched:
+            return True, score, (click_x, click_y)
+
+        # Dual-color resilience fallback
+        if len(roi.shape) == 3 and roi.shape[2] == 3:
+            try:
+                roi_sw = cv2.cvtColor(roi, cv2.COLOR_BGR2RGB)
+                res_sw = cv2.matchTemplate(roi_sw, self.pattern, cv2.TM_SQDIFF_NORMED)
+                min_val_sw, _, min_loc_sw, _ = cv2.minMaxLoc(res_sw)
+                score_sw = float(min_val_sw)
+                if score_sw <= threshold or score_sw < score:
+                    click_x_sw = rx1 + min_loc_sw[0] + tw // 2
+                    click_y_sw = ry1 + min_loc_sw[1] + th // 2
+                    return score_sw <= threshold, score_sw, (click_x_sw, click_y_sw)
+            except Exception:
+                pass
+
+        return False, score, (click_x, click_y)
 
 
 class CommanderSkillTask:
@@ -714,12 +741,12 @@ class CommanderSkillTask:
             if img is not None:
                 return img
         if self.adapter is not None:
-            if hasattr(self.adapter, "capture_screenshot"):
-                return self.adapter.capture_screenshot()
-            if hasattr(self.adapter, "screencap"):
-                return self.adapter.screencap()
-            if hasattr(self.adapter, "capture"):
-                return self.adapter.capture()
+            for method in ("capture_game_area", "capture", "capture_screenshot", "screencap"):
+                fn = getattr(self.adapter, method, None)
+                if callable(fn):
+                    img = fn()
+                    if img is not None:
+                        return img
         return None
 
     def _click(self, x: int, y: int) -> None:
@@ -758,12 +785,19 @@ class CommanderSkillTask:
             crop = screenshot[top_y:top_y + th, left_x:left_x + tw]
             if crop.shape[0] >= 15 and crop.shape[1] >= 35:
                 badge_roi = crop[0:15, 25:crop.shape[1]]
-                # Red in BGR: B < 100, G < 100, R > 150
-                red_pixels = np.sum(
+                # Red in BGR (ch2=R, ch1=G, ch0=B)
+                red_bgr = int(np.sum(
                     (badge_roi[:, :, 2] > 150) &
                     (badge_roi[:, :, 1] < 100) &
                     (badge_roi[:, :, 0] < 100)
-                )
+                ))
+                # Red in RGB (ch0=R, ch1=G, ch2=B)
+                red_rgb = int(np.sum(
+                    (badge_roi[:, :, 0] > 150) &
+                    (badge_roi[:, :, 1] < 100) &
+                    (badge_roi[:, :, 2] < 100)
+                ))
+                red_pixels = max(red_bgr, red_rgb)
                 if red_pixels < 3:
                     # Missing red dot -> on cooldown
                     return False, score, (cx, cy)
