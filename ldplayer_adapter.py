@@ -96,6 +96,39 @@ class LDPlayerAdapter(EmulatorAdapter):
                 self._ldconsole_path = found
                 return self._ldconsole_path
 
+        # 5. Common installation directories
+        candidates = [
+            r"D:\LDPlayer\LDPlayer9\ldconsole.exe",
+            r"C:\LDPlayer\LDPlayer9\ldconsole.exe",
+            r"D:\leidian\LDPlayer9\ldconsole.exe",
+            r"C:\leidian\LDPlayer9\ldconsole.exe",
+            r"D:\leidian\LDPlayer4.0\ldconsole.exe",
+            r"C:\leidian\LDPlayer4.0\ldconsole.exe",
+            r"E:\LDPlayer\LDPlayer9\ldconsole.exe",
+            r"E:\leidian\LDPlayer9\ldconsole.exe",
+        ]
+        for c in candidates:
+            if os.path.isfile(c):
+                self._ldconsole_path = c
+                return self._ldconsole_path
+
+        # 6. Windows Registry lookup
+        try:
+            import winreg
+            for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                for sub in (r"Software\XuanZhi\LDPlayer9", r"Software\leidian\LDPlayer9", r"SOFTWARE\WOW6432Node\XuanZhi\LDPlayer9"):
+                    try:
+                        with winreg.OpenKey(root, sub) as key:
+                            install_dir, _ = winreg.QueryValueEx(key, "InstallDir")
+                            c = os.path.join(install_dir, "ldconsole.exe")
+                            if os.path.isfile(c):
+                                self._ldconsole_path = c
+                                return self._ldconsole_path
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
         raise FileNotFoundError(
             "Cannot find ldconsole.exe. "
             "Set LDPLAYER_CONSOLE env var to the full path, "
@@ -286,15 +319,17 @@ class LDPlayerAdapter(EmulatorAdapter):
         self._run_android_shell(f"input text {escaped}")
 
     def android_keyevent(self, keycode) -> None:
-        """Send a keyevent via ADB.
-
-        Issues: input keyevent <keycode>
-
-        Args:
-            keycode: Android keycode (int or string, e.g. 66 for KEYCODE_ENTER)
-        """
+        """Send a keyevent via ADB, falling back to Win32 send_key if ldconsole unavailable."""
         keycode = int(keycode)
-        self._run_android_shell(f"input keyevent {keycode}")
+        try:
+            self._run_android_shell(f"input keyevent {keycode}")
+        except Exception:
+            if keycode == 4 and hasattr(self, "send_key"):
+                self.send_key("{ESC}")
+            elif keycode == 66 and hasattr(self, "send_key"):
+                self.send_key("{ENTER}")
+            else:
+                raise
 
     def connect(self) -> None:
         import ctypes
@@ -449,6 +484,14 @@ class LDPlayerAdapter(EmulatorAdapter):
         ctypes.windll.user32.ReleaseDC(target_hwnd, hwndDC)
 
         return img
+
+    def capture_screenshot(self) -> np.ndarray:
+        """Capture game area as BGR numpy array (alias for capture_game_area)."""
+        return self.capture_game_area()
+
+    def screencap(self) -> np.ndarray:
+        """Alias for capture_screenshot / capture_game_area."""
+        return self.capture_game_area()
 
     def capture_with_debug(self) -> tuple:
         """Chup full window + game area, luu debug files, in thong tin.

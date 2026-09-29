@@ -176,6 +176,11 @@ class BioExplorationConfig:
     tier_threshold: float = 0.25
     pattern_dir: str = "patterns/NewTasks"
     timeout_s: float = 60.0
+    max_rounds: Optional[int] = None
+
+    def __post_init__(self):
+        if self.max_rounds is not None:
+            self.max_exploration_rounds = self.max_rounds
 
 
 @dataclass
@@ -678,6 +683,19 @@ class BioExplorationTask:
         if hasattr(self.adapter, "click"):
             self.adapter.click(cx, cy)
 
+    def _click(self, x: int, y: int) -> None:
+        """Click at specific coordinates via adapter."""
+        if self.adapter is not None and hasattr(self.adapter, "click"):
+            self.adapter.click(int(x), int(y))
+
+    def _swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 500) -> None:
+        """Swipe on screen via adapter if available."""
+        if self.adapter is not None and hasattr(self.adapter, "swipe"):
+            try:
+                self.adapter.swipe(int(x1), int(y1), int(x2), int(y2), duration_ms=duration_ms)
+            except TypeError:
+                self.adapter.swipe(int(x1), int(y1), int(x2), int(y2))
+
     def _press_esc(self) -> None:
         """Send a single ESC keyevent safely."""
         if self.entry_recovery is not None and hasattr(self.entry_recovery, "press_esc"):
@@ -688,6 +706,31 @@ class BioExplorationTask:
                 self.adapter.android_keyevent(4)
             elif hasattr(self.adapter, "send_key"):
                 self.adapter.send_key("{ESC}")
+
+    def _close_exploration_panel(self) -> None:
+        """Close exploration panel using top-right close 'X' button with ESC fallback."""
+        w, h = 400, 652
+        screenshot = self._capture()
+        if screenshot is not None and len(screenshot.shape) >= 2:
+            h, w = screenshot.shape[:2]
+
+        # 1. Tap close 'X' at top-right of panel (x~87.5%, y~11.7%)
+        self._click(int(0.875 * w), int(0.1165 * h))
+        self.sleep_fn(0.8)
+
+        # 2. Check if panel is still open; if so, send ESC
+        screenshot = self._capture()
+        has_title, _ = self._detect_pattern("title_bio_exploration", screenshot)
+        if has_title:
+            self._press_esc()
+            self.sleep_fn(0.8)
+
+        # 3. Dismiss any modal/dialog close 'X' if found
+        if self.entry_recovery is not None:
+            close_btn = self.entry_recovery.find_close_x_button(screenshot)
+            if close_btn:
+                self.entry_recovery.click(close_btn[0], close_btn[1])
+                self.sleep_fn(0.8)
 
     def _match_box(
         self,
@@ -720,7 +763,17 @@ class BioExplorationTask:
         try:
             res = cv2.matchTemplate(region, pattern, cv2.TM_SQDIFF_NORMED)
             score = float(cv2.minMaxLoc(res)[0])
-            return score <= threshold, score
+            if score <= threshold:
+                return True, score
+
+            # Dual-color resilience fallback if adapter returns RGB stream
+            if len(region.shape) == 3 and region.shape[2] == 3:
+                res_sw = cv2.matchTemplate(cv2.cvtColor(region, cv2.COLOR_BGR2RGB), pattern, cv2.TM_SQDIFF_NORMED)
+                score_sw = float(cv2.minMaxLoc(res_sw)[0])
+                if score_sw <= threshold or score_sw < score:
+                    return score_sw <= threshold, score_sw
+
+            return False, score
         except Exception:
             return False, 1.0
 
@@ -739,13 +792,97 @@ class BioExplorationTask:
         th = threshold if threshold is not None else self.config.threshold
         return self._match_box(screenshot, pat.image, pat.ref_box, threshold=th)
 
+    def _find_floating_radar(
+        self,
+        screenshot: Optional[np.ndarray],
+        threshold: Optional[float] = None,
+    ) -> Tuple[bool, float, Optional[Tuple[int, int]]]:
+        """
+        Locate floating radar on Biochemical Lab anywhere in the city.
+        1. Checks _detect_pattern first (for backward-compatibility with fixed ref_box & test mocks).
+        2. Falls back to sliding city search [y: 15%..89%, x: 5%..95%] with:
+           - Circular masking to eliminate background terrain/building interference.
+           - Dual-color resilience (BGR and RGB streams) picking the global optimal match.
+           - Animation-tolerant threshold (default 0.25).
+        Returns: (detected: bool, score: float, click_coords: Optional[Tuple[int, int]])
+        """
+        if screenshot is None or "icon_bio_radar_floating" not in self.patterns:
+            return False, 1.0, None
+
+        # 1. Try _detect_pattern first
+        has_pat, score = self._detect_pattern("icon_bio_radar_floating", screenshot, threshold=threshold)
+        pat = self.patterns["icon_bio_radar_floating"]
+        w, h = 400, 652
+        if screenshot is not None and len(screenshot.shape) >= 2:
+            h, w = screenshot.shape[:2]
+
+        if has_pat and pat.ref_box is not None:
+            cx = int((pat.ref_box[0][0] + pat.ref_box[1][0]) / 2.0 * w)
+            cy = int((pat.ref_box[0][1] + pat.ref_box[1][1]) / 2.0 * h)
+            return True, score, (cx, cy)
+
+        # 2. Broad city scan [y: 15%..89%, x: 5%..95%]
+        if pat.image is None or not _HAS_CV2:
+            return False, 1.0, None
+
+        th = threshold if threshold is not None else 0.25
+        ph, pw = pat.image.shape[:2]
+
+        cy1, cy2 = max(0, int(0.15 * h)), min(h, int(0.89 * h))
+        cx1, cx2 = max(0, int(0.05 * w)), min(w, int(0.95 * w))
+        city_roi = screenshot[cy1:cy2, cx1:cx2]
+
+        if city_roi.shape[0] < ph or city_roi.shape[1] < pw:
+            return False, 1.0, None
+
+        # Create circular mask to ignore corner background pixels around the radar
+        mask = np.zeros((ph, pw), dtype=np.uint8)
+        cv2.circle(mask, (pw // 2, ph // 2), min(pw, ph) // 2 - 2, 255, -1)
+
+        # Evaluate both original and swapped color streams
+        streams = [city_roi]
+        if len(city_roi.shape) == 3 and city_roi.shape[2] == 3:
+            streams.append(cv2.cvtColor(city_roi, cv2.COLOR_BGR2RGB))
+
+        candidates = []
+        for roi in streams:
+            # Masked match (focusing strictly on the circular radar icon, ignoring background)
+            try:
+                res_m = cv2.matchTemplate(roi, pat.image, cv2.TM_SQDIFF_NORMED, mask=mask)
+                min_val_m, _, min_loc_m, _ = cv2.minMaxLoc(res_m)
+                candidates.append((float(min_val_m), cx1 + min_loc_m[0] + pw // 2, cy1 + min_loc_m[1] + ph // 2))
+            except Exception:
+                pass
+
+            # Standard match
+            try:
+                res = cv2.matchTemplate(roi, pat.image, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                candidates.append((float(min_val), cx1 + min_loc[0] + pw // 2, cy1 + min_loc[1] + ph // 2))
+            except Exception:
+                pass
+
+        if not candidates:
+            return False, 1.0, None
+
+        candidates.sort(key=lambda c: c[0])
+        best_score, best_x, best_y = candidates[0]
+        if best_score <= th:
+            return True, best_score, (best_x, best_y)
+
+        return False, best_score, None
+
     def _detect_slot_tier(
         self,
         screenshot: np.ndarray,
         slot_idx: int,
     ) -> Tuple[str, float]:
         """
-        Evaluate mission tier in given slot (0, 1, 2) by matching against Purple, Blue, Green templates.
+        Evaluate mission tier in given slot (0, 1, 2) by combining:
+        1. Direct template matching on primary item box (for exact matches & test mocks).
+        2. Multi-item scan across the mission row (x: 11%..55%) detecting Purple/Blue/Green items.
+        3. Color/Hue profile analysis (HSV) to recognize Purple (Hue 122..165), Blue (Hue 92..122), Green (Hue 35..88)
+           even if the internal material icon graphic differs from the single template chip.
         Returns: (tier_name, match_score)
         """
         if not _HAS_CV2 or screenshot is None or slot_idx < 0 or slot_idx >= len(self.SLOT_TIER_BOXES):
@@ -761,6 +898,7 @@ class BioExplorationTask:
         best_tier = self.TIER_UNKNOWN
         best_score = 1.0
 
+        # 1. Primary template match on primary tier box
         for tier_name, pat_name in tier_patterns:
             pat = self.patterns.get(pat_name)
             if pat is not None and pat.image is not None:
@@ -768,6 +906,51 @@ class BioExplorationTask:
                 if score < best_score:
                     best_score = score
                     best_tier = tier_name
+
+        if best_tier in (self.TIER_PURPLE, self.TIER_BLUE, self.TIER_GREEN) and best_score <= self.config.tier_threshold:
+            return best_tier, best_score
+
+        # 2. Text title / badge area color analysis (above items, y: [y1_box - 0.045 .. y1_box], x: [0.13 .. 0.70])
+        h, w = screenshot.shape[:2]
+        (x1_box, y1_box), (x2_box, y2_box) = box
+        ty1 = max(0, int((y1_box - 0.045) * h))
+        ty2 = max(0, int(y1_box * h))
+        tx1 = max(0, int(0.13 * w))
+        tx2 = min(w, int(0.70 * w))
+        text_crop = screenshot[ty1:ty2, tx1:tx2]
+        if text_crop.size > 0:
+            hsv_t = cv2.cvtColor(text_crop, cv2.COLOR_BGR2HSV)
+            mask_t = (hsv_t[:, :, 1] > 50) & (hsv_t[:, :, 2] > 50)
+            if np.sum(mask_t) >= 50:
+                hues_t = hsv_t[:, :, 0][mask_t]
+                t_p = int(np.sum((hues_t >= 122) & (hues_t <= 165)))
+                t_b = int(np.sum((hues_t >= 92) & (hues_t <= 122)))
+                t_g = int(np.sum((hues_t >= 35) & (hues_t <= 88)))
+
+                if t_p >= 200 and t_p > t_b:
+                    return self.TIER_PURPLE, 0.05
+                if t_b >= 300 and t_b > t_p:
+                    return self.TIER_BLUE, 0.10
+                if t_g >= 250:
+                    return self.TIER_GREEN, 0.15
+
+        # 3. Color/Hue analysis on primary tier item box (column 1, x: 13%..24.5%)
+        crop = screenshot[max(0, int(y1_box * h)):min(h, int(y2_box * h)), max(0, int(x1_box * w)):min(w, int(x2_box * w))]
+        if crop.size > 0:
+            hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+            sat_mask = (hsv[:, :, 1] > 50) & (hsv[:, :, 2] > 50)
+            if np.sum(sat_mask) >= 50:
+                hues = hsv[:, :, 0][sat_mask]
+                n_p = int(np.sum((hues >= 122) & (hues <= 165)))
+                n_b = int(np.sum((hues >= 92) & (hues <= 122)))
+                n_g = int(np.sum((hues >= 35) & (hues <= 88)))
+
+                if n_p >= 150 and n_p > n_b:
+                    return self.TIER_PURPLE, 0.05
+                if n_b >= 250 and n_b > n_p:
+                    return self.TIER_BLUE, 0.10
+                if n_g >= 250:
+                    return self.TIER_GREEN, 0.15
 
         if best_score <= self.config.tier_threshold:
             return best_tier, best_score
@@ -785,7 +968,8 @@ class BioExplorationTask:
         if pat is None or pat.image is None:
             return True
         box = self.SLOT_EXPLORE_BOXES[slot_idx]
-        is_match, _ = self._match_box(screenshot, pat.image, box, threshold=self.config.threshold)
+        th = max(self.config.threshold, 0.22)
+        is_match, _ = self._match_box(screenshot, pat.image, box, threshold=th)
         return is_match
 
     # -- Execution Orchestration --------------------------------------------
@@ -844,10 +1028,22 @@ class BioExplorationTask:
         self._set_state(BioExplorationState.LOCATING_BIO_BUILDING)
         self._update_progress("LOCATING_BIO_BUILDING", "Scanning for floating radar on Biochemical Lab")
 
+        w, h = 400, 652
         screenshot = self._capture()
-        has_radar, radar_score = self._detect_pattern("icon_bio_radar_floating", screenshot)
+        if screenshot is not None and len(screenshot.shape) >= 2:
+            h, w = screenshot.shape[:2]
 
+        has_radar, radar_score, radar_coords = self._find_floating_radar(screenshot)
+
+        # If not found on initial screen, perform a gentle swipe up to reveal lower city buildings
         if not has_radar:
+            self._update_progress("LOCATING_BIO_BUILDING", "Radar not visible; gently swiping up to reveal lower buildings")
+            self._swipe(int(0.5 * w), int(0.70 * h), int(0.5 * w), int(0.42 * h), duration_ms=450)
+            self.sleep_fn(1.0)
+            screenshot = self._capture()
+            has_radar, radar_score, radar_coords = self._find_floating_radar(screenshot)
+
+        if not has_radar or radar_coords is None:
             # Safe completion: no exploration available currently
             self._update_progress("COMPLETE", "No floating radar found; exploration is not available")
             self._result = BioExplorationResult.NO_EXPLORATION_AVAILABLE
@@ -855,8 +1051,7 @@ class BioExplorationTask:
             return self._result
 
         # Radar found -> Click to open exploration panel
-        pat_radar = self.patterns["icon_bio_radar_floating"]
-        self._click_box(pat_radar.ref_box, screenshot)
+        self._click(radar_coords[0], radar_coords[1])
         self.sleep_fn(self.config.post_click_delay_s)
 
         if self._cancelled:
@@ -915,8 +1110,9 @@ class BioExplorationTask:
             selected_slot = None
             selected_tier = None
 
-            # Sub-loop for refreshing missions
-            for refresh_attempt in range(self.config.max_refresh_attempts + 1):
+            # Sub-loop for refreshing missions (up to max_refresh_attempts)
+            refreshes_used = 0
+            while True:
                 if self._cancelled:
                     self._result = BioExplorationResult.CANCELLED
                     return self._result
@@ -938,49 +1134,92 @@ class BioExplorationTask:
                     })
 
                 explorable_slots = [s for s in slot_evals if s["explorable"]]
+                eval_details = ", ".join([f"Slot {s['slot']}:{s['tier']}({'rảnh' if s['explorable'] else 'bận'})" for s in slot_evals])
+                self._update_progress(
+                    "EVALUATING_TIERS",
+                    f"Lượt {round_idx + 1}/{self.config.max_exploration_rounds} [Refresh {refreshes_used}/{self.config.max_refresh_attempts}]: {eval_details}",
+                )
+
                 if not explorable_slots:
-                    # No slots can be explored
+                    # No slots can be explored (e.g. exploration queue is busy)
+                    self._update_progress(
+                        "EVALUATING_TIERS",
+                        f"Không còn vị trí khả dụng để thăm dò (hàng đợi bận hoặc đã xuất phát). Đã hoàn thành {rounds_completed} lượt.",
+                    )
                     break
 
-                # Priority 1: Purple (Tím) -> Select immediately
+                # 1. PRIORITY 1: Purple (Tím) -> Select immediately, NO refresh!
                 purple_candidates = [s for s in explorable_slots if s["tier"] == self.TIER_PURPLE]
                 if purple_candidates:
                     selected_slot = purple_candidates[0]["slot"]
                     selected_tier = self.TIER_PURPLE
+                    self._update_progress(
+                        "EVALUATING_TIERS",
+                        f"Tìm thấy nhóm Tím tại Slot {selected_slot} -> Ưu tiên chọn ngay không cần làm mới!",
+                    )
                     break
 
-                # No Purple: Check if free refresh is available ('Miễn phí')
-                has_free_refresh, _ = self._detect_pattern("btn_bio_refresh_free", screenshot)
-                if has_free_refresh and refresh_attempt < self.config.max_refresh_attempts:
-                    # Refreshing strictly free
-                    self._set_state(BioExplorationState.REFRESHING_FREE)
-                    self._update_progress(
-                        "REFRESHING_FREE",
-                        f"Free refresh attempt {refresh_attempt + 1}: Clicking free refresh button",
-                    )
-                    pat_refresh = self.patterns["btn_bio_refresh_free"]
-                    self._click_box(pat_refresh.ref_box, screenshot)
-                    self.sleep_fn(self.config.post_click_delay_s)
-                    self._set_state(BioExplorationState.EVALUATING_TIERS)
-                    continue
+                # 2. NO PURPLE -> Try to Refresh if attempts remain
+                if refreshes_used < self.config.max_refresh_attempts:
+                    # Check if free refresh button is present (with short settle wait if needed)
+                    has_free_refresh, _ = self._detect_pattern("btn_bio_refresh_free", screenshot)
+                    if not has_free_refresh:
+                        # Allow animation to settle: retry check up to 2 times
+                        for _ in range(2):
+                            self.sleep_fn(0.5)
+                            screenshot = self._capture()
+                            has_free_refresh, _ = self._detect_pattern("btn_bio_refresh_free", screenshot)
+                            if has_free_refresh:
+                                break
+
+                    if has_free_refresh:
+                        self._set_state(BioExplorationState.REFRESHING_FREE)
+                        self._update_progress(
+                            "REFRESHING_FREE",
+                            f"Chưa có nhóm Tím, bấm làm mới miễn phí lần {refreshes_used + 1}/{self.config.max_refresh_attempts}",
+                        )
+                        pat_refresh = self.patterns["btn_bio_refresh_free"]
+                        self._click_box(pat_refresh.ref_box, screenshot)
+                        refreshes_used += 1
+                        # Wait for cards flip animation to finish
+                        self.sleep_fn(1.8)
+                        self._set_state(BioExplorationState.EVALUATING_TIERS)
+                        continue
+                    else:
+                        self._update_progress(
+                            "EVALUATING_TIERS",
+                            f"Nút làm mới không còn 'Miễn phí' (bảo vệ an toàn, không tiêu vàng/kim cương). Dừng làm mới sau {refreshes_used} lần.",
+                        )
                 else:
-                    # STRICT SAFETY RULE: DO NOT click refresh if not free (never spend gold/diamonds)
-                    # Fallback to highest available tier: Blue > Green > first explorable
-                    explorable_slots.sort(key=lambda s: s["rank"], reverse=True)
-                    best_slot = explorable_slots[0]
-                    selected_slot = best_slot["slot"]
-                    selected_tier = best_slot["tier"]
-                    break
+                    self._update_progress(
+                        "EVALUATING_TIERS",
+                        f"Đã sử dụng hết {self.config.max_refresh_attempts} lần làm mới miễn phí mà chưa có Tím.",
+                    )
+
+                # 3. FALLBACK: Refreshes exhausted or no free refresh -> Blue > Green
+                explorable_slots.sort(key=lambda s: s["rank"], reverse=True)
+                best_slot = explorable_slots[0]
+                selected_slot = best_slot["slot"]
+                selected_tier = best_slot["tier"]
+                self._update_progress(
+                    "EVALUATING_TIERS",
+                    f"Chọn nhóm phẩm chất cao nhất hiện có: Slot {selected_slot} ({selected_tier})",
+                )
+                break
 
             if selected_slot is None:
                 # No slot available to dispatch
+                self._update_progress(
+                    "EVALUATING_TIERS",
+                    f"Không có vị trí phù hợp để xuất phát. Đã hoàn thành {rounds_completed} lượt.",
+                )
                 break
 
             # Dispatch chosen slot
             self._set_state(BioExplorationState.DISPATCHING_EXPLORE)
             self._update_progress(
                 "DISPATCHING_EXPLORE",
-                f"Dispatching exploration on slot {selected_slot} (Tier: {selected_tier})",
+                f"Lượt {round_idx + 1}: Xuất phát thăm dò Slot {selected_slot} (Phẩm chất: {selected_tier})",
             )
 
             box_explore = self.SLOT_EXPLORE_BOXES[selected_slot]
@@ -994,15 +1233,14 @@ class BioExplorationTask:
             # Mining animation and reward claiming
             screenshot = self._capture()
             has_mining, _ = self._detect_pattern("title_bio_mining", screenshot)
-
-            # Wait for mining animation (prompt: "chờ 2.0s animation")
-            self.sleep_fn(self.config.mining_animation_delay_s)
+            if has_mining:
+                self.sleep_fn(self.config.mining_animation_delay_s)
 
             # Claim reward
             screenshot = self._capture()
-            self._detect_pattern("btn_bio_claim_reward", screenshot)
+            has_claim, _ = self._detect_pattern("btn_bio_claim_reward", screenshot)
             pat_claim = self.patterns.get("btn_bio_claim_reward")
-            if pat_claim is not None:
+            if pat_claim is not None and (has_claim or has_mining or pat_claim.image is None):
                 self._click_box(pat_claim.ref_box, screenshot)
                 self.sleep_fn(self.config.post_click_delay_s)
 
@@ -1020,14 +1258,33 @@ class BioExplorationTask:
 
             rounds_completed += 1
 
+            # Prepare for next round if not reached max_exploration_rounds
+            if round_idx + 1 < self.config.max_exploration_rounds:
+                self.sleep_fn(1.0)
+                screenshot = self._capture()
+                has_title, _ = self._detect_pattern("title_bio_exploration", screenshot)
+                if not has_title:
+                    # Dismiss any residual overlay/modal to restore exploration panel
+                    self._press_esc()
+                    self.sleep_fn(0.8)
+
         # 6. CLOSING PANEL & RECOVERING TO MAIN_CITY
         self._set_state(BioExplorationState.CLOSING_PANEL)
-        self._update_progress("CLOSING_PANEL", "Closing exploration panel via ESC and restoring MAIN_CITY")
+        self._update_progress("CLOSING_PANEL", "Closing exploration panel and restoring MAIN_CITY")
 
-        self._press_esc()
+        self._close_exploration_panel()
         self.sleep_fn(1.0)
 
         ok, entry_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+        if not ok or entry_state != EntryState.MAIN_CITY:
+            # Fallback retry with Close X, ESC, and popup dismissal
+            self._close_exploration_panel()
+            self._press_esc()
+            self.sleep_fn(0.8)
+            if hasattr(self.entry_recovery, "dismiss_all_popups"):
+                self.entry_recovery.dismiss_all_popups(max_attempts=2)
+            ok, entry_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+
         if not ok or entry_state != EntryState.MAIN_CITY:
             self._error = "Failed to restore MAIN_CITY entry state after closing panel"
             self._result = BioExplorationResult.ENTRY_RECOVERY_FAILED
