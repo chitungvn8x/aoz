@@ -64,8 +64,8 @@ class TestEntryRecovery(unittest.TestCase):
         self.assertEqual(state, EntryState.WORLD_MAP_READY)
         self.assertAlmostEqual(score, 0.02)
 
-    def test_detect_state_main_city_via_castle_absence(self):
-        """Radar detected but castle missing -> MAIN_CITY (radar circle on city screen)."""
+    def test_detect_state_world_map_panned_castle_missing(self):
+        """Radar detected but castle missing -> WORLD_MAP_READY (camera panned away from castle)."""
         mock_radar = MagicMock()
         mock_radar.detect.return_value = (True, 0.04)
         mock_castle = MagicMock()
@@ -77,7 +77,7 @@ class TestEntryRecovery(unittest.TestCase):
         dummy_img = np.zeros((652, 400, 3), dtype=np.uint8)
         state, score = self.recovery.detect_state(dummy_img)
 
-        self.assertEqual(state, EntryState.MAIN_CITY)
+        self.assertEqual(state, EntryState.WORLD_MAP_READY)
 
     def test_detect_state_main_city_via_menu(self):
         """Radar missing, but main_city_map_menu detected -> MAIN_CITY."""
@@ -139,7 +139,7 @@ class TestEntryRecovery(unittest.TestCase):
         self.assertEqual(len(self.adapter.keyevents), 0)
 
     def test_ensure_entry_toggle_from_main_city(self):
-        """If starting at MAIN_CITY and target is WORLD_MAP_READY, clicks (20, 622) and toggles."""
+        """If starting at MAIN_CITY and target is WORLD_MAP_READY, clicks (45, 620) and toggles."""
         states = [
             EntryState.MAIN_CITY,        # initial check
             EntryState.WORLD_MAP_READY,  # after click toggle
@@ -151,11 +151,22 @@ class TestEntryRecovery(unittest.TestCase):
 
         self.assertTrue(success)
         self.assertEqual(final_state, EntryState.WORLD_MAP_READY)
-        self.assertIn((20, 622), self.adapter.clicks)
+        self.assertIn((45, 620), self.adapter.clicks)
         self.assertEqual(len(self.adapter.keyevents), 0)  # No ESC needed
 
-    def test_ensure_entry_from_unknown_via_esc(self):
-        """If starting at UNKNOWN, sends ESC once, reaches WORLD_MAP_READY, stops ESC."""
+    def test_capture_screenshot_supports_capture_game_area(self):
+        """Verify capture_screenshot works when adapter only provides capture_game_area."""
+        dummy_adapter = MagicMock()
+        dummy_img = np.zeros((652, 400, 3), dtype=np.uint8)
+        dummy_adapter.capture_game_area.return_value = dummy_img
+
+        rec = EntryRecovery(adapter=dummy_adapter, pattern_dir="patterns", sleep_fn=lambda _: None)
+        sc = rec.capture_screenshot()
+        self.assertIsNotNone(sc)
+        dummy_adapter.capture_game_area.assert_called_once()
+
+    def test_ensure_entry_from_unknown_via_esc_when_allowed(self):
+        """If starting at UNKNOWN and allow_esc=True, sends ESC once, reaches WORLD_MAP_READY."""
         states = [
             EntryState.UNKNOWN,          # initial check
             EntryState.WORLD_MAP_READY,  # after 1 ESC
@@ -163,43 +174,121 @@ class TestEntryRecovery(unittest.TestCase):
         self.recovery.detect_state = MagicMock(side_effect=[(st, 0.01) for st in states])
         self.recovery.capture_screenshot = MagicMock(return_value=np.zeros((652, 400, 3)))
 
-        success, final_state = self.recovery.ensure_entry_state(EntryState.WORLD_MAP_READY)
+        success, final_state = self.recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, allow_esc=True)
 
         self.assertTrue(success)
         self.assertEqual(final_state, EntryState.WORLD_MAP_READY)
         self.assertEqual(self.adapter.keyevents, [4])  # exactly 1 ESC
         self.assertEqual(len(self.adapter.clicks), 0)
 
-    def test_ensure_entry_from_ads_via_close_x_fallback(self):
-        """If ESC fails to dismiss ads, clicks detected Close X button to recover."""
+    def test_ensure_entry_from_ads_via_close_x_no_esc(self):
+        """If ads banner present, clicks Close X immediately without sending ESC."""
         states = [
             EntryState.UNKNOWN,          # initial check
-            EntryState.UNKNOWN,          # after ESC (ads still up)
             EntryState.WORLD_MAP_READY,  # after Close X clicked
         ]
         self.recovery.detect_state = MagicMock(side_effect=[(st, 0.01) for st in states])
         self.recovery.capture_screenshot = MagicMock(return_value=np.zeros((652, 400, 3)))
-        self.recovery.find_close_x_button = MagicMock(return_value=(352, 112))
+        self.recovery.find_close_x_button = MagicMock(side_effect=[(352, 112), None, None, None])
 
-        success, final_state = self.recovery.ensure_entry_state(EntryState.WORLD_MAP_READY)
+        success, final_state = self.recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, allow_esc=False)
 
         self.assertTrue(success)
         self.assertEqual(final_state, EntryState.WORLD_MAP_READY)
-        self.assertEqual(self.adapter.keyevents, [4])  # 1 ESC tried first
+        self.assertEqual(len(self.adapter.keyevents), 0)  # 0 ESC sent!
         self.assertIn((352, 112), self.adapter.clicks)  # clicked Close X
 
     def test_ensure_entry_fail_closed_bounded(self):
-        """If screen stays UNKNOWN after max_attempts, stops safely and returns False."""
+        """If screen stays UNKNOWN after max_attempts, stops safely and returns False without ESC."""
         self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
         self.recovery.capture_screenshot = MagicMock(return_value=np.zeros((652, 400, 3)))
         self.recovery.find_close_x_button = MagicMock(return_value=None)
 
-        success, final_state = self.recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, max_attempts=3)
+        success, final_state = self.recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, max_attempts=3, allow_esc=False)
 
         self.assertFalse(success)
         self.assertEqual(final_state, EntryState.UNKNOWN)
-        # Exactly 3 ESCs sent, never infinite loop
-        self.assertEqual(len(self.adapter.keyevents), 3)
+        self.assertEqual(len(self.adapter.keyevents), 0)  # No blind ESC sent at Entry
+
+    def test_dismiss_all_popups_already_clean(self):
+        """If already at MAIN_CITY or WORLD_MAP_READY, returns immediately with 0 clicks and 0 ESCs."""
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.MAIN_CITY, 0.02))
+        self.recovery.capture_screenshot = MagicMock(return_value=np.zeros((652, 400, 3)))
+
+        success, final_state = self.recovery.dismiss_all_popups(max_attempts=3)
+        self.assertTrue(success)
+        self.assertEqual(final_state, EntryState.MAIN_CITY)
+        self.assertEqual(len(self.adapter.clicks), 0)
+        self.assertEqual(len(self.adapter.keyevents), 0)
+
+    def test_dismiss_all_popups_via_close_x(self):
+        """If Close X detected on ads popup, clicks Close X button and stops once clean."""
+        states = [
+            EntryState.UNKNOWN,
+            EntryState.MAIN_CITY,
+        ]
+        self.recovery.detect_state = MagicMock(side_effect=[(st, 0.01) for st in states])
+        self.recovery.capture_screenshot = MagicMock(return_value=np.zeros((652, 400, 3)))
+        self.recovery.find_close_x_button = MagicMock(side_effect=[(352, 112), None, None, None])
+
+        success, final_state = self.recovery.dismiss_all_popups(max_attempts=3)
+        self.assertTrue(success)
+        self.assertEqual(final_state, EntryState.MAIN_CITY)
+        self.assertEqual(self.adapter.clicks, [(352, 112)])
+        self.assertEqual(len(self.adapter.keyevents), 0)
+
+    def test_dismiss_all_popups_never_sends_esc(self):
+        """dismiss_all_popups never sends ESC even if screen is UNKNOWN, protecting against exit dialog."""
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
+        self.recovery.capture_screenshot = MagicMock(return_value=np.zeros((652, 400, 3)))
+        self.recovery.find_close_x_button = MagicMock(return_value=None)
+
+        success, final_state = self.recovery.dismiss_all_popups(max_attempts=3)
+        self.assertFalse(success)
+        self.assertEqual(final_state, EntryState.UNKNOWN)
+        self.assertEqual(len(self.adapter.keyevents), 0)  # NEVER send ESC
+
+    def test_dismiss_all_popups_real_ads_samples(self):
+        """Verify dismiss_all_popups clicks close X on actual ads banner images."""
+        ads_files = sorted(glob.glob("new_parterns/ads_*.png"))
+        if not ads_files:
+            self.skipTest("No ads banner patterns found in new_parterns/")
+
+        for ads_path in ads_files:
+            img = cv2.imread(ads_path)
+            self.assertIsNotNone(img, f"Failed to load {ads_path}")
+
+            mock_adapter = MockAdapter()
+            rec = EntryRecovery(adapter=mock_adapter, pattern_dir="patterns", sleep_fn=lambda _: None)
+
+            # Attempt 0: return ads screenshot and UNKNOWN state
+            # Attempt 1: return clean screenshot and MAIN_CITY state
+            rec.capture_screenshot = MagicMock(side_effect=[img, np.zeros((652, 400, 3)), np.zeros((652, 400, 3))])
+            rec.detect_state = MagicMock(side_effect=[
+                (EntryState.UNKNOWN, 1.0),
+                (EntryState.MAIN_CITY, 0.02),
+                (EntryState.MAIN_CITY, 0.02),
+            ])
+
+            success, state = rec.dismiss_all_popups(max_attempts=3)
+            self.assertTrue(success, f"Failed on {ads_path}")
+            self.assertEqual(state, EntryState.MAIN_CITY)
+            self.assertEqual(len(mock_adapter.clicks), 1, f"Expected 1 click on {ads_path}")
+            cx, cy = mock_adapter.clicks[0]
+            self.assertTrue(320 <= cx <= 375, f"{ads_path}: cx {cx} out of bounds")
+            self.assertTrue(95 <= cy <= 175, f"{ads_path}: cy {cy} out of bounds")
+            self.assertEqual(len(mock_adapter.keyevents), 0, f"Expected 0 ESC on {ads_path}")
+
+    def test_dismiss_all_popups_fail_closed_bounded(self):
+        """If screen remains UNKNOWN after max_attempts, stops without infinite loop."""
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
+        self.recovery.capture_screenshot = MagicMock(return_value=np.zeros((652, 400, 3)))
+        self.recovery.find_close_x_button = MagicMock(return_value=None)
+
+        success, final_state = self.recovery.dismiss_all_popups(max_attempts=3)
+        self.assertFalse(success)
+        self.assertEqual(final_state, EntryState.UNKNOWN)
+        self.assertEqual(len(self.adapter.keyevents), 0)
 
 
 class TestHandleLoginRewardAllowEsc(unittest.TestCase):
@@ -284,6 +373,18 @@ class TestHandleLoginRewardAllowEsc(unittest.TestCase):
         self.assertEqual(final_state, EntryState.WORLD_MAP_READY)
         self.assertEqual(self.adapter.keyevents, [4])
 
+    def test_dismiss_all_popups_back_arrow_never_sends_esc(self):
+        """dismiss_all_popups passes allow_esc=False -> back-arrow branch emits no ESC."""
+        self.recovery.capture_screenshot = MagicMock(return_value=self.screenshot)
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
+
+        success, final_state = self.recovery.dismiss_all_popups(max_attempts=2)
+
+        self.assertFalse(success)
+        self.assertEqual(final_state, EntryState.UNKNOWN)
+        self.assertEqual(self.adapter.keyevents, [])
+
 
 if __name__ == "__main__":
     unittest.main()
+

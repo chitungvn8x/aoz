@@ -610,36 +610,58 @@ class AllianceHelpTask:
             return False, 1.0, None
 
         h, w = screenshot.shape[:2]
+        pat_h, pat_w = self._pattern_img.shape[:2]
+
         ref_x1 = max(0, min(int(self._ref_box[0][0] * w), w - 1))
         ref_y1 = max(0, min(int(self._ref_box[0][1] * h), h - 1))
         ref_x2 = max(ref_x1 + 1, min(int(self._ref_box[1][0] * w), w))
         ref_y2 = max(ref_y1 + 1, min(int(self._ref_box[1][1] * h), h))
 
-        center_x = (ref_x1 + ref_x2) // 2
-        center_y = (ref_y1 + ref_y2) // 2
+        # Pad search region by 15px to allow flexible template matching without resizing distortions
+        pad = 15
+        roi_x1 = max(0, ref_x1 - pad)
+        roi_y1 = max(0, ref_y1 - pad)
+        roi_x2 = min(w, ref_x2 + pad)
+        roi_y2 = min(h, ref_y2 + pad)
 
-        roi = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
-        if roi.size == 0:
-            return False, 1.0, None
+        roi = screenshot[roi_y1:roi_y2, roi_x1:roi_x2]
+        if roi.size == 0 or roi.shape[0] < pat_h or roi.shape[1] < pat_w:
+            # Fallback if screenshot is too small or ROI is tiny
+            roi = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
+            if roi.shape[0] != pat_h or roi.shape[1] != pat_w:
+                try:
+                    roi = cv2.resize(roi, (pat_w, pat_h))
+                except Exception:
+                    return False, 1.0, None
+            roi_x1, roi_y1 = ref_x1, ref_y1
 
-        pat_h, pat_w = self._pattern_img.shape[:2]
-        roi_h, roi_w = roi.shape[:2]
-
-        # In True-color BGR, do not convert color spaces (SR-AH-001)
-        if roi_h != pat_h or roi_w != pat_w:
+        def _match_in_roi(roi_img: np.ndarray) -> Tuple[bool, float, Optional[Tuple[int, int]]]:
             try:
-                roi = cv2.resize(roi, (pat_w, pat_h))
-            except Exception:
+                res = cv2.matchTemplate(roi_img, self._pattern_img, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                score = float(min_val)
+                if score <= self.config.match_threshold:
+                    cx = roi_x1 + min_loc[0] + pat_w // 2
+                    cy = roi_y1 + min_loc[1] + pat_h // 2
+                    return True, score, (cx, cy)
+                return False, score, None
+            except Exception as e:
+                print(f"[AllianceHelpTask] Error in matchTemplate: {e}")
                 return False, 1.0, None
 
-        try:
-            res = cv2.matchTemplate(roi, self._pattern_img, cv2.TM_SQDIFF_NORMED)
-            score = float(res[0][0])
-            detected = score <= self.config.match_threshold
-            return detected, score, (center_x, center_y) if detected else None
-        except Exception as e:
-            print(f"[AllianceHelpTask] Error in matchTemplate: {e}")
-            return False, 1.0, None
+        detected, score, coords = _match_in_roi(roi)
+        if detected:
+            return True, score, coords
+
+        # Dual-color resilience fallback if adapter returns RGB stream
+        if len(roi.shape) == 3 and roi.shape[2] == 3:
+            roi_sw = cv2.cvtColor(roi, cv2.COLOR_BGR2RGB)
+            det_sw, score_sw, coords_sw = _match_in_roi(roi_sw)
+            if det_sw:
+                return True, score_sw, coords_sw
+            score = min(score, score_sw)
+
+        return False, score, None
 
     def _click_help_badge(self, coords: Tuple[int, int]) -> bool:
         """
