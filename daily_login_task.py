@@ -205,6 +205,7 @@ class LandmarkPattern:
         """
         Detect landmark presence in screenshot.
         Preserves True-color BGR without channel swapping.
+        Includes dual-color resilience fallback if adapter returns RGB stream.
         First attempts ROI matching using ref_box, then falls back to full template match.
         """
         if screenshot is None or self.pattern is None:
@@ -216,41 +217,58 @@ class LandmarkPattern:
         if sh < ph or sw < pw:
             return False, 1.0, None
 
-        # 1. ROI Matching using ref_box if available
-        if self.ref_box is not None:
-            try:
-                rx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
-                ry1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
-                rx2 = max(rx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
-                ry2 = max(ry1 + 1, min(int(self.ref_box[1][1] * sh), sh))
+        def _do_match(sc: np.ndarray) -> Tuple[bool, float, Optional[Tuple[int, int]]]:
+            # 1. ROI Matching using ref_box if available
+            if self.ref_box is not None:
+                try:
+                    rx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
+                    ry1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
+                    rx2 = max(rx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
+                    ry2 = max(ry1 + 1, min(int(self.ref_box[1][1] * sh), sh))
 
-                roi = screenshot[ry1:ry2, rx1:rx2]
-                if roi.shape[0] == ph and roi.shape[1] == pw:
-                    res = cv2.matchTemplate(roi, self.pattern, cv2.TM_SQDIFF_NORMED)
-                    score = float(res[0][0])
-                    if score <= threshold:
-                        cx = (rx1 + rx2) // 2
-                        cy = (ry1 + ry2) // 2
-                        return True, score, (cx, cy)
-                elif roi.shape[0] >= ph and roi.shape[1] >= pw:
-                    res = cv2.matchTemplate(roi, self.pattern, cv2.TM_SQDIFF_NORMED)
-                    min_val, _, min_loc, _ = cv2.minMaxLoc(res)
-                    if min_val <= threshold:
-                        cx = rx1 + min_loc[0] + pw // 2
-                        cy = ry1 + min_loc[1] + ph // 2
-                        return True, float(min_val), (cx, cy)
+                    roi = sc[ry1:ry2, rx1:rx2]
+                    if roi.shape[0] == ph and roi.shape[1] == pw:
+                        res = cv2.matchTemplate(roi, self.pattern, cv2.TM_SQDIFF_NORMED)
+                        score = float(res[0][0])
+                        if score <= threshold:
+                            cx = (rx1 + rx2) // 2
+                            cy = (ry1 + ry2) // 2
+                            return True, score, (cx, cy)
+                    elif roi.shape[0] >= ph and roi.shape[1] >= pw:
+                        res = cv2.matchTemplate(roi, self.pattern, cv2.TM_SQDIFF_NORMED)
+                        min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                        if min_val <= threshold:
+                            cx = rx1 + min_loc[0] + pw // 2
+                            cy = ry1 + min_loc[1] + ph // 2
+                            return True, float(min_val), (cx, cy)
+                except Exception:
+                    pass
+
+            # 2. Global Template Matching Fallback
+            res = cv2.matchTemplate(sc, self.pattern, cv2.TM_SQDIFF_NORMED)
+            min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+            if min_val <= threshold:
+                cx = min_loc[0] + pw // 2
+                cy = min_loc[1] + ph // 2
+                return True, float(min_val), (cx, cy)
+
+            return False, float(min_val), None
+
+        matched, score, coords = _do_match(screenshot)
+        if matched:
+            return matched, score, coords
+
+        # Dual-color resilience: fallback to channel-swapped match if adapter provides RGB stream
+        if len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
+            try:
+                sc_swapped = cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB)
+                matched_sw, score_sw, coords_sw = _do_match(sc_swapped)
+                if matched_sw or score_sw < score:
+                    return matched_sw, score_sw, coords_sw
             except Exception:
                 pass
 
-        # 2. Global Template Matching Fallback
-        res = cv2.matchTemplate(screenshot, self.pattern, cv2.TM_SQDIFF_NORMED)
-        min_val, _, min_loc, _ = cv2.minMaxLoc(res)
-        if min_val <= threshold:
-            cx = min_loc[0] + pw // 2
-            cy = min_loc[1] + ph // 2
-            return True, float(min_val), (cx, cy)
-
-        return False, float(min_val), None
+        return matched, score, coords
 
 
 class DailyLoginTask:
@@ -629,10 +647,12 @@ class DailyLoginTask:
             if sc is not None:
                 return sc
         if self.adapter is not None:
-            if hasattr(self.adapter, "capture_screenshot"):
-                return self.adapter.capture_screenshot()
-            if hasattr(self.adapter, "screencap"):
-                return self.adapter.screencap()
+            for method in ("capture_game_area", "capture", "capture_screenshot", "screencap"):
+                fn = getattr(self.adapter, method, None)
+                if callable(fn):
+                    sc = fn()
+                    if sc is not None:
+                        return sc
         return None
 
     def _click(self, x: int, y: int) -> None:
@@ -819,9 +839,9 @@ class DailyLoginTask:
                         break
                 self.sleep_fn(self.config.poll_interval_s)
 
-            # Send ESC to dismiss congratulations popup
-            self._press_esc()
-            self.sleep_fn(0.8)
+            # Dismiss congratulations popup via neutral tap (safe, zero blind ESC)
+            self._click(200, 500)
+            self.sleep_fn(1.0)
 
             # -------------------------------------------------------------
             # Step 5: RECOVERING_MAIN_CITY
@@ -834,35 +854,15 @@ class DailyLoginTask:
                 self._result = DailyLoginResult.CANCELLED
                 return self._result
 
-            recovered = False
-            for attempt in range(self.config.max_dismiss_attempts):
-                sc = self._capture_screenshot()
-                st, _ = self.entry_recovery.detect_state(sc)
-                if st == EntryState.MAIN_CITY:
-                    recovered = True
-                    break
+            # First dismiss promotional popups safely
+            self.entry_recovery.dismiss_all_popups(max_attempts=self.config.max_dismiss_attempts)
 
-                # Clear Close X if promotional ad is displayed
-                if sc is not None:
-                    close_btn = self.entry_recovery.find_close_x_button(
-                        sc, threshold=self.config.close_x_threshold
-                    )
-                    if close_btn is not None:
-                        self._click(close_btn[0], close_btn[1])
-                        self.sleep_fn(0.6)
-                        continue
-
-                # Fallback entry recovery
-                reached, curr_st = self.entry_recovery.ensure_entry_state(
-                    target_state=EntryState.MAIN_CITY,
-                    max_attempts=1,
-                    allow_esc=True,
-                )
-                if reached and curr_st == EntryState.MAIN_CITY:
-                    recovered = True
-                    break
-
-                self.sleep_fn(self.config.poll_interval_s)
+            # Ensure UI reaches MAIN_CITY without blind ESC
+            reached, curr_st = self.entry_recovery.ensure_entry_state(
+                target_state=EntryState.MAIN_CITY,
+                max_attempts=self.config.max_dismiss_attempts,
+                allow_esc=False,
+            )
 
             # Final verification of MAIN_CITY state
             final_sc = self._capture_screenshot()

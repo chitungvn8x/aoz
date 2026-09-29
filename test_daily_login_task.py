@@ -110,8 +110,8 @@ class TestDailyLoginTask(unittest.TestCase):
         # Verify claim button was clicked at (200, 520)
         self.mock_recovery.click.assert_any_call(200, 520)
 
-        # Verify ESC was pressed to dismiss congratulations
-        self.mock_recovery.press_esc.assert_called_once()
+        # Verify neutral tap was executed to dismiss congratulations (zero blind ESC)
+        self.mock_recovery.click.assert_any_call(200, 500)
 
         # Verify last_result
         last_res = task.last_result()
