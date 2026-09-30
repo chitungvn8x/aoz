@@ -1,0 +1,12 @@
+{
+  "serial": "24c8d454800d7ece",
+  "success": true,
+  "result": "NO_HELP_NEEDED",
+  "elapsed_s": 5.35,
+  "initial_state": "EntryState.MAIN_CITY",
+  "final_state": "EntryState.MAIN_CITY",
+  "final_conf": 0.2783,
+  "match_score": 0.4338,
+  "click_coords": null,
+  "summary": "AllianceHelp result=NO_HELP_NEEDED, state=COMPLETE"
+}

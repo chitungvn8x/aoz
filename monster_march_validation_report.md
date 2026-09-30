@@ -1,13 +1,13 @@
 # MonsterTask March & Return Live Validation Report
 
-- **Date / Timestamp:** 2026-09-19 10:40:53
-- **Target Emulator:** LDPlayer (HWND=67882)
+- **Date / Timestamp:** 2026-09-30 17:33:53
+- **Target Emulator:** LDPlayer (HWND=<MagicMock name='mock._hwnd' id='2701018888048'>)
 - **Overall Status:** PASS
 - **Configured Level:** 8
-- **Entry State:** `MONSTER_SEARCH_FOUND`
+- **Entry State:** `WORLD_MAP_READY`
 - **Monster Found Verified:** YES
-- **Arrow Location:** `(np.int64(203), np.int64(250))`
-- **Monster Target Point:** `(203, 295)`
+- **Arrow Location:** `(200, 230)`
+- **Monster Target Point:** `(200, 275)`
 - **Monster Clicked:** YES
 - **Attack Clicked:** YES
 - **Formation Verified:** YES
@@ -15,13 +15,13 @@
 - **Set Out Clicked:** YES
 - **March Dispatched:** YES
 - **March Monitored:** YES
-- **March Duration:** 48.1s
+- **March Duration:** 0.0s
 - **Recovery Verified:** YES
 
 ## Action & Verification Metrics
 | Metric | Value | Constraint / Ceiling |
 |---|---|---|
-| Fresh Captures | 23 | Monitored |
+| Fresh Captures | 3 | Monitored |
 | Mouse Clicks | 3 | Max 8 |
 | Horizontal Swipes | 0 | Max 1 |
 | ESC Actions | 0 | Max 4 |
