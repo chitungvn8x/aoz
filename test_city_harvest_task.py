@@ -610,6 +610,38 @@ class TestCityHarvestTask(unittest.TestCase):
         for event in warnings:
             self.assertIn("message", event)
 
+    def test_unsupported_on_device_terminates_cleanly(self):
+        """Verifies clean fail-safe exit when device adapter lacks shake support."""
+        class MockPhoneAdapter:
+            supports_shake = False
+            def click(self, x, y): pass
+            def shake(self): return False
+
+        phone_adapter = MockPhoneAdapter()
+        emitted = []
+        task = CityHarvestTask(
+            adapter=phone_adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+            on_event=emitted.append,
+        )
+
+        result = task.run()
+
+        self.assertEqual(result, CityHarvestResult.UNSUPPORTED_ON_DEVICE)
+        self.assertEqual(task.status()["state"], CityHarvestState.FAILED.value)
+        self.assertEqual(task.status()["result"], CityHarvestResult.UNSUPPORTED_ON_DEVICE.value)
+        self.assertEqual(task._error_code, CityHarvestErrorCode.ERR_UNSUPPORTED_ON_DEVICE.value)
+        self.assertFalse(task.is_running())
+
+        # Verify completed event reports success=False and correct error_code
+        completed_events = [e for e in emitted if e["event_type"] == CityHarvestEventType.COMPLETED.value]
+        self.assertTrue(completed_events)
+        self.assertFalse(completed_events[-1]["success"])
+        self.assertEqual(completed_events[-1]["error_code"], CityHarvestErrorCode.ERR_UNSUPPORTED_ON_DEVICE.value)
+
 
 if __name__ == "__main__":
     unittest.main()
+
