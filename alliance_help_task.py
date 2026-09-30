@@ -611,11 +611,23 @@ class AllianceHelpTask:
 
         h, w = screenshot.shape[:2]
         pat_h, pat_w = self._pattern_img.shape[:2]
-
-        ref_x1 = max(0, min(int(self._ref_box[0][0] * w), w - 1))
-        ref_y1 = max(0, min(int(self._ref_box[0][1] * h), h - 1))
-        ref_x2 = max(ref_x1 + 1, min(int(self._ref_box[1][0] * w), w))
-        ref_y2 = max(ref_y1 + 1, min(int(self._ref_box[1][1] * h), h))
+        if h != 652:
+            try:
+                from roi_adapter import adapt_box_pixel, get_anchor_for_frame, AnchorType
+                anchor = get_anchor_for_frame("badge_alliance_help")
+                (ref_x1, ref_y1), (ref_x2, ref_y2) = adapt_box_pixel(
+                    self._ref_box, w, h, anchor=anchor
+                )
+            except Exception:
+                ref_x1 = max(0, min(int(self._ref_box[0][0] * w), w - 1))
+                ref_y1 = max(0, min(int(self._ref_box[0][1] * h), h - 1))
+                ref_x2 = max(ref_x1 + 1, min(int(self._ref_box[1][0] * w), w))
+                ref_y2 = max(ref_y1 + 1, min(int(self._ref_box[1][1] * h), h))
+        else:
+            ref_x1 = max(0, min(int(self._ref_box[0][0] * w), w - 1))
+            ref_y1 = max(0, min(int(self._ref_box[0][1] * h), h - 1))
+            ref_x2 = max(ref_x1 + 1, min(int(self._ref_box[1][0] * w), w))
+            ref_y2 = max(ref_y1 + 1, min(int(self._ref_box[1][1] * h), h))
 
         # Pad search region by 15px to allow flexible template matching without resizing distortions
         pad = 15
@@ -790,8 +802,12 @@ class AllianceHelpTask:
                     stabilized = True
                     break
 
-                # Tap neutral area (avoid blind ESC at MAIN_CITY)
-                self.entry_recovery.click(350, 400)
+                # If state is not clean MAIN_CITY, recover safely without blind clicks
+                if hasattr(self.entry_recovery, "ensure_entry_state"):
+                    ok_st, cur_st = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY, max_attempts=1)
+                    if ok_st and cur_st == EntryState.MAIN_CITY:
+                        stabilized = True
+                        break
                 self.sleep_fn(0.8)
 
             if not stabilized:

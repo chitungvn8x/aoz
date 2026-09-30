@@ -19,8 +19,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Tuple
 
-# Shared formation troop ratio utility
-from formation_ratio import calculate_fleet_ratio, apply_formation_ratio
+# Shared formation troop ratio and preset utility
+from formation_ratio import (
+    calculate_fleet_ratio,
+    apply_formation_ratio,
+    select_formation_preset,
+    save_formation_preset,
+    TOP_PRESET_COORDS,
+)
 
 # Shared Entry State recovery and ads dismissal module
 from entry_recovery import EntryRecovery, EntryState
@@ -73,6 +79,8 @@ class GatherConfig:
     transition_timeout: float = 10.0  # seconds to wait for transition
     screenshot_dir: Optional[str] = None  # directory for debug screenshots
     fleet_count: Optional[int] = None  # None/1=full troops; 2-10=split ratio 100/N%
+    use_preset: bool = True  # True = select Preset 1..N at top bar; False = ratio sliders
+    override_preset: bool = True  # True = re-save preset ratio on initial dispatch of session
 
 
 class GatherFrame:
@@ -84,6 +92,11 @@ class GatherFrame:
         pickle_path = os.path.join(pattern_dir, f"frame_{name}.pickle")
 
         if not os.path.exists(pattern_path):
+            pattern_path = os.path.join(pattern_dir, f"{name}.png")
+        if not os.path.exists(pickle_path):
+            pickle_path = os.path.join(pattern_dir, f"{name}.pickle")
+
+        if not os.path.exists(pattern_path):
             raise FileNotFoundError(f"Pattern not found: {pattern_path}")
         if not os.path.exists(pickle_path):
             raise FileNotFoundError(f"Pickle not found: {pickle_path}")
@@ -93,22 +106,30 @@ class GatherFrame:
             data = pickle.load(f)
 
         # Support both 'ref_box' and 'rectangles' formats
-        if 'ref_box' in data:
-            self.ref_box = data['ref_box']
-            self.boxes = data
-        elif 'rectangles' in data:
+        if 'rectangles' in data:
             self.boxes = data['rectangles']
-            # Use the first box as ref_box if not specified
-            if 'ref' in self.boxes:
+            if 'ref_box' in data:
+                self.ref_box = data['ref_box']
+            elif 'ref' in self.boxes:
                 self.ref_box = self.boxes['ref']
             else:
                 first_key = next(iter(self.boxes))
                 self.ref_box = self.boxes[first_key]
+        elif 'ref_box' in data:
+            self.ref_box = data['ref_box']
+            self.boxes = data
         else:
             raise ValueError(f"No ref_box or rectangles in {pickle_path}")
 
         # Extract pattern from reference region
         self.ref_pattern = self._extract_pattern_from_ref()
+
+        # Determine anchor type (CENTER, BOTTOM, or TOP)
+        try:
+            from roi_adapter import get_anchor_for_frame
+            self.anchor = get_anchor_for_frame(self.name, self.ref_box)
+        except Exception:
+            self.anchor = None
 
     def _extract_pattern_from_ref(self) -> cv2.Mat:
         """Extract the reference pattern from the screenshot."""
@@ -130,10 +151,26 @@ class GatherFrame:
         h, w = screenshot.shape[:2]
 
         # Extract ref region from screenshot
-        ref_x1 = int(self.ref_box[0][0] * w)
-        ref_y1 = int(self.ref_box[0][1] * h)
-        ref_x2 = int(self.ref_box[1][0] * w)
-        ref_y2 = int(self.ref_box[1][1] * h)
+        if h != 652:
+            try:
+                from roi_adapter import adapt_box_pixel, AnchorType
+                (ref_x1, ref_y1), (ref_x2, ref_y2) = adapt_box_pixel(self.ref_box, w, h, anchor=self.anchor)
+                pad_y = 10 if getattr(self, "anchor", None) == AnchorType.CENTER else 0
+                pad_x = 10 if getattr(self, "anchor", None) == AnchorType.CENTER else 0
+                ref_y1 = max(0, ref_y1 - pad_y)
+                ref_y2 = min(h, ref_y2 + pad_y)
+                ref_x1 = max(0, ref_x1 - pad_x)
+                ref_x2 = min(w, ref_x2 + pad_x)
+            except Exception:
+                ref_x1 = int(self.ref_box[0][0] * w)
+                ref_y1 = int(self.ref_box[0][1] * h)
+                ref_x2 = int(self.ref_box[1][0] * w)
+                ref_y2 = int(self.ref_box[1][1] * h)
+        else:
+            ref_x1 = int(self.ref_box[0][0] * w)
+            ref_y1 = int(self.ref_box[0][1] * h)
+            ref_x2 = int(self.ref_box[1][0] * w)
+            ref_y2 = int(self.ref_box[1][1] * h)
 
         # Ensure bounds are within image
         ref_x1 = max(0, min(ref_x1, w - 1))
@@ -146,10 +183,20 @@ class GatherFrame:
         if ref_region.size == 0:
             return False, 1.0
 
-        # Template match
+        # Template match with color conversion fallback
         try:
+            ph, pw = self.ref_pattern.shape[:2]
+            if ref_region.shape[0] < ph or ref_region.shape[1] < pw:
+                ref_region = cv2.resize(ref_region, (pw, ph))
+
             result = cv2.matchTemplate(ref_region, self.ref_pattern, cv2.TM_SQDIFF_NORMED)
-            min_score = result.min()
+            min_score = float(result.min())
+            if min_score > threshold and ref_region.ndim == 3 and ref_region.shape[2] == 3:
+                conv = cv2.cvtColor(ref_region, cv2.COLOR_RGB2BGR)
+                result_c = cv2.matchTemplate(conv, self.ref_pattern, cv2.TM_SQDIFF_NORMED)
+                min_c = float(result_c.min())
+                if min_c < min_score:
+                    min_score = min_c
             return min_score <= threshold, min_score
         except Exception:
             return False, 1.0
@@ -171,8 +218,16 @@ class GatherFrame:
 
         box = self.boxes[box_name]
         h, w = screenshot.shape[:2]
-        cx = int((box[0][0] + box[1][0]) / 2 * w)
-        cy = int((box[0][1] + box[1][1]) / 2 * h)
+        if h != 652:
+            try:
+                from roi_adapter import adapt_box_center
+                cx, cy = adapt_box_center(box, w, h, anchor=getattr(self, "anchor", None))
+            except Exception:
+                cx = int((box[0][0] + box[1][0]) / 2 * w)
+                cy = int((box[0][1] + box[1][1]) / 2 * h)
+        else:
+            cx = int((box[0][0] + box[1][0]) / 2 * w)
+            cy = int((box[0][1] + box[1][1]) / 2 * h)
         adapter.click(cx, cy)
         return True
 
@@ -244,6 +299,60 @@ class GatherTask:
             print(f"[GatherTask] Warning: Could not load no_troops_available frame: {e}")
             self.no_troops_frame = None
 
+        # Load bilingual VN Set Out button ("Xuất phát") if available
+        vn_setout_path = os.path.join("patterns", "Monster", "set_out_button_vn.png")
+        if os.path.exists(vn_setout_path):
+            self.set_out_button_vn = cv2.imread(vn_setout_path)
+        else:
+            self.set_out_button_vn = None
+
+        # Load search panel Tiep tuc template for Vietnamese client
+        tt_path = os.path.join("patterns", "Monster", "button_tiep_tuc_vn.png")
+        if os.path.exists(tt_path):
+            self.tiep_tuc_template = cv2.imread(tt_path)
+        else:
+            self.tiep_tuc_template = None
+
+        vn_search_path = os.path.join("patterns", "Gather", "frame_resource_search_vn.png")
+        if os.path.exists(vn_search_path):
+            self.resource_search_vn = cv2.imread(vn_search_path)
+        else:
+            self.resource_search_vn = None
+
+        # Dynamic Resource Templates (similar to MonsterTask target localization)
+        self.resource_templates = {}
+        for r_type in ["farmstead", "oil_field", "steel_mill", "mineral_mine", "gold_mine"]:
+            r_png = os.path.join("patterns", "Gather", f"resource_{r_type}.png")
+            if os.path.exists(r_png):
+                t_img = cv2.imread(r_png)
+                if t_img is not None:
+                    self.resource_templates[r_type] = t_img
+                    print(f"[GatherTask] Loaded template for resource '{r_type}': {t_img.shape[1]}x{t_img.shape[0]}")
+
+        # Dynamic Button Templates (level decrease, level increase, action menu gather)
+        self.btn_level_decrease = None
+        dec_path = os.path.join("patterns", "Gather", "btn_level_decrease.png")
+        if os.path.exists(dec_path):
+            self.btn_level_decrease = cv2.imread(dec_path)
+            if self.btn_level_decrease is not None:
+                print(f"[GatherTask] Loaded template for btn_level_decrease: {self.btn_level_decrease.shape[1]}x{self.btn_level_decrease.shape[0]}")
+
+        self.btn_level_increase = None
+        inc_path = os.path.join("patterns", "Gather", "btn_level_increase.png")
+        if os.path.exists(inc_path):
+            self.btn_level_increase = cv2.imread(inc_path)
+            if self.btn_level_increase is not None:
+                print(f"[GatherTask] Loaded template for btn_level_increase: {self.btn_level_increase.shape[1]}x{self.btn_level_increase.shape[0]}")
+
+        self.action_menu_gather = None
+        for am_name in ["frame_action_menu_gather.png", "frame_resource_action_menu.png"]:
+            am_path = os.path.join("patterns", "Gather", am_name)
+            if os.path.exists(am_path):
+                self.action_menu_gather = cv2.imread(am_path)
+                if self.action_menu_gather is not None:
+                    print(f"[GatherTask] Loaded action_menu_gather template ({am_name}): {self.action_menu_gather.shape[1]}x{self.action_menu_gather.shape[0]}")
+                    break
+
         # State tracking
         self.current_level = config.max_level
         self.scan_pass = 1
@@ -251,6 +360,8 @@ class GatherTask:
         self.successful_dispatches = 0
         self._current_cycle = 0
         self.last_world_state = None  # Tracks final state after run() completes
+        self._saved_presets = set()
+        self._preset_saved_this_session = False
 
     def _load_main_city_frame(self) -> GatherFrame:
         """Load the Main City frame from Navigator patterns."""
@@ -306,8 +417,11 @@ class GatherTask:
 
     def _capture_screenshot(self) -> cv2.Mat:
         """Capture a BGR screenshot from the adapter."""
-        rgb = self.adapter.capture_game_area()
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        raw_frame = self.adapter.capture_game_area()
+        if hasattr(self.adapter, "serial"):
+            bgr = raw_frame
+        else:
+            bgr = cv2.cvtColor(raw_frame, cv2.COLOR_RGB2BGR)
 
         # Save debug screenshot
         if self.screenshot_dir:
@@ -316,6 +430,87 @@ class GatherTask:
             cv2.imwrite(path, bgr)
 
         return bgr
+
+    def _detect_gather_formation_internal(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
+        if "gather_formation" in self.frames:
+            detected, score = self.frames["gather_formation"].detect(screenshot)
+            if detected:
+                return True, score
+
+        # Bilingual / VN: set_out_button_vn ("Xuất phát")
+        if getattr(self, "set_out_button_vn", None) is not None:
+            h, w = screenshot.shape[:2]
+            btn_roi = screenshot[int(0.85 * h):int(0.98 * h), int(0.68 * w):int(0.99 * w)]
+            if btn_roi.size > 0 and btn_roi.shape[0] >= self.set_out_button_vn.shape[0] and btn_roi.shape[1] >= self.set_out_button_vn.shape[1]:
+                res = cv2.matchTemplate(btn_roi, self.set_out_button_vn, cv2.TM_SQDIFF_NORMED)
+                min_val = float(res.min())
+                if min_val <= 0.15:
+                    return True, min_val
+
+        return False, 1.0
+
+    def _detect_resource_search_failed_internal(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
+        """
+        Detect search failed banner with expanded search ROI and adaptive threshold
+        to handle transparent banner over shifting map background.
+        """
+        if "resource_search_failed" not in self.frames:
+            return False, 1.0
+
+        frame = self.frames["resource_search_failed"]
+        pattern = frame.pattern
+        h, w = screenshot.shape[:2]
+
+        # 1. Broad ROI search (Y in 15% - 35%, full width) with generous padding
+        y1 = max(0, int(0.15 * h))
+        y2 = min(h, int(0.35 * h))
+        x1 = 0
+        x2 = w
+        roi = screenshot[y1:y2, x1:x2]
+
+        if roi.shape[0] >= pattern.shape[0] and roi.shape[1] >= pattern.shape[1]:
+            res = cv2.matchTemplate(roi, pattern, cv2.TM_SQDIFF_NORMED)
+            min_val = float(res.min())
+            # Use 0.25 threshold because toast banner is semi-transparent
+            if min_val <= 0.25:
+                return True, min_val
+
+        # 2. Fallback to standard frame detection
+        try:
+            return frame.detect(screenshot, threshold=0.25)
+        except TypeError:
+            return frame.detect(screenshot)
+
+    def _detect_resource_search_base_internal(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
+        if "resource_search" in self.frames:
+            detected, score = self.frames["resource_search"].detect(screenshot)
+            if detected:
+                return True, score
+
+        # Bilingual / VN: check VN search button in the ref_box ROI
+        if getattr(self, "resource_search_vn", None) is not None and "resource_search" in self.frames:
+            ref_box = self.frames["resource_search"].ref_box
+            h, w = screenshot.shape[:2]
+            ref_x1 = max(0, int(ref_box[0][0] * w))
+            ref_y1 = max(0, int(ref_box[0][1] * h))
+            ref_x2 = min(w, int(ref_box[1][0] * w))
+            ref_y2 = min(h, int(ref_box[1][1] * h))
+            ref_region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
+            if ref_region.size > 0 and ref_region.shape[0] >= self.resource_search_vn.shape[0] and ref_region.shape[1] >= self.resource_search_vn.shape[1]:
+                res = cv2.matchTemplate(ref_region, self.resource_search_vn, cv2.TM_SQDIFF_NORMED)
+                min_val = float(res.min())
+                if min_val <= 0.15:
+                    return True, min_val
+
+        # Fallback: check tiep_tuc_template anywhere on screen
+        if getattr(self, "tiep_tuc_template", None) is not None:
+            if screenshot.shape[0] >= self.tiep_tuc_template.shape[0] and screenshot.shape[1] >= self.tiep_tuc_template.shape[1]:
+                res_tt = cv2.matchTemplate(screenshot, self.tiep_tuc_template, cv2.TM_SQDIFF_NORMED)
+                min_tt = float(res_tt.min())
+                if min_tt <= 0.15:
+                    return True, min_tt
+
+        return False, 1.0
 
     def _detect_state(self, screenshot: cv2.Mat) -> GameState:
         """
@@ -328,8 +523,8 @@ class GatherTask:
         4. NO_TROOPS_AVAILABLE (Recruit button on Formation screen)
         5. GATHER_FORMATION (Set Out button)
         6. RESOURCE_SEARCH_BASE (search panel)
-        7. WORLD_MAP_READY (green radar)
-        8. MAIN_CITY (map menu)
+        7. WORLD_MAP_READY (green radar / EntryRecovery)
+        8. MAIN_CITY (map menu / EntryRecovery)
         """
         # Priority 1: Queue Full popup
         if "queue_full" in self.frames:
@@ -339,15 +534,15 @@ class GatherTask:
 
         # Priority 2: Resource Action Menu (circular menu with Gather button)
         if "resource_action_menu" in self.frames:
-            detected, score = self.frames["resource_action_menu"].detect(screenshot)
+            th = 0.26 if screenshot.shape[0] != 652 else 0.15
+            detected, score = self.frames["resource_action_menu"].detect(screenshot, threshold=th)
             if detected:
                 return GameState.RESOURCE_ACTION_MENU
 
         # Priority 3: Search Failed overlay
-        if "resource_search_failed" in self.frames:
-            detected, score = self.frames["resource_search_failed"].detect(screenshot)
-            if detected:
-                return GameState.RESOURCE_SEARCH_FAILED
+        sf_detected, _ = self._detect_resource_search_failed_internal(screenshot)
+        if sf_detected:
+            return GameState.RESOURCE_SEARCH_FAILED
 
         # Priority 4: No Troops Available (Recruit button on Formation screen)
         if self.no_troops_frame:
@@ -356,35 +551,38 @@ class GatherTask:
                 return GameState.NO_TROOPS_AVAILABLE
 
         # Priority 5: Gather Formation (Set Out button)
-        if "gather_formation" in self.frames:
-            detected, score = self.frames["gather_formation"].detect(screenshot)
-            if detected:
-                return GameState.GATHER_FORMATION
+        form_detected, _ = self._detect_gather_formation_internal(screenshot)
+        if form_detected:
+            return GameState.GATHER_FORMATION
 
         # Priority 6: Resource Search Base (search panel)
-        if "resource_search" in self.frames:
-            detected, score = self.frames["resource_search"].detect(screenshot)
-            if detected:
-                return GameState.RESOURCE_SEARCH_BASE
+        base_detected, _ = self._detect_resource_search_base_internal(screenshot)
+        if base_detected:
+            return GameState.RESOURCE_SEARCH_BASE
 
-        # Priority 7: World Map Ready (composite: radar AND castle)
-        # Both landmarks must be present to confirm WORLD_MAP_READY.
-        # This prevents false-positives where Main City's blue/green circle
-        # matches the radar template.
+        # Priority 7 & 8: Check EntryRecovery (supports both EN and VN for World Map and Main City)
+        try:
+            from entry_recovery import EntryRecovery, EntryState
+            rec_st, rec_sc = EntryRecovery().detect_state(screenshot)
+            if rec_st == EntryState.WORLD_MAP_READY:
+                return GameState.WORLD_MAP_READY
+            if rec_st == EntryState.MAIN_CITY:
+                return GameState.MAIN_CITY
+        except Exception:
+            pass
+
+        # Priority 7 Fallback: World Map Ready (composite: radar AND castle)
         if "world_map_ready" in self.frames:
             radar_detected, radar_score = self.frames["world_map_ready"].detect(screenshot)
             if radar_detected:
-                # Radar detected - now check castle to confirm it's truly World Map
                 if self.castle_frame:
                     castle_detected, castle_score = self.castle_frame.detect(screenshot)
                     if castle_detected:
                         return GameState.WORLD_MAP_READY
-                    # else: Radar present but castle absent - this is Main City, skip
                 else:
-                    # No castle frame loaded - fall back to radar only (legacy)
                     return GameState.WORLD_MAP_READY
 
-        # Priority 7: Main City
+        # Priority 8 Fallback: Main City
         if self.main_city_frame:
             detected, score = self.main_city_frame.detect(screenshot)
             if detected:
@@ -467,8 +665,7 @@ class GatherTask:
             sf_detected, sf_score = (False, 1.0)
             am_detected, am_score = (False, 1.0)
 
-            if "resource_search" in self.frames:
-                base_detected, base_score = self.frames["resource_search"].detect(screenshot)
+            base_detected, base_score = self._detect_resource_search_base_internal(screenshot)
             if "resource_search_failed" in self.frames:
                 sf_detected, sf_score = self.frames["resource_search_failed"].detect(screenshot)
             if "resource_action_menu" in self.frames:
@@ -488,12 +685,9 @@ class GatherTask:
         screenshot = self._capture_screenshot()
         elapsed = time.time() - start_time
 
-        base_detected, base_score = (False, 1.0)
+        base_detected, base_score = self._detect_resource_search_base_internal(screenshot)
         sf_detected, sf_score = (False, 1.0)
         am_detected, am_score = (False, 1.0)
-
-        if "resource_search" in self.frames:
-            base_detected, base_score = self.frames["resource_search"].detect(screenshot)
         if "resource_search_failed" in self.frames:
             sf_detected, sf_score = self.frames["resource_search_failed"].detect(screenshot)
         if "resource_action_menu" in self.frames:
@@ -524,43 +718,95 @@ class GatherTask:
 
     def _reset_level_to_max(self, screenshot: cv2.Mat):
         """Reset the search level to maximum by pressing level_increase up to 5 times."""
-        if "resource_search" not in self.frames:
-            return
-
-        frame = self.frames["resource_search"]
-        if "level_increase" not in frame.boxes:
-            return
-
-        # Press level_increase up to 5 times
-        for _ in range(5):
-            frame.click_box("level_increase", self.adapter, screenshot)
+        print(f"[LEVEL RESET] Resetting search level to max (+ 5 times)...")
+        for i in range(5):
+            clicked = self._click_level_increase(screenshot)
+            if not clicked:
+                print(f"[LEVEL RESET] Warning: level increase click {i+1}/5 could not find template or box")
             time.sleep(0.2)
 
         self.current_level = self.config.max_level
 
     def _click_go(self, screenshot: cv2.Mat) -> bool:
         """Click the Go button in Resource Search."""
-        if "resource_search" not in self.frames:
-            return False
-        return self.frames["resource_search"].click_box("go", self.adapter, screenshot)
+        if getattr(self, "tiep_tuc_template", None) is not None:
+            if screenshot.shape[0] >= self.tiep_tuc_template.shape[0] and screenshot.shape[1] >= self.tiep_tuc_template.shape[1]:
+                res = cv2.matchTemplate(screenshot, self.tiep_tuc_template, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                if min_val <= 0.15:
+                    cx = min_loc[0] + self.tiep_tuc_template.shape[1] // 2
+                    cy = min_loc[1] + self.tiep_tuc_template.shape[0] // 2
+                    self.adapter.click(cx, cy)
+                    return True
+
+        if "resource_search" in self.frames:
+            return self.frames["resource_search"].click_box("go", self.adapter, screenshot)
+        return False
 
     def _click_level_decrease(self, screenshot: cv2.Mat) -> bool:
-        """Click the level decrease button."""
-        if "resource_search" not in self.frames:
-            return False
-        return self.frames["resource_search"].click_box("level_decrease", self.adapter, screenshot)
+        """Click the level decrease button using template matching with fallback."""
+        if getattr(self, "btn_level_decrease", None) is not None:
+            h, w = screenshot.shape[:2]
+            # Search ROI: Bottom panel row Y in [85%, 98%], X in [5%, 40%]
+            roi = screenshot[int(0.85 * h):int(0.98 * h), int(0.05 * w):int(0.40 * w)]
+            tmpl = self.btn_level_decrease
+            if roi.shape[0] >= tmpl.shape[0] and roi.shape[1] >= tmpl.shape[1]:
+                res = cv2.matchTemplate(roi, tmpl, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                if min_val <= 0.15:
+                    cx = int(0.05 * w) + min_loc[0] + tmpl.shape[1] // 2
+                    cy = int(0.85 * h) + min_loc[1] + tmpl.shape[0] // 2
+                    print(f"[GatherTask] Clicked '-' button via template at ({cx}, {cy}) (score={min_val:.4f})")
+                    self.adapter.click(cx, cy)
+                    return True
+
+        if "resource_search" in self.frames:
+            return self.frames["resource_search"].click_box("level_decrease", self.adapter, screenshot)
+        return False
 
     def _click_level_increase(self, screenshot: cv2.Mat) -> bool:
-        """Click the level increase button."""
-        if "resource_search" not in self.frames:
-            return False
-        return self.frames["resource_search"].click_box("level_increase", self.adapter, screenshot)
+        """Click the level increase button using template matching with fallback."""
+        if getattr(self, "btn_level_increase", None) is not None:
+            h, w = screenshot.shape[:2]
+            # Search ROI: Bottom panel row Y in [85%, 98%], X in [60%, 85%]
+            roi = screenshot[int(0.85 * h):int(0.98 * h), int(0.60 * w):int(0.85 * w)]
+            tmpl = self.btn_level_increase
+            if roi.shape[0] >= tmpl.shape[0] and roi.shape[1] >= tmpl.shape[1]:
+                res = cv2.matchTemplate(roi, tmpl, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                if min_val <= 0.15:
+                    cx = int(0.60 * w) + min_loc[0] + tmpl.shape[1] // 2
+                    cy = int(0.85 * h) + min_loc[1] + tmpl.shape[0] // 2
+                    print(f"[GatherTask] Clicked '+' button via template at ({cx}, {cy}) (score={min_val:.4f})")
+                    self.adapter.click(cx, cy)
+                    return True
+
+        if "resource_search" in self.frames:
+            return self.frames["resource_search"].click_box("level_increase", self.adapter, screenshot)
+        return False
 
     def _click_gather(self, screenshot: cv2.Mat) -> bool:
-        """Click the Gather button in the action menu."""
-        if "resource_action_menu" not in self.frames:
-            return False
-        return self.frames["resource_action_menu"].click_box("click", self.adapter, screenshot)
+        """Click the Gather button in the action menu using template matching with fallback."""
+        tmpl = getattr(self, "action_menu_gather", None)
+        if tmpl is not None:
+            h, w = screenshot.shape[:2]
+            # Search around center of screen where action menu appears: Y in [30%, 65%], X in [45%, 85%]
+            roi = screenshot[int(0.30 * h):int(0.65 * h), int(0.45 * w):int(0.85 * w)]
+            if roi.shape[0] >= tmpl.shape[0] and roi.shape[1] >= tmpl.shape[1]:
+                res = cv2.matchTemplate(roi, tmpl, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                if min_val <= 0.20:
+                    cx = int(0.45 * w) + min_loc[0] + tmpl.shape[1] // 2
+                    cy = int(0.30 * h) + min_loc[1] + tmpl.shape[0] // 2
+                    print(f"[GatherTask] Clicked Gather action button via template at ({cx}, {cy}) (score={min_val:.4f})")
+                    self.adapter.click(cx, cy)
+                    return True
+
+        # Fallback to frame_action_menu_gather or resource_action_menu
+        for frame_name in ["action_menu_gather", "frame_action_menu_gather", "resource_action_menu"]:
+            if frame_name in self.frames and self.frames[frame_name] is not None:
+                return self.frames[frame_name].click_box("click", self.adapter, screenshot)
+        return False
 
     def _click_set_out(self, screenshot: cv2.Mat) -> bool:
         """Click the Set Out button on Formation screen."""
@@ -572,20 +818,79 @@ class GatherTask:
             print("[GatherTask] ERROR: SET_OUT_BOX_NOT_FOUND in gather_formation frame")
             return False
 
-        # Apply formation troop ratio if multi-fleet dispatch is configured
+        # Apply formation troop ratio or preset (matching MonsterTask mechanism)
         fleet_count = getattr(self.config, 'fleet_count', None)
-        if fleet_count is not None:
+        if fleet_count is not None and fleet_count > 1:
             current_index = self.successful_dispatches + 1
-            ratio_percent = calculate_fleet_ratio(
-                fleet_count=fleet_count,
-                current_fleet_index=current_index,
-            )
-            if ratio_percent is not None:
-                print(f"[GatherTask] Applying formation ratio {ratio_percent}% (fleet {current_index}/{fleet_count})")
-                apply_formation_ratio(self.adapter, ratio_percent)
-                time.sleep(0.5)
+            use_preset = getattr(self.config, 'use_preset', True)
+            override_preset = getattr(self.config, 'override_preset', True)
+            is_last_fleet = (current_index >= fleet_count)
+
+            if use_preset:
+                if is_last_fleet:
+                    print(f"[GatherTask] Fleet {current_index}/{fleet_count} (final fleet): using 100% remaining troops (no preset needed)")
+                else:
+                    preset_idx = current_index
+                    saved_presets = getattr(self, '_saved_presets', set())
+                    preset_already_saved = preset_idx in saved_presets
+                    if override_preset and not preset_already_saved:
+                        ratio_pct = calculate_fleet_ratio(
+                            fleet_count=fleet_count,
+                            current_fleet_index=current_index,
+                        )
+                        if ratio_pct is not None:
+                            print(f"[GatherTask] Initial setup: Overriding Preset {preset_idx} with {ratio_pct}% troops (fleet {current_index}/{fleet_count})...")
+                            apply_formation_ratio(self.adapter, ratio_pct)
+                            time.sleep(0.5)
+                            save_formation_preset(self.adapter, slot_index=preset_idx)
+                            time.sleep(0.5)
+                            if not hasattr(self, '_saved_presets'):
+                                self._saved_presets = set()
+                            self._saved_presets.add(preset_idx)
+                            self._preset_saved_this_session = True
+                        else:
+                            print(f"[GatherTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops (no preset needed)")
+                    else:
+                        pos = TOP_PRESET_COORDS.get(preset_idx, (150, 107))
+                        print(f"[GatherTask] Fleet {current_index}/{fleet_count}: selecting formation Preset [{preset_idx}] at {pos}...")
+                        select_formation_preset(self.adapter, preset_index=preset_idx)
+                        time.sleep(0.5)
             else:
-                print(f"[GatherTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops")
+                ratio_percent = calculate_fleet_ratio(
+                    fleet_count=fleet_count,
+                    current_fleet_index=current_index,
+                )
+                if ratio_percent is not None:
+                    print(f"[GatherTask] Applying formation ratio {ratio_percent}% (fleet {current_index}/{fleet_count})")
+                    if "fleet_percent_blue" in frame.boxes:
+                        frame.click_box("fleet_percent_blue", self.adapter, screenshot)
+                    else:
+                        self.adapter.click(45, 622)
+                    time.sleep(0.4)
+                    apply_formation_ratio(self.adapter, ratio_percent)
+                    time.sleep(0.5)
+                else:
+                    print(f"[GatherTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops")
+
+        # Read one-way travel time above Set Out button via gather_scheduler
+        try:
+            from gather_scheduler import read_formation_travel_time
+            travel_sec = read_formation_travel_time(screenshot)
+            self.last_travel_time_seconds = travel_sec
+            current_fleet = getattr(self, 'successful_dispatches', 0) + 1
+            print(f"[GatherTask] Fleet {current_fleet} travel time: {travel_sec}s (round-trip: {travel_sec * 2}s)")
+        except Exception as e:
+            print(f"[GatherTask] Could not read formation travel time: {e}")
+
+        # Bilingual Set Out click: check VN Set Out button or frame box
+        if hasattr(self, "set_out_button_vn") and self.set_out_button_vn is not None:
+            res = cv2.matchTemplate(screenshot, self.set_out_button_vn, cv2.TM_SQDIFF_NORMED)
+            min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+            if min_val <= 0.12:
+                btn_cx = min_loc[0] + self.set_out_button_vn.shape[1] // 2
+                btn_cy = min_loc[1] + self.set_out_button_vn.shape[0] // 2
+                self.adapter.click(btn_cx, btn_cy)
+                return True
 
         return frame.click_box("set_out", self.adapter, screenshot)
 
@@ -607,14 +912,22 @@ class GatherTask:
             return True, state
 
         if state == GameState.MAIN_CITY:
-            # Click the map button (bottom-left area)
-            # The map button is at approximately (50, 620) in game coordinates
-            self.adapter.click(50, 620)
-            time.sleep(1)
+            # Click the map button (bottom-left area at 45, 620 on LDPlayer h=652)
+            # On phone screens (h != 652), game area ends before Android nav bar.
+            # Map button is 32px (= 652 - 620) from the GAME area bottom, not frame bottom.
+            h_screen, w_screen = screenshot.shape[:2]
+            if h_screen != 652:
+                from roi_adapter import adapt_box_center, AnchorType
+                _, click_y = adapt_box_center(((0.015, 0.9034), (0.1925, 0.9985)), w_screen, h_screen, anchor=AnchorType.BOTTOM)
+                self.adapter.click(45, click_y)
+            else:
+                self.adapter.click(45, 620)
+            time.sleep(1.5)
 
             # Wait for World Map Ready
             found, state = self._wait_for_state(GameState.WORLD_MAP_READY)
             return found, state
+
 
         # Delegate modal/ads recovery to EntryRecovery
         recovery = EntryRecovery(
@@ -645,8 +958,16 @@ class GatherTask:
         screenshot = self._capture_screenshot()
         state = self._detect_state(screenshot)
 
+        if state in (GameState.RESOURCE_SEARCH_BASE, GameState.RESOURCE_SEARCH_FAILED):
+            print(f"[RESOURCE SEARCH] panel already open (state={state.value})")
+            return True, GameState.RESOURCE_SEARCH_BASE
+
         if state != GameState.WORLD_MAP_READY:
-            return False, state
+            # Try to recover to clean WORLD_MAP_READY first
+            success, rec_state = self._ensure_world_map()
+            if not success and rec_state != GameState.WORLD_MAP_READY:
+                return False, rec_state
+            screenshot = self._capture_screenshot()
 
         print(f"[WORLD MAP] verified")
         print(f"[RADAR] click")
@@ -723,12 +1044,14 @@ class GatherTask:
             am_detected, am_score = (False, 1.0)
             base_detected, base_score = (False, 1.0)
 
-            if "resource_search_failed" in self.frames:
-                sf_detected, sf_score = self.frames["resource_search_failed"].detect(screenshot)
+            sf_detected, sf_score = self._detect_resource_search_failed_internal(screenshot)
             if "resource_action_menu" in self.frames:
-                am_detected, am_score = self.frames["resource_action_menu"].detect(screenshot)
-            if "resource_search" in self.frames:
-                base_detected, base_score = self.frames["resource_search"].detect(screenshot)
+                am_th = 0.26 if screenshot.shape[0] != 652 else 0.15
+                try:
+                    am_detected, am_score = self.frames["resource_action_menu"].detect(screenshot, threshold=am_th)
+                except TypeError:
+                    am_detected, am_score = self.frames["resource_action_menu"].detect(screenshot)
+            base_detected, base_score = self._detect_resource_search_base_internal(screenshot)
 
             # Track best SF score
             if sf_score < best_sf_score:
@@ -783,9 +1106,12 @@ class GatherTask:
         base_detected, base_score = (False, 1.0)
 
         if "resource_action_menu" in self.frames:
-            am_detected, am_score = self.frames["resource_action_menu"].detect(screenshot)
-        if "resource_search_failed" in self.frames:
-            sf_detected, sf_score = self.frames["resource_search_failed"].detect(screenshot)
+            am_th = 0.26 if screenshot.shape[0] != 652 else 0.15
+            try:
+                am_detected, am_score = self.frames["resource_action_menu"].detect(screenshot, threshold=am_th)
+            except TypeError:
+                am_detected, am_score = self.frames["resource_action_menu"].detect(screenshot)
+        sf_detected, sf_score = self._detect_resource_search_failed_internal(screenshot)
         if "resource_search" in self.frames:
             base_detected, base_score = self.frames["resource_search"].detect(screenshot)
 
@@ -1028,6 +1354,17 @@ class GatherTask:
 
         # Wait for World Map Ready
         found, state = self._wait_for_state(GameState.WORLD_MAP_READY, timeout=15)
+
+        if not found:
+            # If Action Menu is still lingering over map, tap neutral map area to dismiss it
+            print("[SET OUT] Neutral map tap to dismiss any lingering action menu...")
+            self.adapter.click(200, 450)
+            time.sleep(1.0)
+            sc = self._capture_screenshot()
+            st = self._detect_state(sc)
+            if st == GameState.WORLD_MAP_READY:
+                found = True
+                state = st
 
         if found:
             self.successful_dispatches += 1

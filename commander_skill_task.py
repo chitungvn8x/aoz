@@ -146,11 +146,11 @@ class CommanderSkillConfig:
     """Strongly-typed configuration for Commander Skill Harvest."""
     pattern_dir: str = "patterns"
     max_stabilize_attempts: int = 6
-    ready_threshold: float = 0.15
-    title_threshold: float = 0.15
-    harvest_threshold: float = 0.15
-    use_btn_threshold: float = 0.15
-    congrats_threshold: float = 0.15
+    ready_threshold: float = 0.30
+    title_threshold: float = 0.30
+    harvest_threshold: float = 0.20
+    use_btn_threshold: float = 0.20
+    congrats_threshold: float = 0.20
     max_wait_drawer_s: float = 3.0
     max_wait_congrats_s: float = 4.0
     post_click_delay_s: float = 0.5
@@ -169,12 +169,12 @@ class PatternLandmark:
     def match(
         self,
         screenshot: np.ndarray,
-        threshold: float = 0.15,
-        roi_padding: float = 0.04,
+        threshold: float = 0.30,
+        roi_padding: float = 0.05,
     ) -> Tuple[bool, float, Tuple[int, int]]:
         """
         Match landmark template against screenshot within padded ROI around ref_box.
-        Preserves True-color BGR.
+        Preserves True-color BGR and supports adaptive anchoring across screen ratios.
         Returns: (matched, min_score, (click_x, click_y))
         """
         if screenshot is None or self.pattern is None:
@@ -183,16 +183,36 @@ class PatternLandmark:
         sh, sw = screenshot.shape[:2]
         th, tw = self.pattern.shape[:2]
 
-        # Convert normalized ref_box to pixel coordinates
-        bx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
-        by1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
-        bx2 = max(bx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
-        by2 = max(by1 + 1, min(int(self.ref_box[1][1] * sh), sh))
+        # Convert normalized ref_box to pixel coordinates with Anchor adaptation if sh != 652
+        if sh != 652:
+            try:
+                from roi_adapter import adapt_box_pixel, get_anchor_for_frame
+                anchor = get_anchor_for_frame(self.name, self.ref_box)
+                (bx1, by1), (bx2, by2) = adapt_box_pixel(self.ref_box, sw, sh, anchor=anchor)
+            except Exception:
+                bx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
+                by1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
+                bx2 = max(bx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
+                by2 = max(by1 + 1, min(int(self.ref_box[1][1] * sh), sh))
+        else:
+            bx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
+            by1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
+            bx2 = max(bx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
+            by2 = max(by1 + 1, min(int(self.ref_box[1][1] * sh), sh))
 
         # Default fallback click point
         if self.click_coords:
-            def_click_x = int(self.click_coords[0] * sw)
-            def_click_y = int(self.click_coords[1] * sh)
+            if sh != 652:
+                try:
+                    from roi_adapter import adapt_box_center, get_anchor_for_frame
+                    anchor = get_anchor_for_frame(self.name, self.ref_box)
+                    def_click_x, def_click_y = adapt_box_center(self.ref_box, sw, sh, anchor=anchor)
+                except Exception:
+                    def_click_x = int(self.click_coords[0] * sw)
+                    def_click_y = int(self.click_coords[1] * sh)
+            else:
+                def_click_x = int(self.click_coords[0] * sw)
+                def_click_y = int(self.click_coords[1] * sh)
         else:
             def_click_x = (bx1 + bx2) // 2
             def_click_y = (by1 + by2) // 2
@@ -459,27 +479,27 @@ class CommanderSkillTask:
             },
             "ready_threshold": {
                 "type": "number",
-                "default": 0.15,
+                "default": 0.30,
                 "description": "Match threshold for btn_commander_skill_ready (SQDIFF_NORMED)",
             },
             "title_threshold": {
                 "type": "number",
-                "default": 0.15,
+                "default": 0.30,
                 "description": "Match threshold for title_commander_skills",
             },
             "harvest_threshold": {
                 "type": "number",
-                "default": 0.15,
+                "default": 0.20,
                 "description": "Match threshold for icon_skill_harvest",
             },
             "use_btn_threshold": {
                 "type": "number",
-                "default": 0.15,
+                "default": 0.20,
                 "description": "Match threshold for btn_skill_use",
             },
             "congrats_threshold": {
                 "type": "number",
-                "default": 0.15,
+                "default": 0.20,
                 "description": "Match threshold for header_congrats_vi",
             },
             "max_wait_drawer_s": {
@@ -798,7 +818,7 @@ class CommanderSkillTask:
                     (badge_roi[:, :, 2] < 100)
                 ))
                 red_pixels = max(red_bgr, red_rgb)
-                if red_pixels < 3:
+                if red_pixels < 12:
                     # Missing red dot -> on cooldown
                     return False, score, (cx, cy)
 

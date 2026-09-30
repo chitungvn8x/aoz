@@ -150,6 +150,17 @@ class ReadEmailTask:
             except FileNotFoundError as e:
                 print(f"[ReadEmailTask] Warning: Could not load frame {name}: {e}")
 
+        # Bilingual congratulations detectors (Vietnamese Binh Doan Z + English)
+        for cand_name, cand_dir in [
+            ("header_congrats_vi", "patterns/NewTasks"),
+            ("header_congrats", "patterns/Shared"),
+            ("quest_reward_popup", "patterns/Quest"),
+        ]:
+            try:
+                self.frames[cand_name] = GatherFrame(cand_name, pattern_dir=cand_dir)
+            except Exception:
+                pass
+
         # Reward gate frame
         try:
             self.frames["mail_reward_gift"] = GatherFrame(
@@ -172,7 +183,9 @@ class ReadEmailTask:
 
     def _capture_screenshot(self):
         screenshot = self.adapter.capture_game_area()
-        screenshot = cv2.cvtColor(screenshot, cv2.COLOR_RGB2BGR)
+        is_direct_adb = hasattr(self.adapter, "serial") or hasattr(getattr(self.adapter, "base_adapter", None), "serial")
+        if is_direct_adb and screenshot is not None and len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
+            screenshot = cv2.cvtColor(screenshot, cv2.COLOR_RGB2BGR)
         self.screenshot_count += 1
 
         if self.screenshot_dir:
@@ -189,31 +202,68 @@ class ReadEmailTask:
             if detected:
                 return ReadEmailGameState.MAIL_SCREEN
 
-        # MAIN_CITY (checked before WORLD_MAP_READY because on clean
-        # MAIN_CITY screenshots both MAIN_CITY and WORLD_MAP_READY
-        # detectors return True; MAIN_CITY-first resolves correctly)
+        # MAIN_CITY detection
         if self.main_city_frame:
             detected, _ = self.main_city_frame.detect(screenshot)
             if detected:
                 return ReadEmailGameState.MAIN_CITY
 
-        # WORLD_MAP_READY
+        # WORLD_MAP_READY detection
         if self.world_map_frame:
             detected, _ = self.world_map_frame.detect(screenshot)
             if detected:
                 return ReadEmailGameState.WORLD_MAP_READY
 
+        # Check EntryRecovery as fallback (supports both English and Vietnamese Binh Doan Z)
+        try:
+            from entry_recovery import EntryRecovery, EntryState
+            st, _ = EntryRecovery().detect_state(screenshot)
+            if st == EntryState.MAIN_CITY:
+                return ReadEmailGameState.MAIN_CITY
+            if st == EntryState.WORLD_MAP_READY:
+                return ReadEmailGameState.WORLD_MAP_READY
+        except Exception:
+            pass
+
         return ReadEmailGameState.UNKNOWN
 
     def _detect_mail_badge(self, screenshot) -> Tuple[bool, float]:
-        if "mail_badge" not in self.frames:
-            return False, 1.0
-        return self.frames["mail_badge"].detect(screenshot)
+        if "mail_badge" in self.frames:
+            detected, score = self.frames["mail_badge"].detect(screenshot)
+            if detected:
+                return True, score
+
+        # Bilingual / VN: circular notification badge with white digit
+        # Located at top-right corner of bottom-bar Mail icon (approx x=254..276, y=586..612)
+        h, w = screenshot.shape[:2]
+        x1, x2 = int(0.635 * w), int(0.690 * w)
+        y1, y2 = int(0.900 * h), int(0.940 * h)
+        roi = screenshot[y1:y2, x1:x2]
+        if roi.size > 0:
+            hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+            red_mask = ((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 170)) & (hsv[:, :, 1] >= 120) & (hsv[:, :, 2] >= 100)
+            white_mask = (hsv[:, :, 1] < 60) & (hsv[:, :, 2] > 180)
+            red_count = int(np.sum(red_mask))
+            white_count = int(np.sum(white_mask))
+            if red_count >= 30 and white_count >= 4:
+                return True, 0.05
+
+        return False, 1.0
 
     def _detect_mail_screen(self, screenshot) -> Tuple[bool, float]:
-        if "mail_screen" not in self.frames:
-            return False, 1.0
-        return self.frames["mail_screen"].detect(screenshot)
+        # 1. English header
+        if "mail_screen" in self.frames:
+            detected, score = self.frames["mail_screen"].detect(screenshot)
+            if detected:
+                return True, score
+
+        # 2. Bilingual / Language-independent: dots button ("...") present at bottom-right
+        if "mail_dots_button" in self.frames:
+            detected, score = self.frames["mail_dots_button"].detect(screenshot)
+            if detected:
+                return True, score
+
+        return False, 1.0
 
     def _detect_mail_selection_mode(self, screenshot) -> Tuple[bool, float]:
         if "mail_selection_mode" not in self.frames:
@@ -233,11 +283,23 @@ class ReadEmailTask:
         frame = self.frames["mail_green_check"]
         h, w = screenshot.shape[:2]
 
-        # Extract ref region
-        ref_x1 = int(frame.ref_box[0][0] * w)
-        ref_y1 = int(frame.ref_box[0][1] * h)
-        ref_x2 = int(frame.ref_box[1][0] * w)
-        ref_y2 = int(frame.ref_box[1][1] * h)
+        # Extract ref region with ROI adaptation
+        if h != 652:
+            try:
+                from roi_adapter import adapt_box_pixel, AnchorType
+                (ref_x1, ref_y1), (ref_x2, ref_y2) = adapt_box_pixel(
+                    frame.ref_box, w, h, anchor=AnchorType.TOP
+                )
+            except Exception:
+                ref_x1 = int(frame.ref_box[0][0] * w)
+                ref_y1 = int(frame.ref_box[0][1] * h)
+                ref_x2 = int(frame.ref_box[1][0] * w)
+                ref_y2 = int(frame.ref_box[1][1] * h)
+        else:
+            ref_x1 = int(frame.ref_box[0][0] * w)
+            ref_y1 = int(frame.ref_box[0][1] * h)
+            ref_x2 = int(frame.ref_box[1][0] * w)
+            ref_y2 = int(frame.ref_box[1][1] * h)
 
         ref_x1 = max(0, min(ref_x1, w - 1))
         ref_y1 = max(0, min(ref_y1, h - 1))
@@ -259,9 +321,16 @@ class ReadEmailTask:
         return detected, score
 
     def _click_mail(self, screenshot) -> bool:
-        if "mail_icon" not in self.frames:
-            return False
-        return self.frames["mail_icon"].click_box("click", self.adapter, screenshot)
+        if "mail_icon" in self.frames:
+            det, _ = self.frames["mail_icon"].detect(screenshot)
+            if det:
+                return self.frames["mail_icon"].click_box("click", self.adapter, screenshot)
+
+        # Bilingual / VN bottom-bar mail button coordinate (x=245, y=625 on LDPlayer 652)
+        h = screenshot.shape[0] if screenshot is not None else 652
+        click_y = h - (652 - 625) if h != 652 else 625
+        self.adapter.click(245, click_y)
+        return True
 
     def _click_dots(self, screenshot) -> bool:
         if "mail_dots_button" not in self.frames:
@@ -278,9 +347,55 @@ class ReadEmailTask:
         )
 
     def _detect_congratulations_reward(self, screenshot) -> Tuple[bool, float]:
-        if "mail_congratulations_reward" not in self.frames:
-            return False, 1.0
-        return self.frames["mail_congratulations_reward"].detect(screenshot)
+        # 1. English congratulations detector
+        if "mail_congratulations_reward" in self.frames:
+            det, score = self.frames["mail_congratulations_reward"].detect(screenshot)
+            if det:
+                return True, score
+
+        # 2. Vietnamese congratulations detectors ("Chúc mừng nhận được")
+        for cand in ["header_congrats_vi", "header_congrats", "quest_reward_popup"]:
+            if cand in self.frames:
+                det, score = self.frames[cand].detect(screenshot, threshold=0.18)
+                if det:
+                    return True, score
+
+        # 3. Direct template match fallback across common landmark locations
+        for p_cand in [
+            "patterns/NewTasks/header_congrats_vi.png",
+            "patterns/Shared/header_congrats.png",
+            "patterns/Quest/template_quest_reward_popup.png",
+        ]:
+            if os.path.exists(p_cand):
+                tpl = cv2.imread(p_cand)
+                if tpl is not None:
+                    h, w = screenshot.shape[:2]
+                    th, tw = tpl.shape[:2]
+                    roi = screenshot[int(0.20 * h):int(0.35 * h), int(0.15 * w):int(0.85 * w)]
+                    if roi.shape[0] >= th and roi.shape[1] >= tw:
+                        try:
+                            res = cv2.matchTemplate(roi, tpl, cv2.TM_SQDIFF_NORMED)
+                            if float(res.min()) <= 0.18:
+                                return True, float(res.min())
+                            if roi.ndim == 3 and roi.shape[2] == 3:
+                                conv = cv2.cvtColor(roi, cv2.COLOR_RGB2BGR)
+                                res_c = cv2.matchTemplate(conv, tpl, cv2.TM_SQDIFF_NORMED)
+                                if float(res_c.min()) <= 0.18:
+                                    return True, float(res_c.min())
+                        except Exception:
+                            pass
+
+        # 4. Ribbon banner check (warm red/orange/gold ribbon in reward popup header)
+        h, w = screenshot.shape[:2]
+        ribbon_roi = screenshot[int(0.22 * h):int(0.34 * h), int(0.18 * w):int(0.82 * w)]
+        if ribbon_roi.size > 0:
+            hsv = cv2.cvtColor(ribbon_roi, cv2.COLOR_BGR2HSV)
+            # Check warm gold/red tones (H in [10, 35] or [165, 180])
+            warm_mask = (((hsv[:, :, 0] >= 10) & (hsv[:, :, 0] <= 35)) | (hsv[:, :, 0] >= 165)) & (hsv[:, :, 1] >= 100) & (hsv[:, :, 2] >= 100)
+            if int(np.sum(warm_mask > 0)) > 150:
+                return True, 0.05
+
+        return False, 1.0
 
     def _click_read_all_claim_all(self, screenshot) -> bool:
         if "mail_read_all_claim_all" not in self.frames:
@@ -295,6 +410,13 @@ class ReadEmailTask:
         return self.frames["mail_reward_gift"].detect(screenshot)
 
     def _detect_main_city(self, screenshot) -> Tuple[bool, float]:
+        try:
+            from entry_recovery import EntryRecovery, EntryState
+            st, sc = EntryRecovery().detect_state(screenshot)
+            if st == EntryState.MAIN_CITY:
+                return True, sc
+        except Exception:
+            pass
         if self.main_city_frame is None:
             return False, 1.0
         return self.main_city_frame.detect(screenshot)
@@ -358,10 +480,8 @@ class ReadEmailTask:
             time.sleep(1.0)
 
             exit_screenshot = self._capture_screenshot()
-            mc_ok, _ = self._detect_main_city(exit_screenshot) if self.main_city_frame else (False, 1.0)
-            wm_ok, _ = self.world_map_frame.detect(exit_screenshot) if self.world_map_frame else (False, 1.0)
-
-            if not mc_ok and not wm_ok:
+            st_exit = self._detect_game_state(exit_screenshot)
+            if st_exit not in self.ENTRY_STATES:
                 self.last_result = ReadEmailResult.TECHNICAL_FAILURE
                 return self.last_result
 

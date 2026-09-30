@@ -24,6 +24,7 @@ except ImportError:
 
 from entry_recovery import EntryState
 from adaptive_entry_guard import AdaptiveEntryRecovery, create_entry_recovery
+from roi_adapter import adapt_box_pixel, adapt_box_center, get_anchor_for_frame, AnchorType
 
 # ---------------------------------------------------------------------------
 # Config / Contract
@@ -271,7 +272,7 @@ def _ref_center(ref_box) -> Tuple[float, float]:
     return ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
 
 
-def _strip_absolute(ref_box, offset_frac: Tuple[float, float], wh: Tuple[int, int]) -> Tuple[int, int]:
+def _strip_absolute(ref_box, offset_frac: Tuple[float, float], wh: Tuple[int, int], anchor: Optional[AnchorType] = None) -> Tuple[int, int]:
     """
     Compute absolute pixel from relative offset inside ref_box.
 
@@ -280,21 +281,30 @@ def _strip_absolute(ref_box, offset_frac: Tuple[float, float], wh: Tuple[int, in
     wh: (W, H) screenshot size (or shape w,h)
     Returns (x_px, y_px)
     """
-    (x1, y1), (x2, y2) = ref_box
-    ox, oy = offset_frac
-    # absolute normalized
-    ax = x1 + (x2 - x1) * ox
-    ay = y1 + (y2 - y1) * oy
     W, H = wh
-    return int(ax * W), int(ay * H)
+    if H == 652:
+        (x1, y1), (x2, y2) = ref_box
+        ox, oy = offset_frac
+        ax = x1 + (x2 - x1) * ox
+        ay = y1 + (y2 - y1) * oy
+        return int(ax * W), int(ay * H)
+    else:
+        ((rx1, ry1), (rx2, ry2)) = adapt_box_pixel(ref_box, W, H, anchor=anchor)
+        ox, oy = offset_frac
+        x_px = int(rx1 + (rx2 - rx1) * ox)
+        y_px = int(ry1 + (ry2 - ry1) * oy)
+        return x_px, y_px
 
 
-def _center_absolute(ref_box, wh: Tuple[int, int]) -> Tuple[int, int]:
-    (x1, y1), (x2, y2) = ref_box
-    cx = (x1 + x2) / 2.0
-    cy = (y1 + y2) / 2.0
+def _center_absolute(ref_box, wh: Tuple[int, int], anchor: Optional[AnchorType] = None) -> Tuple[int, int]:
     W, H = wh
-    return int(cx * W), int(cy * H)
+    if H == 652:
+        (x1, y1), (x2, y2) = ref_box
+        cx = (x1 + x2) / 2.0
+        cy = (y1 + y2) / 2.0
+        return int(cx * W), int(cy * H)
+    else:
+        return adapt_box_center(ref_box, W, H, anchor=anchor)
 
 
 # ---------------------------------------------------------------------------
@@ -323,11 +333,13 @@ class ArmyFrame:
         with open(pickle_path, "rb") as f:
             data = pickle.load(f)
         # data contains ref_box and named boxes; use ref_box as primary
+        self.name = name
         if "ref_box" in data:
             self.ref_box = data["ref_box"]
             self.boxes = data
         else:
             raise ValueError(f"No ref_box in {pickle_path}")
+        self.anchor = get_anchor_for_frame(self.name, self.ref_box)
         # pattern crop: already correct; keep as ref_pattern
         self.ref_pattern = self.pattern
         # Multi-position search (frame_collect_button only): thu-nhan badge
@@ -348,21 +360,28 @@ class ArmyFrame:
         if not _HAS_CV2 or self.pattern is None:
             return False, 1.0
         h, w = screenshot.shape[:2]
-        (x1, y1), (x2, y2) = box
-        rx1 = max(0, min(int(x1 * w), w - 1))
-        ry1 = max(0, min(int(y1 * h), h - 1))
-        rx2 = max(rx1 + 1, min(int(x2 * w), w))
-        ry2 = max(ry1 + 1, min(int(y2 * h), h))
+        if h == 652:
+            (x1, y1), (x2, y2) = box
+            rx1 = max(0, min(int(x1 * w), w - 1))
+            ry1 = max(0, min(int(y1 * h), h - 1))
+            rx2 = max(rx1 + 1, min(int(x2 * w), w))
+            ry2 = max(ry1 + 1, min(int(y2 * h), h))
+            pw = max(6, int(0.015 * w))
+            ph = max(6, int(0.015 * h))
+        else:
+            anchor = getattr(self, "anchor", None) or get_anchor_for_frame(getattr(self, "name", ""), box)
+            ((rx1, ry1), (rx2, ry2)) = adapt_box_pixel(box, w, h, anchor=anchor)
+            pw = max(20, int(0.015 * w))
+            ph = max(20, int(0.015 * h))
 
         pat = self.ref_pattern
         if pat is None:
             return False, 1.0
 
         best_score = 1.0
+        best_center = None
 
         # 1. Padded search window around box (allows +/- 8-12px shift on emulator)
-        pw = max(6, int(0.015 * w))
-        ph = max(6, int(0.015 * h))
         sx1 = max(0, rx1 - pw)
         sy1 = max(0, ry1 - ph)
         sx2 = min(w, rx2 + pw)
@@ -372,10 +391,16 @@ class ArmyFrame:
         if search_region.size > 0 and search_region.shape[0] >= pat.shape[0] and search_region.shape[1] >= pat.shape[1]:
             try:
                 res1 = cv2.matchTemplate(search_region, pat, cv2.TM_SQDIFF_NORMED)
-                best_score = min(best_score, float(res1.min()))
+                min_v, _, min_l, _ = cv2.minMaxLoc(res1)
+                if min_v < best_score:
+                    best_score = float(min_v)
+                    best_center = (sx1 + min_l[0] + pat.shape[1] // 2, sy1 + min_l[1] + pat.shape[0] // 2)
                 if len(pat.shape) == 3 and pat.shape[2] == 3:
                     res2 = cv2.matchTemplate(search_region, pat[:, :, ::-1], cv2.TM_SQDIFF_NORMED)
-                    best_score = min(best_score, float(res2.min()))
+                    min_v2, _, min_l2, _ = cv2.minMaxLoc(res2)
+                    if min_v2 < best_score:
+                        best_score = float(min_v2)
+                        best_center = (sx1 + min_l2[0] + pat.shape[1] // 2, sy1 + min_l2[1] + pat.shape[0] // 2)
             except Exception:
                 pass
 
@@ -387,14 +412,25 @@ class ArmyFrame:
                 if reg_resized.shape[1] != pat.shape[1] or reg_resized.shape[0] != pat.shape[0]:
                     reg_resized = cv2.resize(reg_resized, (pat.shape[1], pat.shape[0]))
                 res_crop1 = cv2.matchTemplate(reg_resized, pat, cv2.TM_SQDIFF_NORMED)
-                best_score = min(best_score, float(res_crop1.min()))
+                min_c1 = float(res_crop1.min())
+                if min_c1 < best_score:
+                    best_score = min_c1
+                    best_center = (rx1 + rx2) // 2, (ry1 + ry2) // 2
                 if len(pat.shape) == 3 and pat.shape[2] == 3:
                     res_crop2 = cv2.matchTemplate(reg_resized, pat[:, :, ::-1], cv2.TM_SQDIFF_NORMED)
-                    best_score = min(best_score, float(res_crop2.min()))
+                    min_c2 = float(res_crop2.min())
+                    if min_c2 < best_score:
+                        best_score = min_c2
+                        best_center = (rx1 + rx2) // 2, (ry1 + ry2) // 2
             except Exception:
                 pass
 
-        return best_score <= threshold, best_score
+        if best_score <= threshold:
+            self.last_match_center = best_center
+            return True, best_score
+        else:
+            self.last_match_center = None
+            return False, best_score
 
     def detect(self, screenshot, threshold: float = 0.15):
         """BGR true-color detection like entry_recovery.SimpleFrame: no grayscale/RGB/BGR swap.
@@ -445,7 +481,11 @@ class ArmyFrame:
     def click_center(self, adapter, screenshot) -> bool:
         h, w = screenshot.shape[:2]
         box = self.matched_ref_box if self.matched_ref_box is not None else self.ref_box
-        cx, cy = _center_absolute(box, (w, h))
+        if h == 652:
+            cx, cy = _center_absolute(box, (w, h))
+        else:
+            anchor = getattr(self, "anchor", None) or get_anchor_for_frame(getattr(self, "name", ""), box)
+            cx, cy = adapt_box_center(box, w, h, anchor=anchor)
         adapter.click(cx, cy)
         return True
 
@@ -610,6 +650,8 @@ class ArmyTask:
                 return True
             if self.detect_collect_targets(screenshot):
                 return True
+            if self._is_present("frame_barracks_label", screenshot) and self._is_present("frame_mech_workshop_label", screenshot):
+                return True
         except Exception:
             return False
         return False
@@ -758,7 +800,8 @@ class ArmyTask:
         if frame is None:
             return False
         h, w = screenshot.shape[:2]
-        x, y = _strip_absolute(frame.ref_box, offset, (w, h))
+        anchor = getattr(frame, "anchor", None) or get_anchor_for_frame(frame_name, frame.ref_box)
+        x, y = _strip_absolute(frame.ref_box, offset, (w, h), anchor=anchor)
         self.adapter.click(x, y)
         return True
 
@@ -805,12 +848,15 @@ class ArmyTask:
             print(f"[ArmyTask] Idle scan {slot_id} ({SLOT_IDLE_FACILITY[slot_id]}): det={det}, score={score:.4f} (thr={SLOT_IDLE_MATCH_THRESHOLD})")
             if not det:
                 continue
-            hits.append({
+            hit = {
                 "slot": slot_id,
                 "box": box,
                 "score": float(score),
                 "facility": SLOT_IDLE_FACILITY[slot_id],
-            })
+            }
+            if getattr(frame, "last_match_center", None) is not None:
+                hit["center"] = frame.last_match_center
+            hits.append(hit)
         return hits
 
     def detect_idle_slots(self, screenshot) -> List[str]:
@@ -996,7 +1042,10 @@ class ArmyTask:
         # known grid identity + positive idle hit -> sufficient; label (when
         # present) is OR evidence only (post-collect toast can hide it).
         h_px, w_px = screenshot.shape[:2]
-        cx, cy = _center_absolute(hit["box"], (w_px, h_px))
+        if h_px != 652 and "center" in hit:
+            cx, cy = hit["center"]
+        else:
+            cx, cy = _center_absolute(hit["box"], (w_px, h_px), anchor=AnchorType.CENTER)
         self.adapter.click(cx, cy)
         self._facility_context = facility
         time.sleep(0.8)
@@ -1116,7 +1165,7 @@ class ArmyTask:
                    if t["facility"] == facility]
         if targets:
             h, w = ss.shape[:2]
-            cx, cy = _center_absolute(targets[0]["box"], (w, h))
+            cx, cy = _center_absolute(targets[0]["box"], (w, h), anchor=AnchorType.CENTER)
             self.adapter.click(cx, cy)
         else:
             # legacy single-box path: label required (no multi-box identity)
@@ -1139,7 +1188,7 @@ class ArmyTask:
         # first attempt: compute click via normalized box center
         ss0 = self._capture()
         h0, w0 = ss0.shape[:2]
-        x, y = _center_absolute(map_menu_box, (w0, h0))
+        x, y = _center_absolute(map_menu_box, (w0, h0), anchor=AnchorType.BOTTOM)
         self.adapter.click(x, y)
         time.sleep(1.8)  # panel retract fully per user note (island alias)
         ss = self._capture()
@@ -1149,7 +1198,7 @@ class ArmyTask:
             return True
         # fallback: second click same position (world_map fallback is same alias; world_map uses same island click in practice)
         h, w = ss.shape[:2]
-        x2, y2 = _center_absolute(map_menu_box, (w, h))
+        x2, y2 = _center_absolute(map_menu_box, (w, h), anchor=AnchorType.BOTTOM)
         self.adapter.click(x2, y2)
         time.sleep(1.2)
         ss2 = self._capture()
