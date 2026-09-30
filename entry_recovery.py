@@ -72,10 +72,24 @@ class SimpleFrame:
             return False, 1.0
 
         h, w = screenshot.shape[:2]
-        ref_x1 = max(0, min(int(self.ref_box[0][0] * w), w - 1))
-        ref_y1 = max(0, min(int(self.ref_box[0][1] * h), h - 1))
-        ref_x2 = max(ref_x1 + 1, min(int(self.ref_box[1][0] * w), w))
-        ref_y2 = max(ref_y1 + 1, min(int(self.ref_box[1][1] * h), h))
+        if h != 652:
+            try:
+                from roi_adapter import adapt_box_pixel
+                (ref_x1, ref_y1), (ref_x2, ref_y2) = adapt_box_pixel(self.ref_box, w, h)
+                ref_y1 = max(0, ref_y1 - 20)
+                ref_y2 = min(h, ref_y2 + 20)
+                ref_x1 = max(0, ref_x1 - 10)
+                ref_x2 = min(w, ref_x2 + 10)
+            except Exception:
+                ref_x1 = max(0, min(int(self.ref_box[0][0] * w), w - 1))
+                ref_y1 = max(0, min(int(self.ref_box[0][1] * h), h - 1))
+                ref_x2 = max(ref_x1 + 1, min(int(self.ref_box[1][0] * w), w))
+                ref_y2 = max(ref_y1 + 1, min(int(self.ref_box[1][1] * h), h))
+        else:
+            ref_x1 = max(0, min(int(self.ref_box[0][0] * w), w - 1))
+            ref_y1 = max(0, min(int(self.ref_box[0][1] * h), h - 1))
+            ref_x2 = max(ref_x1 + 1, min(int(self.ref_box[1][0] * w), w))
+            ref_y2 = max(ref_y1 + 1, min(int(self.ref_box[1][1] * h), h))
 
         ref_region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
         if ref_region.size == 0:
@@ -102,8 +116,16 @@ class SimpleFrame:
         """Click center of ref_box or named box."""
         h, w = screenshot.shape[:2]
         box = self.ref_box
-        cx = int((box[0][0] + box[1][0]) / 2 * w)
-        cy = int((box[0][1] + box[1][1]) / 2 * h)
+        if h != 652:
+            try:
+                from roi_adapter import adapt_box_center
+                cx, cy = adapt_box_center(box, w, h)
+            except Exception:
+                cx = int((box[0][0] + box[1][0]) / 2 * w)
+                cy = int((box[0][1] + box[1][1]) / 2 * h)
+        else:
+            cx = int((box[0][0] + box[1][0]) / 2 * w)
+            cy = int((box[0][1] + box[1][1]) / 2 * h)
         if adapter is not None and hasattr(adapter, "click"):
             adapter.click(cx, cy)
             return True
@@ -196,16 +218,104 @@ class EntryRecovery:
         if self.adapter is not None and hasattr(self.adapter, "click"):
             self.adapter.click(x, y)
 
+    # HUD exclusion zones (normalized space width=400)
+    HUD_EXCLUSION_HEADER_Y = 85
+    HUD_EXCLUSION_BOTTOM_DELTA = 75
+    HUD_EXCLUSION_LEFT_X = 65
+    HUD_EXCLUSION_FLOATING_EVENT_X = 280
+    HUD_EXCLUSION_FLOATING_EVENT_Y = 240
+
+    def is_in_hud_exclusion_zone(
+        self, x: int, y: int, w: int, h: int, modal_confirmed: bool = False
+    ) -> Tuple[bool, str]:
+        """
+        Check if (x, y) coordinate falls into a known fixed HUD area.
+        Returns:
+            (is_excluded: bool, zone_name: str)
+        """
+        # 1. Top Resource & Header HUD
+        if y <= self.HUD_EXCLUSION_HEADER_Y:
+            return True, "TOP_HEADER_HUD"
+
+        # 2. Bottom Navigation / Action Bar
+        bottom_y_threshold = h - self.HUD_EXCLUSION_BOTTOM_DELTA
+        if y >= bottom_y_threshold:
+            return True, "BOTTOM_NAV_BAR"
+
+        # 3. Left HUD (Quests, shields)
+        if x <= self.HUD_EXCLUSION_LEFT_X and 160 <= y <= 450:
+            return True, "LEFT_HUD"
+
+        # 4. Bottom Chat Bar
+        if 50 <= x <= 350 and (h - 130) <= y <= (h - 70):
+            return True, "CHAT_BAR_HUD"
+
+        # 5. Floating Activity/Event HUD Icons (top-right of open World Map / Main City)
+        # ONLY permitted if an actual modal container is confirmed!
+        if x >= self.HUD_EXCLUSION_FLOATING_EVENT_X and y <= self.HUD_EXCLUSION_FLOATING_EVENT_Y and not modal_confirmed:
+            return True, "FLOATING_EVENT_HUD_WITHOUT_MODAL"
+
+        return False, "OK"
+
+    def is_modal_container_confirmed(self, screenshot: np.ndarray) -> Tuple[bool, str]:
+        """
+        Determine whether an actual modal dialog, popup overlay, or full-screen ad is present.
+        Returns:
+            (is_confirmed: bool, reason: str)
+        """
+        if screenshot is None:
+            return False, "NULL_SCREENSHOT"
+
+        h, w = screenshot.shape[:2]
+
+        # 1. Dim Backdrop Check: Modals darken the left/right screen margins
+        edge_l = screenshot[int(0.25 * h):int(0.75 * h), 0:20].mean()
+        edge_r = screenshot[int(0.25 * h):int(0.75 * h), max(0, w - 20):w].mean()
+        edge_mean = (edge_l + edge_r) / 2.0
+        if edge_mean < 50.0:
+            return True, f"DIM_BACKDROP(edge_mean={edge_mean:.1f})"
+
+        # 2. Known Modal Header/Reward Patterns
+        for h_name in [
+            "header_daily_login_vn.png",
+            "header_login_reward_vi.png",
+            "header_login_reward_en.png",
+            "header_congrats.png",
+            "btn_nhan_thuong.png",
+        ]:
+            h_pat = self.reward_patterns.get(h_name)
+            if h_pat is not None and h >= h_pat.shape[0] and w >= h_pat.shape[1]:
+                res = cv2.matchTemplate(screenshot, h_pat, cv2.TM_SQDIFF_NORMED)
+                if float(res.min()) <= 0.12:
+                    return True, f"MODAL_HEADER({h_name}, score={float(res.min()):.4f})"
+
+        # 3. Full-screen takeover ad: No dim backdrop, but has an ultra-high-confidence
+        # close X match (score <= 0.04) in top-right
+        best_x_score = 1.0
+        for _, pat in self.close_patterns:
+            ph, pw = pat.shape[:2]
+            roi_x = screenshot[90:min(190, h), 310:min(390, w)]
+            if roi_x.shape[0] >= ph and roi_x.shape[1] >= pw:
+                res = cv2.matchTemplate(roi_x, pat, cv2.TM_SQDIFF_NORMED)
+                best_x_score = min(best_x_score, float(res.min()))
+
+        if best_x_score <= 0.04:
+            return True, f"FULLSCREEN_AD_STRICT_X(score={best_x_score:.4f})"
+
+        return False, f"NO_MODAL_DETECTED(edge_mean={edge_mean:.1f}, best_x={best_x_score:.4f})"
+
     def detect_state(self, screenshot: Optional[np.ndarray]) -> Tuple[EntryState, float]:
         """
         Detect whether screenshot is WORLD_MAP_READY, MAIN_CITY, or UNKNOWN.
-        Supports both English and Vietnamese (Binh Doan Z) clients.
+        Supports both English and Vietnamese (Binh Doan Z) clients across LDPlayer and Phone Farm.
 
         Returns:
             (EntryState, score)
         """
         if screenshot is None:
             return EntryState.UNKNOWN, 1.0
+
+        h, w = screenshot.shape[:2]
 
         # 1. Check WORLD_MAP_READY via radar_frame (search icon) or castle landmark
         radar_frame = self.frames.get("world_map_ready")
@@ -219,7 +329,15 @@ class EntryRecovery:
         if castle_frame is not None:
             castle_det, castle_score = castle_frame.detect(screenshot, threshold=0.15)
 
+        # Single landmark strict match (LDPlayer & high confidence)
         if radar_det or castle_det:
+            best_wm = min(radar_score, castle_score)
+            return EntryState.WORLD_MAP_READY, best_wm
+
+        # Composite multi-landmark verification for phone screens (h != 652):
+        # Both rotating radar and bottom castle landmark must be simultaneously present
+        # at their expected relative geometric positions.
+        if h != 652 and radar_score <= 0.35 and castle_score <= 0.25:
             best_wm = min(radar_score, castle_score)
             return EntryState.WORLD_MAP_READY, best_wm
 
@@ -240,7 +358,9 @@ class EntryRecovery:
                 if os.path.exists(p):
                     bag_pat = cv2.imread(p)
             if bag_pat is not None:
-                roi_bag = screenshot[600:652, 140:210]
+                # Dynamic bottom-bar ROI for both LDPlayer and Phone
+                bag_y1 = max(0, h - 52)
+                roi_bag = screenshot[bag_y1:h, 140:210]
                 if roi_bag.shape[0] >= bag_pat.shape[0] and roi_bag.shape[1] >= bag_pat.shape[1]:
                     res_b = cv2.matchTemplate(roi_bag, bag_pat, cv2.TM_SQDIFF_NORMED)
                     min_b = float(res_b.min())
@@ -263,9 +383,11 @@ class EntryRecovery:
     ) -> Optional[Tuple[int, int]]:
         """
         Scan for modal / ads Close X buttons in the top-right dialog region.
+        Strictly requires context confirmation that a modal/popup actually exists.
+        Rejects any candidates located in HUD exclusion zones.
 
         Args:
-            screenshot: Full emulator screenshot (400x652)
+            screenshot: Full emulator screenshot
             threshold: Match threshold (<= threshold means detected)
             roi_bounds: (y1, y2, x1, x2) search region
 
@@ -273,6 +395,12 @@ class EntryRecovery:
             (center_x, center_y) if found, else None
         """
         if screenshot is None or not self.close_patterns:
+            return None
+
+        # Context Check (Rule A.3): Confirm modal/popup presence before searching close button
+        modal_confirmed, modal_reason = self.is_modal_container_confirmed(screenshot)
+        if not modal_confirmed:
+            # No modal is present on screen -> NEVER scan or click close button on clean HUD!
             return None
 
         if screenshot.dtype != np.uint8:
@@ -305,11 +433,14 @@ class EntryRecovery:
                 min_val, _, min_loc, _ = cv2.minMaxLoc(res)
 
                 if min_val < best_score:
-                    best_score = min_val
-                    best_center = (
-                        x1 + min_loc[0] + pw // 2,
-                        y1 + min_loc[1] + ph // 2,
-                    )
+                    cx = x1 + min_loc[0] + pw // 2
+                    cy = y1 + min_loc[1] + ph // 2
+
+                    # HUD Exclusion Zone validation (Rule A.4)
+                    excluded, zone_name = self.is_in_hud_exclusion_zone(cx, cy, w, h, modal_confirmed=True)
+                    if not excluded:
+                        best_score = min_val
+                        best_center = (cx, cy)
 
         if best_score <= threshold:
             return best_center
@@ -395,10 +526,14 @@ class EntryRecovery:
                 roi_back = sc[10:55, 10:70]
                 if roi_back.shape[0] >= back_pat.shape[0] and roi_back.shape[1] >= back_pat.shape[1]:
                     res = cv2.matchTemplate(roi_back, back_pat, cv2.TM_SQDIFF_NORMED)
-                    if cv2.minMaxLoc(res)[0] <= 0.25:
+                    min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                    if min_val <= 0.25:
                         if allow_esc:
-                            print("[EntryRecovery] Sub-page back arrow detected. Pressing ESC to return...")
+                            cx = 10 + min_loc[0] + back_pat.shape[1] // 2
+                            cy = 10 + min_loc[1] + back_pat.shape[0] // 2
+                            print(f"[EntryRecovery] Sub-page back arrow detected at ({cx}, {cy}). Pressing ESC and clicking arrow...")
                             self.press_esc()
+                            self.click(cx, cy)
                             self.sleep_fn(1.5)
                         else:
                             print("[EntryRecovery] Sub-page back arrow detected. ESC suppressed (allow_esc=False).")
@@ -420,14 +555,22 @@ class EntryRecovery:
         if current_state == target_state:
             return True
 
+        # Compute adaptive click_y for bottom-left entry toggle button
+        click_y = 620
+        sc_sample = self.capture_screenshot()
+        if sc_sample is not None and sc_sample.shape[0] != 652:
+            h_sc, w_sc = sc_sample.shape[:2]
+            from roi_adapter import adapt_box_center, AnchorType
+            _, click_y = adapt_box_center(((0.015, 0.9034), (0.1925, 0.9985)), w_sc, h_sc, anchor=AnchorType.BOTTOM)
+
         if current_state == EntryState.WORLD_MAP_READY and target_state == EntryState.MAIN_CITY:
-            # Tap bottom-left Castle icon at (45, 620) to return to Main City
-            print("[EntryRecovery] Switching from WORLD_MAP_READY to MAIN_CITY (tap Castle at 45, 620)...")
-            self.click(45, 620)
+            # Tap bottom-left Castle icon to return to Main City
+            print(f"[EntryRecovery] Switching from WORLD_MAP_READY to MAIN_CITY (tap Castle at (45, {click_y}))...")
+            self.click(45, click_y)
         else:
-            # Tap bottom-left Floating Island/Globe icon at (45, 620) to switch to World Map
-            print("[EntryRecovery] Switching from MAIN_CITY to WORLD_MAP_READY (tap Island/Globe at 45, 620)...")
-            self.click(45, 620)
+            # Tap bottom-left Floating Island/Globe icon to switch to World Map
+            print(f"[EntryRecovery] Switching from MAIN_CITY to WORLD_MAP_READY (tap Island/Globe at (45, {click_y}))...")
+            self.click(45, click_y)
 
         self.sleep_fn(3.5)  # Wait for transition loading screen
 
@@ -498,14 +641,14 @@ class EntryRecovery:
                 self.sleep_fn(1.2)
                 continue
 
-            # Step 4: UNKNOWN dialog without Close X
+            # Step 4: UNKNOWN state handling (Rule A.7: Fail-safe, no blind clicking)
             if allow_esc:
                 self.press_esc()
                 self.sleep_fn(0.8)
             else:
-                # Tap neutral space to dismiss unpinned overlays (e.g. side drawer)
-                self.click(350, 400)
-                self.sleep_fn(1.0)
+                # Fail-safe: If no modal or safe recovery is confirmed, do NOT guess-click
+                print("[EntryRecovery] Screen is UNKNOWN and no modal confirmed. Fail-safe: suppress blind click.")
+                break
 
         # Final check after exhausting attempts
         final_sc = self.capture_screenshot()
@@ -554,10 +697,9 @@ class EntryRecovery:
                 self.sleep_fn(1.2)
                 continue
 
-            # Tap neutral area if drawer is open
-            self.click(350, 400)
-            self.sleep_fn(1.0)
-            self.sleep_fn(0.8)
+            # Fail-safe (Rule A.7): If no modal is confirmed, do NOT guess-click
+            print("[EntryRecovery] No modal confirmed in dismiss_all_popups. Fail-safe: suppress blind click.")
+            break
 
         final_sc = self.capture_screenshot()
         final_state, _ = self.detect_state(final_sc)

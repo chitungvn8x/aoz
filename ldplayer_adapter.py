@@ -18,9 +18,10 @@ import shutil
 import subprocess
 import numpy as np
 from emulator_adapter import EmulatorAdapter
+from device_adapter import DeviceAdapter
 
 
-class LDPlayerAdapter(EmulatorAdapter):
+class LDPlayerAdapter(EmulatorAdapter, DeviceAdapter):
     """LDPlayer 9 adapter - da xac minh process name sau khi test."""
 
     def __init__(self, process_name=None, window_title=None, window_size=None):
@@ -895,6 +896,133 @@ class LDPlayerAdapter(EmulatorAdapter):
     def get_screenshot_size(self) -> tuple:
         img = self.capture()
         return (img.shape[1], img.shape[0])
+
+    def capture_raw(self) -> np.ndarray:
+        return self.capture()
+
+    def get_scale(self) -> float:
+        return 1.0
+
+    def get_normalized_dimensions(self) -> tuple:
+        return (400, 652)
+
+    def get_device_dimensions(self) -> tuple:
+        return self.get_screenshot_size()
+
+    def input_text(self, text: str) -> None:
+        """Nhap text qua LDPlayer CLI action call.keyboard."""
+        try:
+            ldconsole = self._resolve_ldconsole_path()
+            idx = 0
+            try:
+                idx = self._resolve_instance_index()
+            except Exception:
+                idx = 0
+            subprocess.run([ldconsole, "action", "--index", str(idx), "--key", "call.keyboard", "--value", str(text)], timeout=5)
+        except Exception:
+            pass
+
+    @property
+    def supports_shake(self) -> bool:
+        """LDPlayer supports device shake via ldconsole rock and Ctrl+6."""
+        return True
+
+    def shake(self) -> bool:
+        """
+        Execute device shake command on LDPlayer.
+
+        Hierarchy:
+        1. Primary: Native LDPlayer CLI `ldconsole.exe rock --index <idx>` (official "摇一摇" Shake command).
+        2. Fallback: Win32 focused `Ctrl + 6` (default LDPlayer Shake hotkey) with keybd_event and press_key_combo.
+        """
+        # 1. Primary: Native ldconsole rock CLI command
+        try:
+            ldconsole_path = None
+            try:
+                ldconsole_path = self._resolve_ldconsole_path()
+            except Exception:
+                pass
+
+            if not ldconsole_path:
+                for candidate in [
+                    getattr(self, "_ldconsole_path", None),
+                    r"D:\LDPlayer\LDPlayer9\ldconsole.exe",
+                    r"C:\LDPlayer\LDPlayer9\ldconsole.exe",
+                ]:
+                    if candidate and os.path.isfile(candidate):
+                        ldconsole_path = candidate
+                        break
+
+            if ldconsole_path and os.path.isfile(ldconsole_path):
+                idx = 0
+                try:
+                    idx = self._resolve_instance_index()
+                except Exception:
+                    idx = 0
+
+                res = subprocess.run(
+                    [ldconsole_path, "rock", "--index", str(idx)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    shell=False,
+                )
+                if res.returncode == 0:
+                    print(f"[LDPlayerAdapter] Native ldconsole rock dispatched to instance {idx}")
+                    return True
+                else:
+                    print(f"[LDPlayerAdapter] ldconsole rock returned {res.returncode}, falling back to Ctrl+6")
+        except Exception as e:
+            print(f"[LDPlayerAdapter] Warning: ldconsole rock failed ({e}), falling back to Ctrl+6")
+
+        # 2. Fallback: Win32 focused Ctrl + 6 hotkey (strictly without F6 to avoid keymapping dialog)
+        try:
+            import ctypes
+            import time
+            user32 = ctypes.windll.user32
+
+            hwnd = getattr(self, "_hwnd", None)
+            if hwnd:
+                try:
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    user32.SetForegroundWindow(hwnd)
+                    time.sleep(0.15)
+                except Exception:
+                    pass
+
+            VK_CONTROL = 0x11
+            VK_6 = 0x36
+            KEYEVENTF_KEYUP = 0x0002
+
+            scan_mod = user32.MapVirtualKeyW(VK_CONTROL, 0)
+            scan_6 = user32.MapVirtualKeyW(VK_6, 0)
+
+            # Modifier DOWN
+            user32.keybd_event(VK_CONTROL, scan_mod, 0, 0)
+            time.sleep(0.05)
+
+            # Key DOWN
+            user32.keybd_event(VK_6, scan_6, 0, 0)
+            time.sleep(0.15)
+
+            # Key UP
+            user32.keybd_event(VK_6, scan_6, KEYEVENTF_KEYUP, 0)
+
+            # Modifier UP
+            time.sleep(0.05)
+            user32.keybd_event(VK_CONTROL, scan_mod, KEYEVENTF_KEYUP, 0)
+
+            if hasattr(self, "press_key_combo") and callable(self.press_key_combo):
+                try:
+                    self.press_key_combo("ctrl", "6")
+                except Exception:
+                    pass
+
+            print("[LDPlayerAdapter] Fallback Win32 Ctrl+6 shake dispatched successfully")
+            return True
+        except Exception as e:
+            print(f"[LDPlayerAdapter] Fallback Win32 shake failed: {e}")
+            return False
 
     @property
     def window(self):
