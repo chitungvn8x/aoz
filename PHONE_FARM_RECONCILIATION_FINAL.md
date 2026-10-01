@@ -65,7 +65,8 @@ The following 4 test files were explicitly excluded from the offline regression 
 1. `test_main_debug.py`: Live debugging utility; initializes Tkinter GUI mainloop and initiates active LDPlayer connection on import.
 2. `phase1_test.py`: Standalone manual validation script; requires live LDPlayer process and window handle.
 3. `template_test.py`: Standalone manual template visualizer; requires live LDPlayer window handle.
-4. `test_adapter_android_shell.py`: Excluded only for baseline comparison; contains 1 pre-existing BASELINE_EXISTING failure (`test_no_machine_specific_paths_in_source`) present on `integration/aoz` `227a64f`.
+
+*(Note: `test_adapter_android_shell.py` is 100% INCLUDED in the full offline regression. Only the single baseline-existing test `test_no_machine_specific_paths_in_source` was deselected via `--deselect`, while all other 30 tests in the suite were executed and passed).*
 
 ---
 
@@ -86,18 +87,19 @@ The following 4 test files were explicitly excluded from the offline regression 
 ## 6. Regression Results Summary
 
 ### A. Targeted Regression on Affected Suites
+- `test_adapter_android_shell.py` (30 selected, 1 deselected): **30 passed, 0 failed**
 - `test_roi_adapter.py`: **6 passed, 0 failed**
 - `test_entry_recovery.py`: **25 passed, 2 skipped, 0 failed**
 - `test_entry_recovery_integration.py`: **4 passed, 0 failed**
 - `test_city_harvest_task.py`: **21 passed, 0 failed**
 - `test_monster_task_e2e.py` & `test_monster_loop.py`: **16 passed, 0 failed**
 - Task suites (`quest`, `commander_skill`, `alliance_help`, `officer_recruit`, `wounded_healing`, `daily_login`, `bio_exploration`, `alliance_tech`, `army`): **183 passed, 2 skipped, 0 failed**
-- **Targeted Total:** **255 PASSED, 0 FAILED**
+- **Targeted Total:** **285 PASSED, 0 FAILED**
 
 ### B. Full Repository Offline Regression
-- **Command:** `python -m pytest --ignore=test_main_debug.py --ignore=phase1_test.py --ignore=template_test.py --ignore=test_adapter_android_shell.py -q`
-- **Duration:** 426.58s (7m 06s)
-- **Result:** **728 PASSED, 6 SKIPPED, 0 FAILED, 0 ERRORS**
+- **Command:** `python -m pytest --ignore=test_main_debug.py --ignore=phase1_test.py --ignore=template_test.py --deselect test_adapter_android_shell.py::TestMResolveLdconsolePath::test_no_machine_specific_paths_in_source -q`
+- **Duration:** 423.68s (7m 03s)
+- **Result:** **758 PASSED, 6 SKIPPED, 1 DESELECTED, 0 FAILED, 0 ERRORS**
 - **Reconciliation-caused failures:** **0**
 
 ---
