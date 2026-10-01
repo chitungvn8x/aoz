@@ -137,6 +137,6 @@ The following 4 test files were explicitly excluded from the offline regression 
 
 # `READY_FOR_PHONE_FARM_RECONCILIATION_MERGE`
 
-The reconciliation branch `reconcile/phone-farm-rollout` (HEAD `9ec13ca`) has successfully resolved all reconciliation regressions, preserved newer features on `integration/aoz` (HEAD `227a64f`), and achieved a clean offline regression run (`728 passed, 0 failed`).
+The reconciliation branch `reconcile/phone-farm-rollout` (Code HEAD `9ec13ca`) has successfully resolved all reconciliation regressions, preserved newer features on `integration/aoz` (HEAD `227a64f`), and achieved a clean offline regression run (`758 passed, 6 skipped, 1 deselected, 0 failed, 0 errors`).
 
 **Execution is STOPPED. Awaiting explicit User APPROVAL to merge `reconcile/phone-farm-rollout` into `integration/aoz`.**
