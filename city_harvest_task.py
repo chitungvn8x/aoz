@@ -52,6 +52,7 @@ class CityHarvestResult(Enum):
     SHAKE_EXECUTION_FAILED = "SHAKE_EXECUTION_FAILED"
     CANCELLED = "CANCELLED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
+    UNSUPPORTED_ON_DEVICE = "UNSUPPORTED_ON_DEVICE"
 
 
 class CityHarvestEventType(Enum):
@@ -70,6 +71,7 @@ class CityHarvestErrorCode(Enum):
     ERR_SHAKE_EXECUTION_FAILED = "ERR-SHAKE_EXECUTION_FAILED"
     ERR_CANCELLED = "ERR-CANCELLED"
     ERR_TECHNICAL_FAILURE = "ERR-TECHNICAL_FAILURE"
+    ERR_UNSUPPORTED_ON_DEVICE = "ERR-UNSUPPORTED_ON_DEVICE"
 
 
 # Terminal CityHarvestResult -> (error_code, recoverable, recovery_action)
@@ -99,6 +101,11 @@ _RESULT_ERROR_INFO: Dict[CityHarvestResult, Tuple[Optional[str], Optional[bool],
         CityHarvestErrorCode.ERR_TECHNICAL_FAILURE.value,
         False,
         "INSPECT_LOGS_AND_RESTART",
+    ),
+    CityHarvestResult.UNSUPPORTED_ON_DEVICE: (
+        CityHarvestErrorCode.ERR_UNSUPPORTED_ON_DEVICE.value,
+        False,
+        "EXECUTE_ON_SUPPORTED_DEVICE",
     ),
 }
 
@@ -481,110 +488,33 @@ class CityHarvestTask:
 
     def _trigger_shake(self) -> bool:
         """
-        Execute device shake command on LDPlayer.
-
-        Hierarchy:
-        1. Custom adapter.shake() if provided (e.g. unit test mocks).
-        2. Native LDPlayer CLI command: `ldconsole.exe rock --index <idx>` (official "摇一摇" Shake command).
-        3. Win32 fallback: Focus LDPlayer window and send `Ctrl + 6` (default LDPlayer Shake hotkey) with scancode mapping and hold delay.
+        Execute device shake command via adapter.
+        Delegates completely to self.adapter.shake().
         """
         if self.adapter is None:
             self._error = "Adapter is None; cannot perform device shake"
             return False
 
-        try:
-            # 1. Custom shake method on adapter (e.g. mock or custom adapter)
-            if hasattr(self.adapter, "shake") and callable(self.adapter.shake):
-                self.adapter.shake()
+        # 1. Primary: Custom or standard adapter.shake()
+        if hasattr(self.adapter, "shake") and callable(self.adapter.shake):
+            try:
+                res = self.adapter.shake()
+                return True if res is None else bool(res)
+            except Exception as e:
+                self._error = f"Exception during adapter.shake(): {e}"
+                return False
+
+        # 2. Fallback: Key combination for legacy mock adapters
+        if hasattr(self.adapter, "press_key_combo") and callable(self.adapter.press_key_combo):
+            try:
+                self.adapter.press_key_combo("ctrl", "6")
                 return True
+            except Exception as e:
+                self._error = f"Exception during press_key_combo: {e}"
+                return False
 
-            # 2. Primary: Native LDPlayer CLI `rock` command
-            ldconsole_path = None
-            if hasattr(self.adapter, "_resolve_ldconsole_path") and callable(self.adapter._resolve_ldconsole_path):
-                try:
-                    ldconsole_path = self.adapter._resolve_ldconsole_path()
-                except Exception:
-                    pass
-
-            if not ldconsole_path:
-                for candidate in [
-                    getattr(self.adapter, "_ldconsole_path", None),
-                    r"D:\LDPlayer\LDPlayer9\ldconsole.exe",
-                    r"C:\LDPlayer\LDPlayer9\ldconsole.exe",
-                ]:
-                    if candidate and os.path.isfile(candidate):
-                        ldconsole_path = candidate
-                        break
-
-            if ldconsole_path and os.path.isfile(ldconsole_path):
-                idx = 0
-                if hasattr(self.adapter, "_resolve_instance_index") and callable(self.adapter._resolve_instance_index):
-                    try:
-                        idx = self.adapter._resolve_instance_index()
-                    except Exception:
-                        idx = 0
-
-                try:
-                    res = subprocess.run(
-                        [ldconsole_path, "rock", "--index", str(idx)],
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                        shell=False,
-                    )
-                    if res.returncode == 0:
-                        print(f"[CityHarvestTask] Native ldconsole rock dispatched to instance {idx}")
-                        return True
-                except Exception as e:
-                    print(f"[CityHarvestTask] Warning: ldconsole rock failed ({e}), falling back to Ctrl+6")
-
-            # 3. Fallback: Win32 focused Ctrl + 6 hotkey (strictly without F6 to avoid keymapping dialog)
-            import ctypes
-            user32 = ctypes.windll.user32
-
-            hwnd = getattr(self.adapter, "_hwnd", None)
-            if hwnd:
-                try:
-                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                    user32.SetForegroundWindow(hwnd)
-                    time.sleep(0.15)
-                except Exception:
-                    pass
-
-            VK_CONTROL = 0x11
-            VK_6 = 0x36
-            KEYEVENTF_KEYUP = 0x0002
-
-            scan_mod = user32.MapVirtualKeyW(VK_CONTROL, 0)
-            scan_6 = user32.MapVirtualKeyW(VK_6, 0)
-
-            # Modifier DOWN
-            user32.keybd_event(VK_CONTROL, scan_mod, 0, 0)
-            time.sleep(0.05)
-
-            # Key DOWN
-            user32.keybd_event(VK_6, scan_6, 0, 0)
-            time.sleep(0.15)
-
-            # Key UP
-            user32.keybd_event(VK_6, scan_6, KEYEVENTF_KEYUP, 0)
-
-            # Modifier UP
-            time.sleep(0.05)
-            user32.keybd_event(VK_CONTROL, scan_mod, KEYEVENTF_KEYUP, 0)
-
-            # Redundancy: if adapter has press_key_combo, also invoke it
-            if hasattr(self.adapter, "press_key_combo") and callable(self.adapter.press_key_combo):
-                try:
-                    self.adapter.press_key_combo("ctrl", "6")
-                except Exception:
-                    pass
-
-            return True
-
-        except Exception as e:
-            self._error = f"Exception during device shake: {e}"
-            return False
+        self._error = "Adapter has neither shake() nor press_key_combo()"
+        return False
 
     def run(self, cancel_token=None) -> CityHarvestResult:
         """
@@ -640,6 +570,18 @@ class CityHarvestTask:
             if self._check_cancellation(cancel_token):
                 self._set_state(CityHarvestState.FAILED)
                 self._result = CityHarvestResult.CANCELLED
+                return self._result
+
+            # Check device shake capability (fail-safe gate for physical phones)
+            supports_shake = getattr(self.adapter, "supports_shake", None)
+            if supports_shake is None:
+                supports_shake = hasattr(self.adapter, "shake") or hasattr(self.adapter, "press_key_combo")
+
+            if not supports_shake:
+                self._set_state(CityHarvestState.FAILED)
+                self._error = "Device does not support shake capability (UNSUPPORTED_ON_DEVICE)"
+                self._result = CityHarvestResult.UNSUPPORTED_ON_DEVICE
+                print(f"[CityHarvestTask] Controlled termination: {self._error}")
                 return self._result
 
             # Step 2: Screen Stabilization (dismiss popups, promotions, login rewards)

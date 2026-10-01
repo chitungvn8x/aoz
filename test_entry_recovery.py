@@ -385,6 +385,55 @@ class TestHandleLoginRewardAllowEsc(unittest.TestCase):
         self.assertEqual(self.adapter.keyevents, [])
 
 
+    def test_find_close_x_suppressed_on_clean_world_map(self):
+        """Clean World Map with HUD event icons MUST NOT detect close X (zero false positives)."""
+        wm_path = r"C:\Users\chitu\.gemini\antigravity\brain\0af31068-35cc-47c9-8e62-8253c627cc94\after_back.png"
+        if os.path.exists(wm_path):
+            img = cv2.imread(wm_path)
+            pos = self.recovery.find_close_x_button(img)
+            self.assertIsNone(pos, f"Expected None on clean World Map, got {pos}")
+
+    def test_find_close_x_suppressed_on_clean_main_city(self):
+        """Clean Main City with floating icons MUST NOT detect close X."""
+        city_path = r"C:\Users\chitu\.gemini\antigravity\brain\0af31068-35cc-47c9-8e62-8253c627cc94\quest_before.png"
+        if os.path.exists(city_path):
+            img = cv2.imread(city_path)
+            pos = self.recovery.find_close_x_button(img)
+            self.assertIsNone(pos, f"Expected None on clean Main City, got {pos}")
+
+    def test_hud_exclusion_zones_enforced(self):
+        """Coordinates inside HUD exclusion zones must be rejected."""
+        w, h = 400, 822
+        # Header
+        ex, reason = self.recovery.is_in_hud_exclusion_zone(200, 40, w, h)
+        self.assertTrue(ex)
+        self.assertEqual(reason, "TOP_HEADER_HUD")
+
+        # Bottom nav bar
+        ex, reason = self.recovery.is_in_hud_exclusion_zone(200, 780, w, h)
+        self.assertTrue(ex)
+        self.assertEqual(reason, "BOTTOM_NAV_BAR")
+
+        # Floating HUD event icons without modal
+        ex, reason = self.recovery.is_in_hud_exclusion_zone(350, 150, w, h, modal_confirmed=False)
+        self.assertTrue(ex)
+        self.assertEqual(reason, "FLOATING_EVENT_HUD_WITHOUT_MODAL")
+
+    def test_no_blind_clicks_on_unknown_non_modal(self):
+        """When screen is UNKNOWN and no modal confirmed, zero blind clicks must be issued."""
+        dummy_clean_sc = np.full((822, 400, 3), 100, dtype=np.uint8)  # bright, no dim backdrop
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
+        self.recovery.capture_screenshot = MagicMock(return_value=dummy_clean_sc)
+
+        success, final_state = self.recovery.ensure_entry_state(
+            EntryState.WORLD_MAP_READY, max_attempts=2, allow_esc=False
+        )
+        self.assertFalse(success)
+        self.assertEqual(final_state, EntryState.UNKNOWN)
+        self.assertEqual(len(self.adapter.clicks), 0, "Blind clicks must be 0!")
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

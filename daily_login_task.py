@@ -221,10 +221,21 @@ class LandmarkPattern:
             # 1. ROI Matching using ref_box if available
             if self.ref_box is not None:
                 try:
-                    rx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
-                    ry1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
-                    rx2 = max(rx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
-                    ry2 = max(ry1 + 1, min(int(self.ref_box[1][1] * sh), sh))
+                    if sh != 652:
+                        try:
+                            from roi_adapter import adapt_box_pixel, get_anchor_for_frame, AnchorType
+                            anchor = get_anchor_for_frame(self.name, self.ref_box)
+                            (rx1, ry1), (rx2, ry2) = adapt_box_pixel(self.ref_box, sw, sh, anchor=anchor)
+                        except Exception:
+                            rx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
+                            ry1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
+                            rx2 = max(rx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
+                            ry2 = max(ry1 + 1, min(int(self.ref_box[1][1] * sh), sh))
+                    else:
+                        rx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
+                        ry1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
+                        rx2 = max(rx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
+                        ry2 = max(ry1 + 1, min(int(self.ref_box[1][1] * sh), sh))
 
                     roi = sc[ry1:ry2, rx1:rx2]
                     if roi.shape[0] == ph and roi.shape[1] == pw:
@@ -840,7 +851,8 @@ class DailyLoginTask:
                 self.sleep_fn(self.config.poll_interval_s)
 
             # Dismiss congratulations popup via neutral tap (safe, zero blind ESC)
-            self._click(200, 500)
+            tap_y = int(sc.shape[0] / 2 + (500 - 326)) if (sc is not None and sc.shape[0] != 652) else 500
+            self._click(200, tap_y)
             self.sleep_fn(1.0)
 
             # -------------------------------------------------------------

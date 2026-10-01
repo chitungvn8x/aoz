@@ -783,7 +783,8 @@ class MonsterTask:
     def _calculate_monster_entity_point(self, arrow_cx: int, arrow_cy: int, offset_y: int = 45) -> Tuple[int, int]:
         """Calculate monster entity click target point from cyan arrow location."""
         target_x = max(10, min(arrow_cx, 390))
-        target_y = max(10, min(arrow_cy + offset_y, 642))
+        max_y = getattr(self.adapter, "norm_height", 652) - 10 if hasattr(self, "adapter") else 642
+        target_y = max(10, min(arrow_cy + offset_y, max_y))
         return int(target_x), int(target_y)
 
     def _detect_monster_attack_button(self, screenshot: np.ndarray, threshold: float = 0.15) -> Tuple[bool, float, Tuple[int, int]]:
@@ -800,7 +801,10 @@ class MonsterTask:
         th, tw = tmpl.shape[:2]
         cx = min_loc[0] + tw // 2
         cy = min_loc[1] + th // 2
-        matched = (min_val <= threshold and cy <= 450)
+        h = screenshot.shape[0]
+        delta_c = (h // 2 - 326) if h != 652 else 0
+        max_cy = 450 + delta_c
+        matched = (min_val <= threshold and cy <= max_cy)
         return bool(matched), float(min_val), (cx, cy)
 
     def _detect_formation_screen(self, screenshot: np.ndarray, threshold: float = 0.15) -> Tuple[bool, float, Optional[Tuple[int, int]]]:
@@ -813,8 +817,12 @@ class MonsterTask:
         if hasattr(frame, "boxes") and "set_out" in frame.boxes:
             box = frame.boxes["set_out"]
             h, w = screenshot.shape[:2]
-            cx = int((box[0][0] + box[1][0]) / 2 * w)
-            cy = int((box[0][1] + box[1][1]) / 2 * h)
+            if h != 652:
+                from roi_adapter import adapt_box_center, AnchorType
+                cx, cy = adapt_box_center(box, w, h, anchor=AnchorType.BOTTOM)
+            else:
+                cx = int((box[0][0] + box[1][0]) / 2 * w)
+                cy = int((box[0][1] + box[1][1]) / 2 * h)
             set_out_center = (cx, cy)
         return bool(detected and score <= threshold), float(score), set_out_center
 

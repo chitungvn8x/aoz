@@ -21,8 +21,7 @@ from unittest.mock import MagicMock, call
 import numpy as np
 
 # Ensure import works from both worktree and artifact path
-sys.path.insert(0, os.path.dirname(__file__))
-sys.path.insert(0, "D:/Automation AI Tool/AOZ_DAILY_LOGIN")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from daily_login_task import (
     DailyLoginConfig,

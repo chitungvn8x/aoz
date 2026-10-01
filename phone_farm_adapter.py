@@ -1,0 +1,239 @@
+"""
+Phone Farm Adapter / AdbDeviceAdapter cho Samsung Galaxy Note10+ (va thiet bi Android that).
+Quan ly da ADB server ports [5037, 5038], tu dong discover port theo serial,
+chup lossless PNG, chuan hoa ve width=400 va map nguoc toa do truoc khi click.
+"""
+
+import os
+import time
+import subprocess
+from typing import List, Optional, Tuple
+import cv2
+import numpy as np
+
+from device_adapter import DeviceAdapter
+
+
+class PhoneFarmAdapter(DeviceAdapter):
+    """
+    Adapter dieu khien dien thoai Android that qua ADB truc tiep.
+    Tu dong discover serial tren cac port [5037, 5038] cua Xiaowei.
+    """
+
+    # Cache port theo serial giua cac instance
+    _PORT_CACHE: dict = {}
+
+    def __init__(
+        self,
+        serial: str,
+        adb_path: str = r"D:\xiaowei_android\tools\adb.exe",
+        ports: Optional[List[int]] = None,
+        target_width: int = 400,
+    ):
+        self.serial = str(serial).strip()
+        self.adb_path = os.path.abspath(adb_path)
+        self.ports = ports or [5037, 5038]
+        self.target_width = int(target_width)
+
+        self.active_port: Optional[int] = self._PORT_CACHE.get(self.serial)
+        self.raw_width: Optional[int] = None
+        self.raw_height: Optional[int] = None
+        self.scale: float = 1.0
+        self.norm_height: Optional[int] = None
+
+        self._last_raw_screenshot: Optional[np.ndarray] = None
+        self._last_norm_screenshot: Optional[np.ndarray] = None
+
+        if not os.path.exists(self.adb_path):
+            # Mot so filesystem ao (Xiaowei) tra ve False voi os.path.exists()
+            # du binary thuc su co the chay. Thu verify bang cach goi adb version.
+            try:
+                subprocess.run(
+                    [self.adb_path, "version"],
+                    capture_output=True, timeout=5, check=True
+                )
+            except Exception:
+                raise FileNotFoundError(f"Khong tim thay hoac khong chay duoc adb tai: {self.adb_path}")
+
+    def discover_port(self) -> int:
+        """
+        Quet danh sach cac port [5037, 5038] de tim port dang ket noi voi self.serial.
+        Kiem tra cached port truoc de toi uu toc do.
+        """
+        # Thu cached port truoc
+        cached = self._PORT_CACHE.get(self.serial)
+        ports_to_try = [cached] + [p for p in self.ports if p != cached] if cached else self.ports
+
+        print(f"[PhoneFarmAdapter] Dang tim kiem thiet bi {self.serial} tren cac port {ports_to_try}...")
+        for port in ports_to_try:
+            if port is None:
+                continue
+            try:
+                res = subprocess.run(
+                    [self.adb_path, "-P", str(port), "devices"],
+                    capture_output=True,
+                    text=True,
+                    timeout=4,
+                )
+                if res.returncode == 0:
+                    for line in res.stdout.splitlines():
+                        parts = line.strip().split()
+                        if len(parts) >= 2 and parts[0] == self.serial and parts[1] == "device":
+                            print(f"[PhoneFarmAdapter] [OK] Tim thay {self.serial} tren port {port} (status: device).")
+                            self.active_port = port
+                            self._PORT_CACHE[self.serial] = port
+                            return port
+            except Exception as e:
+                print(f"[PhoneFarmAdapter] Loi kiem tra port {port}: {e}")
+
+        raise ConnectionError(
+            f"Khong tim thay thiet bi {self.serial} tren bat ky port nao trong {self.ports}."
+        )
+
+    def _ensure_connected(self) -> int:
+        """Dam bao active_port hop le va thiet bi san sang."""
+        if self.active_port is None:
+            return self.discover_port()
+        return self.active_port
+
+    def _run_adb_cmd(self, cmd_args: List[str], retry_on_disconnect: bool = True, timeout: int = 10) -> subprocess.CompletedProcess:
+        """Thuc thi lenh adb voi co che rediscover port neu thiet bi bi ngat ket noi."""
+        port = self._ensure_connected()
+        full_cmd = [self.adb_path, "-P", str(port), "-s", self.serial] + cmd_args
+
+        try:
+            res = subprocess.run(full_cmd, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if retry_on_disconnect:
+                print(f"[PhoneFarmAdapter] Command timed out tren port {port}. Thu rediscover...")
+                self._PORT_CACHE.pop(self.serial, None)
+                self.discover_port()
+                return self._run_adb_cmd(cmd_args, retry_on_disconnect=False, timeout=timeout)
+            raise
+
+        # Kiem tra neu loi device not found
+        stderr_text = res.stderr.decode("utf-8", errors="ignore")
+        if res.returncode != 0 and ("device not found" in stderr_text.lower() or "device offline" in stderr_text.lower()):
+            if retry_on_disconnect:
+                print(f"[PhoneFarmAdapter] Thiet bi mat ket noi tren port {port}. Dang rediscover port...")
+                self._PORT_CACHE.pop(self.serial, None)
+                self.discover_port()
+                return self._run_adb_cmd(cmd_args, retry_on_disconnect=False, timeout=timeout)
+
+        return res
+
+    def connect(self) -> None:
+        """Khoi tao ket noi va doc thong so man hinh."""
+        self.discover_port()
+        # Chup screenshot ban dau de xac dinh kich thuoc
+        self.capture()
+        print(f"[PhoneFarmAdapter] Ket noi thanh cong {self.serial}: raw={self.raw_width}x{self.raw_height}, norm={self.target_width}x{self.norm_height}, scale={self.scale:.6f}")
+
+    def capture_raw(self) -> np.ndarray:
+        """Chup screenshot goc (lossless PNG) tu dien thoai."""
+        res = self._run_adb_cmd(["exec-out", "screencap", "-p"], timeout=12)
+        if res.returncode != 0 or not res.stdout:
+            raise RuntimeError(f"Loi chup screencap tren {self.serial}: {res.stderr.decode('utf-8', errors='ignore')}")
+
+        img_np = np.frombuffer(res.stdout, np.uint8)
+        img_bgr = cv2.imdecode(img_np, cv2.IMREAD_COLOR)
+        if img_bgr is None:
+            raise RuntimeError(f"Khong the decode anh PNG tu screencap (bytes={len(res.stdout)})")
+
+        self.raw_height, self.raw_width = img_bgr.shape[:2]
+        self._last_raw_screenshot = img_bgr
+        return img_bgr
+
+    def capture(self) -> np.ndarray:
+        """
+        Chup screenshot lossless PNG, doc kich thuoc runtime,
+        chuan hoa ve target_width=400 giu nguyen aspect ratio.
+        TUYET DOI KHONG resize ve 400x652.
+        """
+        raw_bgr = self.capture_raw()
+        h, w = raw_bgr.shape[:2]
+
+        self.scale = self.target_width / float(w)
+        self.norm_height = round(h * self.scale)
+
+        norm_bgr = cv2.resize(raw_bgr, (self.target_width, self.norm_height), interpolation=cv2.INTER_AREA)
+        self._last_norm_screenshot = norm_bgr
+        return norm_bgr
+
+    def capture_game_area(self) -> np.ndarray:
+        """Tuong thich interface Task cu: tra ve anh screenshot chuan hoa."""
+        return self.capture()
+
+    def capture_screenshot(self) -> np.ndarray:
+        """Alias cho capture() tuong thich EntryRecovery va adapter interfaces."""
+        return self.capture()
+
+    def click(self, norm_x: int, norm_y: int) -> None:
+        """
+        Nhan toa do normalized (400xH), quy doi sang toa do dien thoai that,
+        va gui lenh adb shell input tap.
+        """
+        dev_x, dev_y = self.map_to_device(norm_x, norm_y)
+        print(f"[PhoneFarmAdapter] CLICK norm=({norm_x}, {norm_y}) -> device=({dev_x}, {dev_y}) [scale={self.scale:.4f}]")
+        self._run_adb_cmd(["shell", "input", "tap", str(dev_x), str(dev_y)])
+
+    def swipe(self, norm_x1: int, norm_y1: int, norm_x2: int, norm_y2: int, duration_ms: int = 500) -> None:
+        """Quy doi toa do normalized va thuc hien swipe tren thiet bi that."""
+        dx1, dy1 = self.map_to_device(norm_x1, norm_y1)
+        dx2, dy2 = self.map_to_device(norm_x2, norm_y2)
+        print(f"[PhoneFarmAdapter] SWIPE norm=({norm_x1},{norm_y1})->({norm_x2},{norm_y2}) => dev=({dx1},{dy1})->({dx2},{dy2}) [{duration_ms}ms]")
+        self._run_adb_cmd(["shell", "input", "swipe", str(dx1), str(dy1), str(dx2), str(dy2), str(duration_ms)])
+
+    def send_key(self, key: str) -> None:
+        """Map cac phim string thong dung ve keyevent Android."""
+        if key == "{ESC}":
+            self.android_keyevent(4)
+        elif key == "{ENTER}":
+            self.android_keyevent(66)
+        else:
+            print(f"[PhoneFarmAdapter] Warning: Phim {key} chua co mapping, bo qua.")
+
+    def android_keyevent(self, keycode: int) -> None:
+        """Gui Android keyevent (4 = BACK, 66 = ENTER, v.v.)."""
+        print(f"[PhoneFarmAdapter] KEYEVENT keycode={keycode}")
+        self._run_adb_cmd(["shell", "input", "keyevent", str(keycode)])
+
+    def input_text(self, text: str) -> None:
+        """Nhap text qua adb shell input text."""
+        escaped = text.replace(" ", "\\ ")
+        self._run_adb_cmd(["shell", "input", "text", escaped])
+
+    def android_input_text(self, text: str) -> None:
+        """Alias cho input_text tuong thich contract Task."""
+        self.input_text(text)
+
+    def android_long_press(self, norm_x: int, norm_y: int, duration_ms: int = 1800) -> None:
+        """Thuc hien long press tai toa do normalized (tu dong adapt BOTTOM neu o day man hinh)."""
+        if self.norm_height != 652 and norm_y > 550:
+            norm_y = self.norm_height - (652 - norm_y)
+        dev_x, dev_y = self.map_to_device(norm_x, norm_y)
+        print(f"[PhoneFarmAdapter] LONG_PRESS norm=({norm_x}, {norm_y}) -> device=({dev_x}, {dev_y}) [{duration_ms}ms]")
+        self._run_adb_cmd(["shell", "input", "swipe", str(dev_x), str(dev_y), str(dev_x), str(dev_y), str(duration_ms)])
+
+    def get_scale(self) -> float:
+        return self.scale
+
+    def get_normalized_dimensions(self) -> Tuple[int, int]:
+        return (self.target_width, self.norm_height or 822)
+
+    def get_device_dimensions(self) -> Tuple[int, int]:
+        return (self.raw_width or 1080, self.raw_height or 2220)
+
+    @property
+    def supports_shake(self) -> bool:
+        """Phone Farm does not support software shake/sensor injection."""
+        return False
+
+    def shake(self) -> bool:
+        """Physical phone hardware cannot simulate accelerometer shake via ADB."""
+        return False
+
+
+# Alias
+AdbDeviceAdapter = PhoneFarmAdapter
+

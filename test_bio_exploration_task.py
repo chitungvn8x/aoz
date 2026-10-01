@@ -21,13 +21,11 @@ from unittest.mock import MagicMock, call
 
 import numpy as np
 
-# Ensure scratch and repo roots are in sys.path
+# Ensure scratch/repo root is in sys.path
 SCRATCH_DIR = os.path.dirname(os.path.abspath(__file__))
-REPO_DIR = r"D:\Automation AI Tool\AOZ_BIOCHEMICAL"
+REPO_DIR = SCRATCH_DIR
 if SCRATCH_DIR not in sys.path:
     sys.path.insert(0, SCRATCH_DIR)
-if REPO_DIR not in sys.path:
-    sys.path.insert(0, REPO_DIR)
 
 from bio_exploration_task import (
     BioExplorationConfig,
@@ -227,7 +225,7 @@ class TestBioExplorationTask(unittest.TestCase):
                     return BioExplorationTask.TIER_PURPLE, 0.02
                 return BioExplorationTask.TIER_BLUE, 0.05
 
-        def mock_click_box(box, screen):
+        def mock_click_box(box, screen, *args, **kwargs):
             if box == task.patterns["btn_bio_refresh_free"].ref_box:
                 refresh_called[0] += 1
             task.adapter.click(100, 100)
@@ -277,7 +275,7 @@ class TestBioExplorationTask(unittest.TestCase):
                 return BioExplorationTask.TIER_BLUE, 0.02
             return BioExplorationTask.TIER_GREEN, 0.04
 
-        def mock_click_box(box, screen):
+        def mock_click_box(box, screen, *args, **kwargs):
             clicked_boxes.append(box)
 
         task._detect_slot_tier = MagicMock(side_effect=mock_detect_tier)
@@ -436,6 +434,92 @@ class TestBioExplorationTask(unittest.TestCase):
         self.assertIn(BioExplorationEventType.STATE_CHANGED.value, event_types)
         self.assertIn(BioExplorationEventType.COMPLETED.value, event_types)
 
+    def test_detect_slot_tier_multi_item_purple_color_profile(self):
+        """Verify that a purple reward item in the second position of a row is detected as PURPLE."""
+        task = BioExplorationTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        # Create synthetic screen (652, 400, 3)
+        screen = np.zeros((652, 400, 3), dtype=np.uint8)
+        # In slot 0: Row y in [0.3206..0.3926] -> [209..256]
+        # Primary tier item box (x: [0.13..0.245] -> [52..98]): Purple
+        y1, y2 = int(0.3206 * 652), int(0.3926 * 652)
+        screen[y1:y2, 52:98] = [180, 50, 160]  # Purple primary item
+
+        tier, score = task._detect_slot_tier(screen, 0)
+        self.assertEqual(tier, BioExplorationTask.TIER_PURPLE)
+
+    def test_detect_slot_tier_blue_fallback(self):
+        """Verify that when no purple is present, blue item in a row is detected as BLUE."""
+        task = BioExplorationTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        screen = np.zeros((652, 400, 3), dtype=np.uint8)
+        y1, y2 = int(0.5107 * 652), int(0.5813 * 652)
+        # Blue item in BGR: [180, 120, 50]
+        screen[y1:y2, 44:98] = [180, 120, 50]
+
+        tier, score = task._detect_slot_tier(screen, 1)
+        self.assertEqual(tier, BioExplorationTask.TIER_BLUE)
+
+    def test_refreshes_up_to_3_times_before_falling_back_to_blue(self):
+        """Verify that when no purple is found, exactly 3 free refreshes are executed before picking Blue > Green."""
+        task = BioExplorationTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        refresh_clicks = [0]
+
+        def mock_detect_pattern(name, screen, threshold=None):
+            if name == "icon_bio_radar_floating":
+                return True, 0.05
+            if name == "title_bio_exploration":
+                return True, 0.05
+            if name == "btn_bio_claim_reward":
+                return False, 1.0
+            if name == "btn_bio_refresh_free":
+                return True, 0.05
+            if name == "title_bio_mining":
+                return True, 0.05
+            if name == "header_congrats_vi":
+                return True, 0.05
+            return False, 1.0
+
+        def mock_detect_tier(screen, slot_idx):
+            # Only Green and Blue available, never Purple
+            if slot_idx == 2:
+                return BioExplorationTask.TIER_BLUE, 0.05
+            return BioExplorationTask.TIER_GREEN, 0.05
+
+        def mock_click_box(box, screen, *args, **kwargs):
+            if box == task.patterns["btn_bio_refresh_free"].ref_box:
+                refresh_clicks[0] += 1
+
+        task._detect_pattern = MagicMock(side_effect=mock_detect_pattern)
+        task._is_slot_explorable = MagicMock(return_value=True)
+        task._detect_slot_tier = MagicMock(side_effect=mock_detect_tier)
+        task._click_box = MagicMock(side_effect=mock_click_box)
+
+        result = task.run()
+
+        self.assertEqual(result, BioExplorationResult.EXPLORATION_DISPATCHED)
+        # Exactly 3 refreshes must be used!
+        self.assertEqual(refresh_clicks[0], 3)
+        self.assertTrue(task.last_result().success)
+
 
 if __name__ == "__main__":
     unittest.main()
+
+

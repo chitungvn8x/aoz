@@ -66,16 +66,30 @@ class AdaptiveSimpleFrame(SimpleFrame):
     def _crop_region(self, screenshot) -> Optional[np.ndarray]:
         """Crop ref_box region and resize to pattern size (same logic as SimpleFrame.detect)."""
         h, w = screenshot.shape[:2]
-        ref_x1 = max(0, min(int(self.ref_box[0][0] * w), w - 1))
-        ref_y1 = max(0, min(int(self.ref_box[0][1] * h), h - 1))
-        ref_x2 = max(ref_x1 + 1, min(int(self.ref_box[1][0] * w), w))
-        ref_y2 = max(ref_y1 + 1, min(int(self.ref_box[1][1] * h), h))
+        if h != 652:
+            try:
+                from roi_adapter import adapt_box_pixel
+                (ref_x1, ref_y1), (ref_x2, ref_y2) = adapt_box_pixel(self.ref_box, w, h)
+                ref_y1 = max(0, ref_y1 - 20)
+                ref_y2 = min(h, ref_y2 + 20)
+                ref_x1 = max(0, ref_x1 - 10)
+                ref_x2 = min(w, ref_x2 + 10)
+            except Exception:
+                ref_x1 = max(0, min(int(self.ref_box[0][0] * w), w - 1))
+                ref_y1 = max(0, min(int(self.ref_box[0][1] * h), h - 1))
+                ref_x2 = max(ref_x1 + 1, min(int(self.ref_box[1][0] * w), w))
+                ref_y2 = max(ref_y1 + 1, min(int(self.ref_box[1][1] * h), h))
+        else:
+            ref_x1 = max(0, min(int(self.ref_box[0][0] * w), w - 1))
+            ref_y1 = max(0, min(int(self.ref_box[0][1] * h), h - 1))
+            ref_x2 = max(ref_x1 + 1, min(int(self.ref_box[1][0] * w), w))
+            ref_y2 = max(ref_y1 + 1, min(int(self.ref_box[1][1] * h), h))
         region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
         if region.size == 0:
             return None
-        if region.shape[0] != self.pattern.shape[0] or region.shape[1] != self.pattern.shape[1]:
+        if region.shape[0] < self.pattern.shape[0] or region.shape[1] < self.pattern.shape[1]:
             try:
-                region = cv2.resize(region, (self.pattern.shape[1], self.pattern.shape[0]))
+                region = cv2.resize(region, (max(self.pattern.shape[1], region.shape[1]), max(self.pattern.shape[0], region.shape[0])))
             except Exception:
                 return None
         return region
