@@ -119,20 +119,20 @@ There is no need for further modifications or redesign of the shared foundation 
 
 ---
 
-## 6. Strategic Analysis of Unrolled Tasks
+## 6. Status of Previously Unrolled Tasks (Now 100% Resolved)
 
 ### 1. `QuestTask` (`quest_task.py`)
-- **Scope:** Check quest icon for rewards, claim daily chests, switch to Growth tab, claim completed growth tasks, exit cleanly via ESC.
-- **Readiness:** **60% ready.**
-  - Complex state machine with multiple sub-views (Daily vs Growth tabs, chest popups).
-  - Requires anchor mapping for daily chest strip (bottom/center) and growth quest list items.
+- **Status:** **`PHONE_PRODUCTION_READY`** (Upgraded and Multi-Device Verified 5/5).
+- **Scope:** Check quest icon for rewards, claim daily chests via dynamic vertical scaling (`get_daily_chest_positions(h)`), switch to Growth tab via brightness contrast, exhaustive multi-group growth claim loop, clean 1-ESC exit to `MAIN_CITY`.
+- **Evidence:** `FINAL_REPORT_QUEST_ROLLOUT.md` (81 unit tests passing, pilot E2E pass, 5/5 cluster smoke pass, 100+ growth rewards claimed).
 
 ### 2. `CityHarvestTask` (`city_harvest_task.py`)
-- **Scope:** Collect produced resources in city via shake.
-- **Readiness:** **30% ready (Hardware Dependency).**
-  - Current implementation triggers LDPlayer emulator command `ldconsole rock --index <idx>` or Win32 `Ctrl+6`.
-  - Physical Samsung Note10+ hardware cannot execute `ldconsole rock`.
-  - Must evaluate whether in-game swipe/tap or ADB accelerometer broadcast can trigger harvest, or whether `CityHarvestTask` should remain emulator-specific.
+- **Status:** **`NOT_APPLICABLE`** (Hardware Capability-Gated: Emulator-Only Shake).
+- **Scope:** Collect produced resources in city via device shake.
+- **Capability Architecture:** Platform capability is abstracted cleanly to `DeviceAdapter.supports_shake` / `shake()`.
+  - `LDPlayerAdapter`: `supports_shake = True`, executes native `ldconsole rock` with Win32 `Ctrl+6` fallback.
+  - `PhoneFarmAdapter`: `supports_shake = False`, physical Note10+ unrooted ADB cannot inject sensor events (audited in `REPORT_CITY_HARVEST_PHONE_CAPABILITY_AUDIT.md`).
+  - `CityHarvestTask`: Cleanly terminates at capability gate returning `CityHarvestResult.UNSUPPORTED_ON_DEVICE` (`ERR-UNSUPPORTED_ON_DEVICE`) with zero fake success and zero blind clicks. Verified 5/5 across cluster (`FINAL_REPORT_CITY_HARVEST_ROLLOUT.md`).
 
 ---
 
@@ -154,11 +154,10 @@ There is no need for further modifications or redesign of the shared foundation 
    - `CityHarvestTask` (`city_harvest_task.py`) — Hardware capability limitation: shake emulator-only; capability-gated `UNSUPPORTED_ON_DEVICE` verified 5/5.
 
 6. **Task tiếp theo nên làm theo phân tích dependency:**  
-   **`CommanderSkillTask`** (`commander_skill_task.py`).  
-   *Lý do:*  
-   - Tác vụ sử dụng cùng mô hình ngăn kéo trái (left drawer) đã được kiểm chứng chuẩn xác qua Army, Tech, Hospital và Officer Recruit.
-   - Thao tác kích hoạt kỹ năng "Thu Hoạch Nhanh" (Harvest) hoàn toàn an toàn, có sẵn guard chống nạp kim cương/vàng.
-   - Giúp hoàn tất toàn bộ chu trình hỗ trợ phát triển thành phố tự động.
+   **Không còn Task nào cần rollout mới (0 Tasks remaining).**  
+   *Chi tiết:*  
+   - Toàn bộ 13/13 runnable tasks đã được kiểm chứng và phân loại đầy đủ (10 `PHONE_PRODUCTION_READY`, 2 `PHONE_CONTROLLED_PASS_PENDING_BRANCH`, 1 `NOT_APPLICABLE`, 0 `NOT_ROLLED_OUT`).
+   - Bước tiếp theo: Theo dõi opportunistic validation khi xuất hiện điều kiện tự nhiên cho 2 nhánh phụ (`DailyLoginTask` nhận thưởng ngày mới sau reset UTC 0h, và `AllianceHelpTask` nhấn nút Trợ giúp khi có đồng minh yêu cầu trợ giúp), và chuyển giao cho Git Manager chuẩn bị merge vào `integration/aoz`.
 
 7. **Có Task nào bị bỏ sót trong toàn bộ repository không:**  
    **HOÀN TOÀN KHÔNG.** Toàn bộ 13 file `*task*.py`, 13 class `*Task`, 13 tab dispatch trong `main.py` và 11 test suite đã được đối soát đồng bộ 100%.

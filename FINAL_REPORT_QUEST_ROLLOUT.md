@@ -142,12 +142,13 @@ ALL 5 DEVICES PASSED: True
 - **Dashboard Totals:**
   - `PHONE_PRODUCTION_READY`: **10**
   - `PHONE_CONTROLLED_PASS_PENDING_BRANCH`: **2** (`DailyLoginTask`, `AllianceHelpTask`)
-  - `NOT_ROLLED_OUT`: **1** (`CityHarvestTask`)
+  - `NOT_APPLICABLE`: **1** (`CityHarvestTask` — capability-gated emulator-only shake; see `REPORT_CITY_HARVEST_PHONE_CAPABILITY_AUDIT.md`)
+  - `NOT_ROLLED_OUT`: **0**
   - Total Application-Runnable Tasks: **13**
 
 ### Q14. Confirmation of STOP GATE
 - **STOP GATE ACKNOWLEDGED:**
-  - Execution stops immediately after `QuestTask` rollout.
-  - `CityHarvestTask` is strictly NOT rolled out.
+  - Execution stops after `QuestTask` rollout and `CityHarvestTask` capability audit/gating.
+  - `CityHarvestTask` is strictly capability-gated as `NOT_APPLICABLE` (`UNSUPPORTED_ON_DEVICE`).
   - Remote git operations: **0 remote git pushes**.
   - All artifacts and inventory reports synchronized.
