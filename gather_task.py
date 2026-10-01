@@ -918,10 +918,10 @@ class GatherTask:
             h_screen, w_screen = screenshot.shape[:2]
             if h_screen != 652:
                 from roi_adapter import adapt_box_center, AnchorType
-                _, click_y = adapt_box_center(((0.015, 0.9034), (0.1925, 0.9985)), w_screen, h_screen, anchor=AnchorType.BOTTOM)
-                self.adapter.click(45, click_y)
+                click_x, click_y = adapt_box_center(((0.015, 0.9034), (0.1925, 0.9985)), w_screen, h_screen, anchor=AnchorType.BOTTOM)
+                self.adapter.click(click_x, click_y)
             else:
-                self.adapter.click(45, 620)
+                self.adapter.click(50, 620)
             time.sleep(1.5)
 
             # Wait for World Map Ready

@@ -944,14 +944,7 @@ class LDPlayerAdapter(EmulatorAdapter, DeviceAdapter):
                 pass
 
             if not ldconsole_path:
-                for candidate in [
-                    getattr(self, "_ldconsole_path", None),
-                    r"D:\LDPlayer\LDPlayer9\ldconsole.exe",
-                    r"C:\LDPlayer\LDPlayer9\ldconsole.exe",
-                ]:
-                    if candidate and os.path.isfile(candidate):
-                        ldconsole_path = candidate
-                        break
+                ldconsole_path = getattr(self, "_ldconsole_path", None)
 
             if ldconsole_path and os.path.isfile(ldconsole_path):
                 idx = 0
