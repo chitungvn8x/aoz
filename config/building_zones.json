@@ -1,0 +1,414 @@
+{
+  "version": "1.0.0",
+  "reference_zone": "MAIN_ZONE",
+  "viewport_reference": {
+    "logical_width": 400,
+    "logical_height": 822,
+    "coordinate_space": "LOGICAL_INTEGER_PIXELS"
+  },
+  "description": "Authoritative building zones calibrated from MAIN_ZONE.",
+  "zones": {
+    "ZONE_00_MAIN": {
+      "zone_id": "ZONE_00_MAIN",
+      "zone_label": "Chủ thành liên minh",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [],
+      "candidate_buildings": [
+        "building_main_hall"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [
+        "zone_calibration_output\\session_20261009_150452\\step_001_web_preview.png"
+      ],
+      "notes": "Chủ thành liên minh (City Hall). Vị trí gốc MAIN_ZONE, không cần swipe.",
+      "created_at": "2026-10-09T15:04:52.000000+00:00"
+    },
+    "ZONE_01_VEHICLE": {
+      "zone_id": "ZONE_01_VEHICLE",
+      "zone_label": "Xưởng xe",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [
+        {
+          "step": 1,
+          "direction": "RIGHT",
+          "distance": 250,
+          "description": "Keo ban do sang phai 250 logical pixels"
+        },
+        {
+          "step": 2,
+          "direction": "UP",
+          "distance": 50,
+          "description": "Keo ban do len tren 50 logical pixels"
+        }
+      ],
+      "candidate_buildings": [
+        "building_garage"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [
+        "zone_calibration_output\\session_20261009_150452\\step_026.png"
+      ],
+      "notes": "Calibrated via session session_20261009_150452 (optimized=True)",
+      "created_at": "2026-10-09T15:19:48.584489+00:00"
+    },
+    "ZONE_02_CORE_SERVICES": {
+      "zone_id": "ZONE_02_CORE_SERVICES",
+      "zone_label": "Khu dịch vụ trung tâm",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [
+        {
+          "step": 1,
+          "direction": "LEFT",
+          "distance": 170,
+          "description": "Keo ban do sang trai 170 logical pixels"
+        },
+        {
+          "step": 2,
+          "direction": "DOWN",
+          "distance": 50,
+          "description": "Keo ban do xuong duoi 50 logical pixels"
+        }
+      ],
+      "candidate_buildings": [
+        "building_depot",
+        "building_hospital",
+        "building_academy",
+        "building_embassy"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [
+        "zone_calibration_output\\session_20261009_150452\\step_008.png"
+      ],
+      "notes": "Calibrated via session session_20261009_150452 (optimized=True)",
+      "created_at": "2026-10-09T15:08:04.609620+00:00"
+    },
+    "ZONE_03_INTELLIGENCE": {
+      "zone_id": "ZONE_03_INTELLIGENCE",
+      "zone_label": "Trung tâm tình báo",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [
+        {
+          "step": 1,
+          "direction": "LEFT",
+          "distance": 230,
+          "description": "Keo ban do sang trai 230 logical pixels"
+        },
+        {
+          "step": 2,
+          "direction": "DOWN",
+          "distance": 200,
+          "description": "Keo ban do xuong duoi 200 logical pixels"
+        }
+      ],
+      "candidate_buildings": [
+        "building_recon_center"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [
+        "zone_calibration_output\\session_20261009_150452\\step_018.png"
+      ],
+      "notes": "Calibrated via session session_20261009_150452 (optimized=True)",
+      "created_at": "2026-10-09T15:16:06.544948+00:00"
+    },
+    "ZONE_04_WALL": {
+      "zone_id": "ZONE_04_WALL",
+      "zone_label": "Tường cách ly",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [
+        {
+          "step": 1,
+          "direction": "LEFT",
+          "distance": 100,
+          "description": "Keo ban do sang trai 100 logical pixels"
+        },
+        {
+          "step": 2,
+          "direction": "UP",
+          "distance": 200,
+          "description": "Keo ban do len tren 200 logical pixels"
+        }
+      ],
+      "candidate_buildings": [
+        "building_city_wall"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [
+        "zone_calibration_output\\session_20261009_150452\\step_023.png"
+      ],
+      "notes": "Calibrated via session session_20261009_150452 (optimized=True)",
+      "created_at": "2026-10-09T15:18:16.532725+00:00"
+    },
+    "ZONE_05_RESOURCE_A": {
+      "zone_id": "ZONE_05_RESOURCE_A",
+      "zone_label": "Khu tài nguyên A",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [
+        {
+          "step": 1,
+          "direction": "LEFT",
+          "distance": 260,
+          "description": "Keo ban do sang trai 260 logical pixels"
+        },
+        {
+          "step": 2,
+          "direction": "LEFT",
+          "distance": 90,
+          "description": "Keo ban do sang trai 90 logical pixels"
+        },
+        {
+          "step": 3,
+          "direction": "UP",
+          "distance": 300,
+          "description": "Keo ban do len tren 300 logical pixels"
+        }
+      ],
+      "candidate_buildings": [
+        "building_farm",
+        "building_oil_refinery",
+        "building_steel_mill",
+        "building_training_grounds",
+        "building_mineral_mine",
+        "building_medic_station"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [
+        "zone_calibration_output\\session_20261009_150452\\step_069.png"
+      ],
+      "notes": "Calibrated via session session_20261009_150452 (optimized=True)",
+      "created_at": "2026-10-09T15:31:15.070961+00:00"
+    },
+    "ZONE_06_RESOURCE_B": {
+      "zone_id": "ZONE_06_RESOURCE_B",
+      "zone_label": "Khu tài nguyên B",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [
+        {
+          "step": 111,
+          "direction": "UP",
+          "distance": 150,
+          "swipe_start": [
+            200,
+            476
+          ],
+          "swipe_end": [
+            200,
+            326
+          ],
+          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_111.png"
+        },
+        {
+          "step": 112,
+          "direction": "LEFT",
+          "distance": 180,
+          "swipe_start": [
+            290,
+            401
+          ],
+          "swipe_end": [
+            110,
+            401
+          ],
+          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_112.png"
+        },
+        {
+          "step": 113,
+          "direction": "LEFT",
+          "distance": 180,
+          "swipe_start": [
+            290,
+            401
+          ],
+          "swipe_end": [
+            110,
+            401
+          ],
+          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_113.png"
+        },
+        {
+          "step": 114,
+          "direction": "LEFT",
+          "distance": 170,
+          "swipe_start": [
+            285,
+            401
+          ],
+          "swipe_end": [
+            115,
+            401
+          ],
+          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_114.png"
+        }
+      ],
+      "candidate_buildings": [
+        "building_farm",
+        "building_oil_refinery",
+        "building_steel_mill",
+        "building_training_grounds",
+        "building_mineral_mine",
+        "building_medic_station"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [
+        "zone_calibration_output\\session_20261009_150452\\step_114.png"
+      ],
+      "notes": "Calibrated via session session_20261009_150452 (optimized=False)",
+      "created_at": "2026-10-09T15:47:43.478056+00:00"
+    },
+    "ZONE_07_MILITARY": {
+      "zone_id": "ZONE_07_MILITARY",
+      "zone_label": "Khu quân sự",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [
+        {
+          "step": 1,
+          "direction": "LEFT",
+          "distance": 220,
+          "description": "Keo ban do sang trai 220 logical pixels"
+        },
+        {
+          "step": 2,
+          "direction": "UP",
+          "distance": 150,
+          "description": "Keo ban do len tren 150 logical pixels"
+        }
+      ],
+      "candidate_buildings": [
+        "building_camp",
+        "building_factory",
+        "building_workshop",
+        "building_hospital",
+        "building_embassy",
+        "building_academy"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [
+        "zone_calibration_output\\session_20261009_150452\\step_076.png"
+      ],
+      "notes": "Calibrated via session session_20261009_150452 (optimized=True)",
+      "created_at": "2026-10-09T15:37:50.579233+00:00"
+    },
+    "ZONE_08_RESIDENTIAL": {
+      "zone_id": "ZONE_08_RESIDENTIAL",
+      "zone_label": "Khu dân cư",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [
+        {
+          "step": 91,
+          "direction": "UP",
+          "distance": 100,
+          "swipe_start": [
+            200,
+            451
+          ],
+          "swipe_end": [
+            200,
+            351
+          ],
+          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_091.png"
+        },
+        {
+          "step": 92,
+          "direction": "LEFT",
+          "distance": 180,
+          "swipe_start": [
+            290,
+            401
+          ],
+          "swipe_end": [
+            110,
+            401
+          ],
+          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_092.png"
+        },
+        {
+          "step": 93,
+          "direction": "LEFT",
+          "distance": 180,
+          "swipe_start": [
+            290,
+            401
+          ],
+          "swipe_end": [
+            110,
+            401
+          ],
+          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_093.png"
+        },
+        {
+          "step": 94,
+          "direction": "LEFT",
+          "distance": 100,
+          "swipe_start": [
+            250,
+            401
+          ],
+          "swipe_end": [
+            150,
+            401
+          ],
+          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_094.png"
+        },
+        {
+          "step": 95,
+          "direction": "LEFT",
+          "distance": 50,
+          "swipe_start": [
+            225,
+            401
+          ],
+          "swipe_end": [
+            175,
+            401
+          ],
+          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_095.png"
+        }
+      ],
+      "candidate_buildings": [
+        "building_dispatch_center",
+        "building_house"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [
+        "zone_calibration_output\\session_20261009_150452\\step_095.png"
+      ],
+      "notes": "Calibrated via session session_20261009_150452 (optimized=False)",
+      "created_at": "2026-10-09T15:43:03.986835+00:00"
+    }
+  }
+}
