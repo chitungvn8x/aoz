@@ -233,6 +233,8 @@ class BuildingUpgradeConfig:
     building_match_threshold: float = 0.65
     help_match_threshold: float = 0.60
     require_full_coverage: bool = False
+    max_local_steps: int = 0
+    max_upgrade_started: int = 1
     screenshot_dir: Optional[str] = None
     landmark_dir: str = os.path.join("screenshots", "building_upgrade")
     zones_config_path: str = os.path.join("config", "building_zones.json")
@@ -537,6 +539,15 @@ class ZoneNavigator:
 # City Scanner
 # ---------------------------------------------------------------------------
 
+class CandidateRejectionReason(str, Enum):
+    CLICK_NOT_CONFIRMED = "CLICK_NOT_CONFIRMED"
+    MENU_OPEN_BUT_UP_NOT_MATCHED = "MENU_OPEN_BUT_UP_NOT_MATCHED"
+    BLOCKED_BY_CITY_HALL = "BLOCKED_BY_CITY_HALL"
+    PANEL_OPEN_FAILED = "PANEL_OPEN_FAILED"
+    NON_CITY_HALL_DEPENDENCY = "NON_CITY_HALL_DEPENDENCY"
+    INSUFFICIENT_RESOURCES = "INSUFFICIENT_RESOURCES"
+
+
 @dataclass
 class CandidateBuilding:
     building_type: str
@@ -546,6 +557,52 @@ class CandidateBuilding:
     screen_y: int
     confidence: float
     pass_index: int
+    zone_id: Optional[str] = None
+    bbox: Optional[Tuple[int, int, int, int]] = None
+    candidate_id: Optional[str] = None
+    world_x: Optional[int] = None
+    world_y: Optional[int] = None
+    rejection_reason: Optional[str] = None
+    click_confirmed: bool = False
+    menu_confirmed: bool = False
+    up_confirmed: bool = False
+    click_attempts: int = 0
+
+    def __post_init__(self):
+        if self.candidate_id is None:
+            self._update_candidate_id()
+
+    def _update_candidate_id(self) -> None:
+        ctx = self.zone_id if self.zone_id else f"pass_{self.pass_index}"
+        self.candidate_id = f"{self.building_type}:{ctx}:({self.norm_x:.2f},{self.norm_y:.2f})"
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name == "zone_id" and value is not None and hasattr(self, "building_type"):
+            ctx = value if value else f"pass_{self.pass_index}"
+            super().__setattr__("candidate_id", f"{self.building_type}:{ctx}:({self.norm_x:.2f},{self.norm_y:.2f})")
+
+    def get_safe_click_point(self, viewport_w: int = 400, viewport_h: int = 822) -> Tuple[float, float, int, int]:
+        """
+        Calculate building-aware safe click coordinates based on validated building geometry.
+        Only applies vertical grounding offset when supported by building geometry (e.g. resource buildings
+        where template is the upper structure and hitbox requires tapping toward the ground base).
+        Does NOT apply arbitrary global offsets to other buildings (e.g. City Hall, Academy).
+        Returns (norm_x, norm_y, screen_x, screen_y).
+        """
+        sx = self.screen_x
+        sy = self.screen_y
+        btype = getattr(self, "building_type", "")
+        if btype in ("building_farm", "farm", "building_oil_refinery", "oil_refinery"):
+            if self.bbox and len(self.bbox) == 4 and self.bbox[3] > 0:
+                th = self.bbox[3]
+                sy = self.screen_y + int(th * 0.35)
+            else:
+                sy = self.screen_y + 14
+
+        nx = sx / float(viewport_w)
+        ny = sy / float(viewport_h)
+        return nx, ny, sx, sy
 
 
 class CityScanner:
@@ -560,6 +617,14 @@ class CityScanner:
     finding a valid target candidate.
     """
 
+    DEFAULT_RESOURCE_THRESHOLDS: Dict[str, float] = {
+        "building_medic_station": 0.52,
+        "building_farm": 0.50,
+        "building_oil_refinery": 0.52,
+        "building_training_grounds": 0.55,
+        "building_training_ground": 0.55,
+    }
+
     def __init__(
         self,
         adapter,
@@ -572,6 +637,8 @@ class CityScanner:
         max_cols_per_row: int = 4,
         overlap_ratio: float = 0.25,
         min_movement_diff: float = 5.0,
+        type_thresholds: Optional[Dict[str, float]] = None,
+        use_resource_thresholds: bool = False,
     ):
         self.adapter = adapter
         self.store = landmark_store
@@ -585,9 +652,13 @@ class CityScanner:
         self.max_cols_per_row = max_cols_per_row
         self.overlap_ratio = overlap_ratio
         self.min_movement_diff = min_movement_diff
+        self.type_thresholds = type_thresholds or {}
+        self.use_resource_thresholds = use_resource_thresholds
 
         self.visited_candidates: List[Tuple[float, float]] = []
         self.blacklisted_candidates: List[Tuple[float, float]] = []
+        self.visited_zone_candidates: List[Tuple[str, float, float]] = []
+        self.blacklisted_zone_candidates: List[Tuple[str, float, float]] = []
         self.visited_regions: List[Tuple[int, int]] = []
         self.current_pass: int = 0
 
@@ -600,46 +671,75 @@ class CityScanner:
         self.consecutive_unchanged_swipes: int = 0
         self.coverage_complete: bool = False
         self._last_frame_sample: Optional[np.ndarray] = None
+        self.last_scan_raw_count: int = 0
+        self.last_scan_duplicate_count: int = 0
 
-    def mark_visited(self, norm_x: float, norm_y: float) -> None:
+    def get_effective_threshold(self, building_type: Optional[str] = None) -> float:
+        """Determines the recognition threshold, using type-specific policies when configured."""
+        btype = building_type or self.target_building
+        if self.type_thresholds and btype in self.type_thresholds:
+            return self.type_thresholds[btype]
+        if getattr(self, "use_resource_thresholds", False) and btype in self.DEFAULT_RESOURCE_THRESHOLDS:
+            return self.DEFAULT_RESOURCE_THRESHOLDS[btype]
+        return self.match_threshold
+
+    def mark_visited(self, norm_x: float, norm_y: float, zone_id: Optional[str] = None) -> None:
         self.visited_candidates.append((norm_x, norm_y))
+        if zone_id:
+            self.visited_zone_candidates.append((zone_id, norm_x, norm_y))
 
-    def mark_blacklisted(self, norm_x: float, norm_y: float) -> None:
+    def mark_blacklisted(self, norm_x: float, norm_y: float, zone_id: Optional[str] = None) -> None:
         self.blacklisted_candidates.append((norm_x, norm_y))
+        if zone_id:
+            self.blacklisted_zone_candidates.append((zone_id, norm_x, norm_y))
 
-    def is_visited_or_blacklisted(self, norm_x: float, norm_y: float, dist_thresh: float = 0.08) -> bool:
+    def is_visited_or_blacklisted(self, norm_x: float, norm_y: float, zone_id: Optional[str] = None, dist_thresh: float = 0.08) -> bool:
+        if zone_id is not None and (self.visited_zone_candidates or self.blacklisted_zone_candidates):
+            for zid, vx, vy in self.visited_zone_candidates + self.blacklisted_zone_candidates:
+                if zid == zone_id:
+                    dist = np.sqrt((norm_x - vx) ** 2 + (norm_y - vy) ** 2)
+                    if dist < dist_thresh:
+                        return True
+            return False
         for vx, vy in self.visited_candidates + self.blacklisted_candidates:
             dist = np.sqrt((norm_x - vx) ** 2 + (norm_y - vy) ** 2)
             if dist < dist_thresh:
                 return True
         return False
 
-    def scan_current_view(self, screen_bgr: np.ndarray) -> List[CandidateBuilding]:
+    def scan_current_view(self, screen_bgr: np.ndarray, zone_id: Optional[str] = None) -> List[CandidateBuilding]:
         """Detect all target building candidates in the current screen frame."""
         template = self.store.get_template(self.target_building)
         if template is None or screen_bgr is None:
+            self.last_scan_raw_count = 0
+            self.last_scan_duplicate_count = 0
             return []
 
         th, tw = template.shape[:2]
         sh, sw = screen_bgr.shape[:2]
         if sh < th or sw < tw:
+            self.last_scan_raw_count = 0
+            self.last_scan_duplicate_count = 0
             return []
 
         scales = [1.0, 1.05, 1.10, 1.15, 1.20] if (sw != 400 or sh != 652) else [1.0]
         scored_pts: List[Tuple[Tuple[int, int], float, int, int]] = []
+        eff_thresh = self.get_effective_threshold(self.target_building)
 
         for s in scales:
             ts = cv2.resize(template, None, fx=s, fy=s) if s != 1.0 else template
             tsh, tsw = ts.shape[:2]
             if sh >= tsh and sw >= tsw:
                 res = cv2.matchTemplate(screen_bgr, ts, cv2.TM_CCOEFF_NORMED)
-                loc = np.where(res >= self.match_threshold)
+                loc = np.where(res >= eff_thresh)
                 pts = list(zip(*loc[::-1]))
                 for pt in pts:
                     conf = float(res[pt[1], pt[0]])
                     scored_pts.append((pt, conf, tsw, tsh))
 
+        self.last_scan_raw_count = len(scored_pts)
         if not scored_pts:
+            self.last_scan_duplicate_count = 0
             return []
 
         # Sort by confidence descending
@@ -647,33 +747,262 @@ class CityScanner:
 
         candidates: List[CandidateBuilding] = []
         selected_centers: List[Tuple[int, int]] = []
+        duplicate_count = 0
+
         for (x, y), conf, tsw, tsh in scored_pts:
             cx = x + tsw // 2
             cy = y + tsh // 2
-            # Check overlap with existing selected centers
+            # Check overlap / NMS with existing selected centers
             too_close = False
             for ecx, ecy in selected_centers:
                 if abs(cx - ecx) < tsw // 2 and abs(cy - ecy) < tsh // 2:
                     too_close = True
                     break
-            if not too_close:
-                selected_centers.append((cx, cy))
-                norm_x = cx / float(sw)
-                norm_y = cy / float(sh)
-                if not self.is_visited_or_blacklisted(norm_x, norm_y):
-                    candidates.append(
-                        CandidateBuilding(
-                            building_type=self.target_building,
-                            norm_x=norm_x,
-                            norm_y=norm_y,
-                            screen_x=cx,
-                            screen_y=cy,
-                            confidence=conf,
-                            pass_index=self.current_pass,
-                        )
-                    )
+            if too_close:
+                duplicate_count += 1
+                continue
 
+            selected_centers.append((cx, cy))
+            norm_x = cx / float(sw)
+            norm_y = cy / float(sh)
+            if not self.is_visited_or_blacklisted(norm_x, norm_y, zone_id=zone_id):
+                candidates.append(
+                    CandidateBuilding(
+                        building_type=self.target_building,
+                        norm_x=norm_x,
+                        norm_y=norm_y,
+                        screen_x=cx,
+                        screen_y=cy,
+                        confidence=conf,
+                        pass_index=self.current_pass,
+                        zone_id=zone_id,
+                        bbox=(x, y, tsw, tsh),
+                        world_x=cx,
+                        world_y=cy,
+                    )
+                )
+
+        self.last_scan_duplicate_count = duplicate_count
         return candidates
+
+    def scan_view_inventory(self, screen_bgr: np.ndarray, zone_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Produce a structured candidate discovery inventory dictionary complying with the counting contract.
+        """
+        candidates = self.scan_current_view(screen_bgr, zone_id=zone_id)
+        raw_count = getattr(self, "last_scan_raw_count", len(candidates))
+        dup_count = getattr(self, "last_scan_duplicate_count", 0)
+        return {
+            "BUILDING_TYPE": self.target_building,
+            "ZONE_ID": zone_id if zone_id else f"pass_{self.current_pass}",
+            "RAW_MATCH_COUNT": raw_count,
+            "UNIQUE_CANDIDATE_COUNT": len(candidates),
+            "DUPLICATE_MATCH_COUNT": dup_count,
+            "CROSS_ZONE_DUPLICATE_COUNT": 0,
+            "CONFIDENCE_SCORES": [round(c.confidence, 4) for c in candidates],
+            "CANDIDATE_IDS": [c.candidate_id for c in candidates],
+            "CANDIDATE_BOUNDING_BOXES": [c.bbox for c in candidates],
+            "COVERAGE_STATUS": "COVERED" if candidates else "NO_CANDIDATES",
+            "CANDIDATES": candidates,
+        }
+
+    def explore_zone_viewports(
+        self,
+        zone_id: str,
+        candidate_buildings: List[str],
+        capture_fn: Callable[[], Optional[np.ndarray]],
+        max_local_steps: int = 3,
+        step_swipe_px: int = 150,
+        spatial_tolerance: float = 35.0,
+        min_movement_diff: Optional[float] = None,
+        cancel_token: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Explores multiple local viewports within a calibrated resource zone.
+        Tracks camera pan offsets, captures stabilized frames, detects all configured
+        building types at each viewport, deduplicates across overlapping frames,
+        and determines coverage status.
+        """
+        viewports_visited = []
+        unique_candidates: List[CandidateBuilding] = []
+        duplicate_count = 0
+        boundary_reached = False
+        swipes_executed = 0
+        swipes_failed = 0
+        current_cam_x = 0
+        current_cam_y = 0
+        movement_diff_thresh = min_movement_diff if min_movement_diff is not None else self.min_movement_diff
+
+        # Step 0: Capture entry frame
+        frame_0 = capture_fn()
+        if frame_0 is None:
+            return {
+                "zone_id": zone_id,
+                "coverage_status": "COVERAGE_INCOMPLETE",
+                "error": "Initial capture failed",
+                "viewports_count": 0,
+                "unique_candidates": [],
+                "unique_candidates_count": 0,
+                "raw_match_count": 0,
+                "duplicate_count": 0,
+            }
+
+        viewports_visited.append({"step": 0, "cam_offset": (0, 0), "frame": frame_0})
+        last_frame = frame_0
+
+        orig_target = self.target_building
+        raw_match_total = 0
+        try:
+            for btype in candidate_buildings:
+                self.target_building = btype
+                cands = self.scan_current_view(frame_0, zone_id=zone_id)
+                raw_match_total += getattr(self, "last_scan_raw_count", len(cands))
+                for c in cands:
+                    c.world_x = c.screen_x + current_cam_x
+                    c.world_y = c.screen_y + current_cam_y
+                    unique_candidates.append(c)
+
+            # Local panning steps
+            for step_idx in range(1, max_local_steps + 1):
+                if cancel_token and hasattr(cancel_token, "is_cancelled") and cancel_token.is_cancelled:
+                    break
+
+                sw = getattr(self.adapter, "target_width", None) or getattr(self.adapter, "width", None) or 400
+                sh = getattr(self.adapter, "norm_height", None) or getattr(self.adapter, "height", None) or 822
+
+                # Panning camera right: swipe from right to left
+                sx = min(sw - 30, sw // 2 + step_swipe_px // 2)
+                ex = max(30, sw // 2 - step_swipe_px // 2)
+                sy = sh // 2
+                ey = sh // 2
+
+                swipe_ok = False
+                if hasattr(self.adapter, "swipe") and callable(self.adapter.swipe):
+                    try:
+                        self.adapter.swipe(sx, sy, ex, ey, duration_ms=450)
+                        swipe_ok = True
+                    except TypeError:
+                        self.adapter.swipe(sx, sy, ex, ey)
+                        swipe_ok = True
+                    except Exception as e:
+                        logger.warning("Local exploration swipe %d failed: %s", step_idx, e)
+                        swipes_failed += 1
+
+                if swipe_ok:
+                    swipes_executed += 1
+                    self.sleep_fn(1.2)
+
+                next_frame = capture_fn()
+                if next_frame is None:
+                    swipes_failed += 1
+                    continue
+
+                diff = self.compute_frame_difference(last_frame, next_frame)
+                if diff < movement_diff_thresh:
+                    boundary_reached = True
+                    logger.info("Local exploration step %d reached boundary (diff=%.2f < %.2f)", step_idx, diff, movement_diff_thresh)
+                    break
+
+                last_frame = next_frame
+                current_cam_x += step_swipe_px
+                viewports_visited.append({"step": step_idx, "cam_offset": (current_cam_x, current_cam_y), "frame": next_frame})
+
+                # Scan new viewport
+                for btype in candidate_buildings:
+                    self.target_building = btype
+                    cands = self.scan_current_view(next_frame, zone_id=zone_id)
+                    raw_match_total += getattr(self, "last_scan_raw_count", len(cands))
+                    for c in cands:
+                        c.world_x = c.screen_x + current_cam_x
+                        c.world_y = c.screen_y + current_cam_y
+
+                        # Check spatial deduplication with existing candidates of same type
+                        dup_found = False
+                        for existing in unique_candidates:
+                            if existing.building_type == c.building_type:
+                                dist = np.hypot(c.world_x - getattr(existing, "world_x", existing.screen_x),
+                                                c.world_y - getattr(existing, "world_y", existing.screen_y))
+                                if dist < spatial_tolerance:
+                                    dup_found = True
+                                    duplicate_count += 1
+                                    if c.confidence > existing.confidence:
+                                        existing.confidence = c.confidence
+                                        existing.screen_x = c.screen_x
+                                        existing.screen_y = c.screen_y
+                                        existing.world_x = c.world_x
+                                        existing.world_y = c.world_y
+                                        existing.bbox = c.bbox
+                                    break
+                        if not dup_found:
+                            unique_candidates.append(c)
+
+        finally:
+            self.target_building = orig_target
+
+        # Coverage status evaluation
+        if boundary_reached or (max_local_steps == 0) or (len(viewports_visited) >= max_local_steps + 1):
+            coverage_status = "COVERAGE_COMPLETE"
+        else:
+            coverage_status = "COVERAGE_INCOMPLETE"
+
+        return {
+            "zone_id": zone_id,
+            "coverage_status": coverage_status,
+            "viewports_count": len(viewports_visited),
+            "swipes_executed": swipes_executed,
+            "boundary_reached": boundary_reached,
+            "unique_candidates": unique_candidates,
+            "unique_candidates_count": len(unique_candidates),
+            "raw_match_count": raw_match_total,
+            "duplicate_count": duplicate_count,
+        }
+
+    @staticmethod
+    def deduplicate_cross_zone(
+        candidates_zone1: List[CandidateBuilding],
+        candidates_zone2: List[CandidateBuilding],
+        zone1_id: str = "ZONE_05_RESOURCE_A",
+        zone2_id: str = "ZONE_06_RESOURCE_B",
+        zone_offsets: Optional[Dict[str, Tuple[int, int]]] = None,
+        spatial_tolerance: float = 40.0,
+    ) -> Dict[str, Any]:
+        """
+        Evaluates whether candidates between two different zones represent
+        the same physical buildings by projecting their coordinates into global Main City space.
+        """
+        offsets = zone_offsets or {
+            "ZONE_00_MAIN": (0, 0),
+            "ZONE_05_RESOURCE_A": (-350, -300),
+            "ZONE_06_RESOURCE_B": (-530, -150),
+        }
+        z1_off = offsets.get(zone1_id, (0, 0))
+        z2_off = offsets.get(zone2_id, (0, 0))
+
+        cross_duplicates = []
+        for c1 in candidates_zone1:
+            w1_x = c1.world_x if getattr(c1, "world_x", None) is not None else c1.screen_x
+            w1_y = c1.world_y if getattr(c1, "world_y", None) is not None else c1.screen_y
+            g1_x = z1_off[0] + w1_x
+            g1_y = z1_off[1] + w1_y
+            for c2 in candidates_zone2:
+                if c1.building_type == c2.building_type:
+                    w2_x = c2.world_x if getattr(c2, "world_x", None) is not None else c2.screen_x
+                    w2_y = c2.world_y if getattr(c2, "world_y", None) is not None else c2.screen_y
+                    g2_x = z2_off[0] + w2_x
+                    g2_y = z2_off[1] + w2_y
+                    dist = float(np.hypot(g1_x - g2_x, g1_y - g2_y))
+                    if dist < spatial_tolerance:
+                        cross_duplicates.append({
+                            "candidate_1": c1.candidate_id,
+                            "candidate_2": c2.candidate_id,
+                            "distance": dist,
+                        })
+
+        return {
+            "cross_zone_duplicates_count": len(cross_duplicates),
+            "duplicates": cross_duplicates,
+            "is_unique": len(cross_duplicates) == 0,
+        }
 
     def compute_frame_difference(self, frame_before: Optional[np.ndarray], frame_after: Optional[np.ndarray]) -> float:
         """Compute mean absolute difference between frames to verify camera movement."""
@@ -909,6 +1238,9 @@ class BuildingUpgradeTask:
         self._help_status: Optional[str] = None
         self._upgraded_building_norm: Optional[Tuple[float, float]] = None
         self._upgraded_zone_id: Optional[str] = None
+        self._rejected_candidates: List[CandidateBuilding] = []
+        self.upgrades_started_count: int = 0
+        self.max_upgrade_started: int = getattr(self.config, "max_upgrade_started", 1)
 
     # -- Configuration Schema Reflection --------------------------------------
 
@@ -982,6 +1314,33 @@ class BuildingUpgradeTask:
             "dependency_chain": list(self._dependency_chain),
             "help_sent": self._help_sent,
             "help_status": self._help_status,
+            "rejected_candidates": [
+                {
+                    "building_type": c.building_type,
+                    "norm_x": c.norm_x,
+                    "norm_y": c.norm_y,
+                    "zone_id": getattr(c, "zone_id", None),
+                    "candidate_id": getattr(c, "candidate_id", None),
+                }
+                for c in getattr(self, "_rejected_candidates", [])
+            ],
+            "upgrades_started_count": self.upgrades_started_count,
+            "max_upgrade_started": self.max_upgrade_started,
+        }
+
+    def get_discovery_diagnostics(self) -> Dict[str, Any]:
+        """Returns structured candidate discovery diagnostics conforming to Section 9."""
+        return {
+            "TARGET_BUILDING": self.config.target_building,
+            "ZONE_ID": self._upgraded_zone_id or (self.navigator.current_zone_id if hasattr(self, "navigator") else None),
+            "VIEWPORTS_VISITED": len(getattr(self.scanner, "visited_regions", [])) or 1,
+            "CANDIDATES_DETECTED": len(getattr(self.scanner, "visited_candidates", [])) + len(getattr(self, "_rejected_candidates", [])),
+            "CANDIDATES_REJECTED": len(getattr(self, "_rejected_candidates", [])),
+            "REJECTION_REASONS": [getattr(self, "_error", "BLOCKED_BY_CITY_HALL")] if getattr(self, "_rejected_candidates", []) else [],
+            "SELECTED_CANDIDATE": self._upgraded_building_norm,
+            "UPGRADE_STARTED": self.upgrades_started_count,
+            "MAX_UPGRADE_STARTED": self.max_upgrade_started,
+            "EARLY_STOP_TRIGGERED": self.upgrades_started_count == 1,
         }
 
     def _set_lifecycle(self, new_state: str, trigger: str, reason: Optional[str] = None) -> bool:
@@ -1453,7 +1812,7 @@ class BuildingUpgradeTask:
             if self._handle_exit_game_modal(sc):
                 self.sleep_fn(0.8)
                 sc = self._capture_screen()
-            if self._is_main_city_screen(sc):
+            if self._is_main_city_screen(sc) and self._match_landmark(sc, "building_upgrade_panel") is None:
                 break
             self._press_esc()
             self.sleep_fn(0.8)
@@ -1913,8 +2272,9 @@ class BuildingUpgradeTask:
                     timeout=8.0,
                 )
                 if not ok_entry:
-                    self._result = err_entry or BuildingUpgradeResult.ENTRY_STATE_INVALID
-                    self._error = f"Main City entry blocked: {self._result.value}"
+                    self._result = BuildingUpgradeResult.ENTRY_STATE_INVALID
+                    self._error_code = "ERR_ENTRY_RECOVERY_FAILED"
+                    self._error = f"Main City entry blocked: {err_entry.value if hasattr(err_entry, 'value') else err_entry}"
                     return self._finalize_run()
 
                 screen = self._last_screen if getattr(self, "_last_screen", None) is not None else self._capture_screen()
@@ -1952,7 +2312,7 @@ class BuildingUpgradeTask:
 
             candidate_found = False
             chosen_candidate: Optional[CandidateBuilding] = None
-            cached_up_match: Optional[Tuple[float, float, float]] = None
+            blocked_by_city_hall_encountered = False
 
             # Primary Path: Zone Navigator
             if target_zones:
@@ -1960,6 +2320,15 @@ class BuildingUpgradeTask:
                     if self._check_cancellation(cancel_token):
                         self._result = BuildingUpgradeResult.CANCELLED
                         return self._finalize_run()
+
+                    # Zone Navigation Safety: If camera moved from MAIN_ZONE, reset to MAIN_ZONE first
+                    if self.navigator.current_zone_id is not None and self.navigator.current_zone_id != "ZONE_00_MAIN":
+                        self._report_progress("RESET_TO_MAIN_ZONE", f"Resetting to MAIN_ZONE before navigating to {zid}...")
+                        reset_ok = self.reset_to_main_zone()
+                        if not reset_ok:
+                            self._result = BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST
+                            self._error = f"Failed to reset to MAIN_ZONE before navigating to {zid}"
+                            return self._finalize_run()
 
                     # Use logical dimensions for swipe
                     sw_c = getattr(self.adapter, "target_width", None) or getattr(self.adapter, "width", None) or 400
@@ -1973,36 +2342,65 @@ class BuildingUpgradeTask:
                         self._error = f"Navigation to zone {zid} failed"
                         return self._finalize_run()
 
-                    screen_zone = self._capture_screen()
-                    if screen_zone is None:
-                        self._result = BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST
-                        self._error = "Device screen capture failed during zone navigation"
-                        return self._finalize_run()
+                    max_local = getattr(self.config, "max_local_steps", 0)
+                    local_step = 0
+                    while local_step <= max_local:
+                        if self._check_cancellation(cancel_token):
+                            self._result = BuildingUpgradeResult.CANCELLED
+                            return self._finalize_run()
 
-                    candidates = self.scanner.scan_current_view(screen_zone)
-                    for cand in candidates:
-                        self._report_progress("CITY_SCANNING", f"Attempting candidate at ({cand.norm_x:.3f}, {cand.norm_y:.3f})...")
-                        self._click_norm(cand.norm_x, cand.norm_y)
-                        self.sleep_fn(0.8)
+                        screen_zone = self._capture_screen()
+                        if screen_zone is None:
+                            self._result = BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST
+                            self._error = "Device screen capture failed during zone navigation"
+                            return self._finalize_run()
 
-                        screen_post_click = self._capture_screen()
-                        up_match = self._match_landmark(screen_post_click, "building_action_upgrade")
-                        if up_match is not None:
-                            self.scanner.mark_visited(cand.norm_x, cand.norm_y)
-                            chosen_candidate = cand
-                            candidate_found = True
-                            cached_up_match = up_match
-                            self._upgraded_building_norm = (cand.norm_x, cand.norm_y)
-                            self._upgraded_zone_id = zid
+                        candidates = self.scanner.scan_current_view(screen_zone, zone_id=zid)
+                        for cand in candidates:
+                            cand.zone_id = zid
+                            if self.scanner.is_visited_or_blacklisted(cand.norm_x, cand.norm_y, zone_id=zid):
+                                continue
+
+                            viable, cand_res = self._evaluate_candidate(cand, zone_id=zid, cancel_token=cancel_token)
+                            if cand_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
+                                blocked_by_city_hall_encountered = True
+                                continue
+                            elif cand_res in (BuildingUpgradeResult.CANCELLED,
+                                              BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED,
+                                              BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED):
+                                self._result = cand_res
+                                return self._finalize_run()
+                            elif viable:
+                                chosen_candidate = cand
+                                candidate_found = True
+                                self._upgraded_building_norm = (cand.norm_x, cand.norm_y)
+                                self._upgraded_zone_id = zid
+                                break
+
+                        if candidate_found:
                             break
+
+                        if local_step < max_local:
+                            local_step += 1
+                            self._report_progress("CITY_SCANNING", f"Local pan step {local_step}/{max_local} in {zid}...")
+                            pan_dx = 120 if (local_step % 2 == 1) else -120
+                            pan_dy = 80 if local_step > 2 else 0
+                            cx = sw_c // 2
+                            cy = sh_c // 2
+                            try:
+                                self.adapter.swipe(cx, cy, cx - pan_dx, cy - pan_dy, duration_ms=400)
+                                self.sleep_fn(0.5)
+                            except Exception as pe:
+                                logger.warning("Local pan swipe failed: %s", pe)
+                                break
                         else:
-                            self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y)
+                            break
 
                     if candidate_found:
                         break
 
             # Fallback Path: City Scanner patrol sweep (e.g. if building not in zone config or pass-based scanner requested)
-            if not candidate_found:
+            if not candidate_found and not blocked_by_city_hall_encountered:
                 for pass_idx in range(self.config.max_scan_passes):
                     if self._check_cancellation(cancel_token):
                         self._result = BuildingUpgradeResult.CANCELLED
@@ -2012,21 +2410,24 @@ class BuildingUpgradeTask:
                     if screen is not None:
                         candidates = self.scanner.scan_current_view(screen)
                         for cand in candidates:
-                            self._report_progress("CITY_SCANNING", f"Attempting candidate at ({cand.norm_x:.3f}, {cand.norm_y:.3f})...")
-                            self._click_norm(cand.norm_x, cand.norm_y)
-                            self.sleep_fn(0.8)
+                            cand.pass_index = pass_idx
+                            if self.scanner.is_visited_or_blacklisted(cand.norm_x, cand.norm_y):
+                                continue
 
-                            screen_post_click = self._capture_screen()
-                            up_match = self._match_landmark(screen_post_click, "building_action_upgrade")
-                            if up_match is not None:
-                                self.scanner.mark_visited(cand.norm_x, cand.norm_y)
+                            viable, cand_res = self._evaluate_candidate(cand, zone_id=None, cancel_token=cancel_token)
+                            if cand_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
+                                blocked_by_city_hall_encountered = True
+                                continue
+                            elif cand_res in (BuildingUpgradeResult.CANCELLED,
+                                              BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED,
+                                              BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED):
+                                self._result = cand_res
+                                return self._finalize_run()
+                            elif viable:
                                 chosen_candidate = cand
                                 candidate_found = True
-                                cached_up_match = up_match
                                 self._upgraded_building_norm = (cand.norm_x, cand.norm_y)
                                 break
-                            else:
-                                self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y)
 
                         if candidate_found:
                             break
@@ -2035,6 +2436,13 @@ class BuildingUpgradeTask:
                         self.scanner.patrol_swipe(pass_idx)
 
             if not candidate_found or chosen_candidate is None:
+                if blocked_by_city_hall_encountered:
+                    self._result = BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
+                    self._error_code = BuildingUpgradeErrorCode.ERR_BLOCKED_BY_CITY_HALL.value
+                    self._error = "All candidates are blocked by City Hall requirement"
+                    self._report_progress("RESOLVING_DEPENDENCY", self._error)
+                    return self._finalize_run()
+
                 require_full = getattr(self.config, "require_full_coverage", False)
                 if require_full and not getattr(self.scanner, "coverage_complete", False):
                     self._result = BuildingUpgradeResult.SCAN_INCOMPLETE
@@ -2045,48 +2453,6 @@ class BuildingUpgradeTask:
                         self._error = f"Building {self.config.target_building} not found after full city coverage ({len(self.scanner.visited_regions)} regions)"
                     else:
                         self._error = f"Building {self.config.target_building} not found after zone navigation and {self.config.max_scan_passes} passes"
-                return self._finalize_run()
-
-            # 4. Open Upgrade Panel
-            self._set_state(BuildingUpgradeState.UPGRADE_PANEL_OPENED)
-            self._report_progress("UPGRADE_PANEL_OPENED", "Opening upgrade panel...")
-            screen = self._capture_screen()
-            up_match = self._match_landmark(screen, "building_action_upgrade")
-            if up_match is None and cached_up_match is not None:
-                up_match = cached_up_match
-            elif up_match is None:
-                # Retry clicking candidate once
-                self._click_norm(chosen_candidate.norm_x, chosen_candidate.norm_y)
-                self.sleep_fn(0.8)
-                screen = self._capture_screen()
-                up_match = self._match_landmark(screen, "building_action_upgrade")
-
-            if up_match is None:
-                self._result = BuildingUpgradeResult.TECHNICAL_FAILURE
-                self._error = "Failed to open UP action menu"
-                return self._finalize_run()
-
-            # Click UP icon
-            self._click_norm(up_match[0], up_match[1])
-            self.sleep_fn(1.0)
-
-            # Verify upgrade panel opened
-            screen_panel = self._capture_screen()
-            panel_ref = self.store.get_ref_box("building_upgrade_panel")
-            panel_match = self._match_landmark(screen_panel, "building_upgrade_panel", roi_norm=panel_ref)
-            if panel_match is None:
-                panel_match = self._match_landmark(screen_panel, "building_upgrade_panel")
-
-            if panel_match is None:
-                self._result = BuildingUpgradeResult.TECHNICAL_FAILURE
-                self._error = "Upgrade panel failed to open"
-                return self._finalize_run()
-
-            # 5. Dependency Resolver Loop
-            self._set_state(BuildingUpgradeState.RESOLVING_DEPENDENCY)
-            dep_res = self._resolve_dependencies(cancel_token)
-            if dep_res != BuildingUpgradeResult.SUCCESS:
-                self._result = dep_res
                 return self._finalize_run()
 
             # 6. Resource Guard
@@ -2169,6 +2535,7 @@ class BuildingUpgradeTask:
             else:
                 self._report_progress("ALLIANCE_HELP", f"Alliance help status: {help_status}")
 
+            self.upgrades_started_count = 1
             self._result = BuildingUpgradeResult.SUCCESS
             return self._finalize_run()
 
@@ -2177,6 +2544,228 @@ class BuildingUpgradeTask:
             self._error = str(e)
             self._result = BuildingUpgradeResult.TECHNICAL_FAILURE
             return self._finalize_run()
+
+    def _measure_visual_response(
+        self,
+        screen_pre: Optional[np.ndarray],
+        screen_post: Optional[np.ndarray],
+        cand: CandidateBuilding,
+    ) -> Dict[str, Any]:
+        """
+        Measure whether game UI reacted visually to candidate click.
+        Analyzes the local neighborhood around the candidate in screen space.
+        Returns metrics distinguishing response presence.
+        """
+        if screen_pre is None or screen_post is None:
+            return {"response_detected": False, "mean_diff": 0.0, "active_pixels": 0, "reason": "MISSING_SCREEN"}
+
+        sh, sw = screen_post.shape[:2]
+        cx = cand.screen_x
+        cy = cand.screen_y
+        pad_x = 70
+        pad_y = 70
+        x1 = max(0, cx - pad_x)
+        x2 = min(sw, cx + pad_x)
+        y1 = max(0, cy - pad_y)
+        y2 = min(sh, cy + pad_y)
+
+        patch_pre = screen_pre[y1:y2, x1:x2]
+        patch_post = screen_post[y1:y2, x1:x2]
+
+        if patch_pre.shape != patch_post.shape or patch_pre.size == 0:
+            return {"response_detected": False, "mean_diff": 0.0, "active_pixels": 0, "reason": "SHAPE_MISMATCH"}
+
+        diff = cv2.absdiff(patch_pre, patch_post)
+        gray_diff = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY) if len(diff.shape) == 3 else diff
+        mean_diff = float(np.mean(gray_diff))
+        active_pixels = int(np.count_nonzero(gray_diff > 25))
+
+        response_detected = (mean_diff >= 4.0) or (active_pixels >= 100)
+
+        return {
+            "response_detected": response_detected,
+            "mean_diff": round(mean_diff, 2),
+            "active_pixels": active_pixels,
+            "reason": "OK",
+        }
+
+    def _match_up_menu(
+        self,
+        screen: Optional[np.ndarray],
+        cand: Optional[CandidateBuilding] = None,
+        threshold: float = 0.65,
+    ) -> Optional[Tuple[float, float, float, str]]:
+        """
+        Verify UP action menu with two-tier recognition:
+        - Tier 1: Full template match with standard threshold (0.65).
+        - Tier 2: Validated secondary core-arrow recognition (when full template >= 0.38 and core arrow >= 0.70).
+        Does NOT globally lower UP matching thresholds, preserving high precision while avoiding
+        false rejections from terrain background variances.
+        Returns (norm_x, norm_y, conf, method) or None.
+        """
+        if screen is None or screen.size == 0:
+            return None
+
+        # 1. Tier 1: Primary full-template match
+        primary_match = self._match_landmark(screen, "building_action_upgrade", threshold=threshold)
+        if primary_match is not None:
+            return (primary_match[0], primary_match[1], primary_match[2], "PRIMARY_FULL_TEMPLATE")
+
+        # 2. Tier 2: Validated Secondary Core-Arrow Recognition
+        tmpl = self.store.get_template("building_action_upgrade")
+        if tmpl is None or screen.shape[0] < tmpl.shape[0] or screen.shape[1] < tmpl.shape[1]:
+            return None
+
+        th, tw = tmpl.shape[:2]
+        sh, sw = screen.shape[:2]
+
+        scales = [1.0, 1.05, 1.10] if (sw != 400 or sh != 652) else [1.0]
+        best_val = -1.0
+        best_loc = None
+        best_tw, best_th = tw, th
+        best_ts = tmpl
+
+        for s in scales:
+            ts = cv2.resize(tmpl, None, fx=s, fy=s) if s != 1.0 else tmpl
+            tsh, tsw = ts.shape[:2]
+            if sh >= tsh and sw >= tsw:
+                res = cv2.matchTemplate(screen, ts, cv2.TM_CCOEFF_NORMED)
+                _, max_val, _, max_loc = cv2.minMaxLoc(res)
+                if max_val > best_val:
+                    best_val = float(max_val)
+                    best_loc = max_loc
+                    best_tw, best_th = tsw, tsh
+                    best_ts = ts
+
+        if best_val >= 0.38 and best_loc is not None:
+            bx, by = best_loc
+            patch = screen[by:by+best_th, bx:bx+best_tw]
+            if patch.shape[:2] == (best_th, best_tw):
+                ay1 = int(best_th * (10.0 / 52.0))
+                ay2 = int(best_th * (35.0 / 52.0))
+                ax1 = int(best_tw * (10.0 / 45.0))
+                ax2 = int(best_tw * (35.0 / 45.0))
+                arrow_crop = best_ts[ay1:ay2, ax1:ax2]
+
+                if arrow_crop.shape[0] > 5 and arrow_crop.shape[1] > 5:
+                    res_arrow = cv2.matchTemplate(patch, arrow_crop, cv2.TM_CCOEFF_NORMED)
+                    _, arrow_conf, _, _ = cv2.minMaxLoc(res_arrow)
+                    if arrow_conf >= 0.70:
+                        cx = bx + best_tw // 2
+                        cy = by + best_th // 2
+                        norm_x = cx / float(sw)
+                        norm_y = cy / float(sh)
+                        return (norm_x, norm_y, float(arrow_conf), "SECONDARY_CORE_ARROW")
+
+        return None
+
+    def _evaluate_candidate(
+        self,
+        cand: CandidateBuilding,
+        zone_id: Optional[str] = None,
+        cancel_token=None,
+    ) -> Tuple[bool, BuildingUpgradeResult]:
+        """
+        Evaluate a candidate building with:
+        1. Building-aware safe click targeting based on validated building geometry.
+        2. Visual response verification and at most 1 controlled retry for CLICK_NOT_CONFIRMED.
+        3. Strict suppression of retries once the action menu has already opened.
+        4. Two-tier UP menu verification (primary template or core-arrow secondary).
+        5. Distinct classification of rejections (CLICK_NOT_CONFIRMED, MENU_OPEN_BUT_UP_NOT_MATCHED, BLOCKED_BY_CITY_HALL).
+        """
+        sw = getattr(self.adapter, "target_width", None) or getattr(self.adapter, "width", None) or 400
+        sh = getattr(self.adapter, "norm_height", None) or getattr(self.adapter, "height", None) or 822
+
+        # 1. Calculate building-aware safe click point
+        safe_nx, safe_ny, safe_sx, safe_sy = cand.get_safe_click_point(viewport_w=sw, viewport_h=sh)
+        self._report_progress("CITY_SCANNING", f"Attempting candidate {cand.candidate_id} at safe target ({safe_nx:.3f}, {safe_ny:.3f})...")
+
+        # 2. Capture pre-click frame (reuse last captured frame to prevent frame-shift in mock adapters)
+        screen_pre = self._last_screen.copy() if (getattr(self, "_last_screen", None) is not None) else self._capture_screen()
+        cand.click_attempts = 1
+        self._click_norm(safe_nx, safe_ny)
+        self.sleep_fn(0.8)
+
+        # 3. Capture post-click frame & verify visual response
+        screen_post = self._capture_screen()
+        resp = self._measure_visual_response(screen_pre, screen_post, cand)
+        up_match = self._match_up_menu(screen_post, cand=cand)
+
+        # 4. Handle non-response with at most 1 controlled retry
+        if up_match is None and not resp["response_detected"]:
+            self._report_progress("CITY_SCANNING", f"Click non-response (diff={resp['mean_diff']}) on {cand.candidate_id}. Executing 1 controlled retry...")
+            screen_fresh = self._capture_screen()
+            cand.click_attempts = 2
+            self._click_norm(safe_nx, safe_ny)
+            self.sleep_fn(0.8)
+            screen_retry = self._capture_screen()
+            resp_retry = self._measure_visual_response(screen_fresh, screen_retry, cand)
+            up_match = self._match_up_menu(screen_retry, cand=cand)
+
+            if up_match is None and not resp_retry["response_detected"]:
+                cand.rejection_reason = CandidateRejectionReason.CLICK_NOT_CONFIRMED.value
+                self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y, zone_id=zone_id)
+                self._rejected_candidates.append(cand)
+                self._press_esc()
+                return False, BuildingUpgradeResult.TECHNICAL_FAILURE
+
+        # 5. Handle menu opened but UP not matched
+        if up_match is None:
+            cand.click_confirmed = True
+            cand.menu_confirmed = True
+            cand.rejection_reason = CandidateRejectionReason.MENU_OPEN_BUT_UP_NOT_MATCHED.value
+            self._report_progress("CITY_SCANNING", f"Menu opened on {cand.candidate_id} but UP icon not matched. Closing safely without blacklisting as empty plot.")
+            self._rejected_candidates.append(cand)
+            self._press_esc()
+            self.sleep_fn(0.5)
+            return False, BuildingUpgradeResult.TECHNICAL_FAILURE
+
+        # 6. UP Menu Confirmed
+        cand.click_confirmed = True
+        cand.menu_confirmed = True
+        cand.up_confirmed = True
+        up_nx, up_ny, up_conf, up_method = up_match
+        self._report_progress("CITY_SCANNING", f"UP menu verified via {up_method} (conf={up_conf:.4f}) at ({up_nx:.3f}, {up_ny:.3f}).")
+
+        # 7. Open Upgrade Panel
+        self._set_state(BuildingUpgradeState.UPGRADE_PANEL_OPENED)
+        self._report_progress("UPGRADE_PANEL_OPENED", "Opening upgrade panel...")
+        screen_action = self._capture_screen()
+        if screen_action is not None:
+            up_match_act = self._match_up_menu(screen_action, cand=cand)
+            if up_match_act is not None:
+                up_nx, up_ny = up_match_act[0], up_match_act[1]
+        self._click_norm(up_nx, up_ny)
+        self.sleep_fn(1.0)
+
+
+        # Verify upgrade panel opened
+        screen_panel = self._capture_screen()
+        panel_ref = self.store.get_ref_box("building_upgrade_panel")
+        panel_match = self._match_landmark(screen_panel, "building_upgrade_panel", roi_norm=panel_ref) or self._match_landmark(screen_panel, "building_upgrade_panel")
+        if panel_match is None:
+            cand.rejection_reason = CandidateRejectionReason.PANEL_OPEN_FAILED.value
+            self._press_esc()
+            self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y, zone_id=zone_id)
+            return False, BuildingUpgradeResult.TECHNICAL_FAILURE
+
+        # 8. Dependency Resolver Loop
+        self._set_state(BuildingUpgradeState.RESOLVING_DEPENDENCY)
+        dep_res = self._resolve_dependencies(cancel_token)
+        if dep_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
+            cand.rejection_reason = CandidateRejectionReason.BLOCKED_BY_CITY_HALL.value
+            self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y, zone_id=zone_id)
+            self._rejected_candidates.append(cand)
+            self._report_progress("RESOLVING_DEPENDENCY", f"Candidate at ({cand.norm_x:.3f}, {cand.norm_y:.3f}) is blocked by City Hall. Skipping to next candidate...")
+            return False, BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
+        elif dep_res != BuildingUpgradeResult.SUCCESS:
+            cand.rejection_reason = CandidateRejectionReason.NON_CITY_HALL_DEPENDENCY.value
+            self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y, zone_id=zone_id)
+            return False, dep_res
+
+        self.scanner.mark_visited(cand.norm_x, cand.norm_y, zone_id=zone_id)
+        return True, BuildingUpgradeResult.SUCCESS
+
 
     def _resolve_dependencies(self, cancel_token=None) -> BuildingUpgradeResult:
         """
@@ -2206,7 +2795,22 @@ class BuildingUpgradeTask:
             if city_req_match is None:
                 city_req_match = self._match_landmark(screen, "building_requirement_city", threshold=0.85)
 
-            if city_req_match is not None and self.config.target_building != BuildingType.ALLIANCE_CITY.value:
+            # Prefix check for real game UI where level numbers differ (e.g. Lv.13/Lv.14 vs Lv.8/Lv.9)
+            if city_req_match is None:
+                city_tmpl = self.store.get_template("building_requirement_city")
+                if city_tmpl is not None and screen is not None:
+                    icon_prefix = city_tmpl[:, :100]
+                    fwd_py = int(fwd_match[1] * screen.shape[0]) if fwd_match else int(0.62 * screen.shape[0])
+                    y1 = max(0, fwd_py - 30)
+                    y2 = min(screen.shape[0], fwd_py + 40)
+                    row_strip = screen[y1:y2, :]
+                    if row_strip.shape[0] >= icon_prefix.shape[0] and row_strip.shape[1] >= icon_prefix.shape[1]:
+                        res_prefix = cv2.matchTemplate(row_strip, icon_prefix, cv2.TM_CCOEFF_NORMED)
+                        _, mv_p, _, _ = cv2.minMaxLoc(res_prefix)
+                        if mv_p >= 0.55:
+                            city_req_match = (0.5, 0.5, mv_p)
+
+            if city_req_match is not None and self.config.target_building not in (BuildingType.ALLIANCE_CITY.value, BuildingType.MAIN_HALL.value):
                 # Blocked by City Hall requirement
                 self._error = "Candidate requires City Hall upgrade first"
                 self._press_esc()

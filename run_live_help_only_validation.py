@@ -24,6 +24,7 @@ if BASE_DIR not in sys.path:
 
 from phone_farm_adapter import PhoneFarmAdapter
 from entry_recovery import EntryRecovery
+from device_identity_guard import DeviceIdentityGuard, DeviceIdentityError
 from building_upgrade_task import (
     BuildingUpgradeTask,
     BuildingUpgradeConfig,
@@ -55,14 +56,17 @@ def run_help_only_test():
 
     report_milestone("WATCHDOG", "--- BẮT ĐẦU CONTROLLED ALLIANCE HELP ONLY LIVE TEST ---")
 
-    # PHASE 2: PRECONDITIONS
-    report_milestone("PRECONDITION", f"1. Kết nối và nhận diện Serial: {target_profile} -> {target_serial}")
-    adapter = PhoneFarmAdapter(serial=target_serial, adb_path=r"D:\xiaowei_android\tools\adb.exe")
+    # PHASE 2: PRECONDITIONS: STRICT DEVICE IDENTITY GUARD
+    report_milestone("PRECONDITION", f"1. Xác thực Device Identity: {target_profile} -> {target_serial}")
     try:
-        port = adapter.discover_port()
-        report_milestone("PRECONDITION", f"Thiết bị ONLINE trên ADB port {port}. Status: device")
-    except Exception as e:
-        report_milestone("PRECONDITION", f"PRECONDITION_FAILED: Không thể kết nối ADB: {e}")
+        guard = DeviceIdentityGuard(requested_profile=target_profile, requested_serial=target_serial)
+        binding = guard.validate_and_bind()
+        report_milestone("PRECONDITION", f"Thiết bị ONLINE & VALIDATED trên ADB port {binding.port}. Status: {binding.state}")
+    except DeviceIdentityError as e:
+        report_milestone("PRECONDITION", f"DEVICE_IDENTITY_MISMATCH: {e}")
+        return {"PRECONDITION_FAILED": str(e), "STATUS": "DEVICE_IDENTITY_MISMATCH"}
+
+    adapter = PhoneFarmAdapter(serial=target_serial, adb_path=r"D:\xiaowei_android\tools\adb.exe")
         return {
             "DEVICE": target_serial,
             "PROFILE": target_profile,

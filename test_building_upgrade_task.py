@@ -939,6 +939,8 @@ def test_32_multiple_candidates_same_building_blacklist_rule(store):
         canvas_empty,     # Entry
         canvas_2cands,    # Scan view
         canvas_post_c1,   # Click cand 1 -> fails (blacklisted)
+        canvas_post_c1,   # Cand 1 retry fresh frame
+        canvas_post_c1,   # Cand 1 retry result
         canvas_post_c2,   # Click cand 2 -> succeeds (UP present!)
         canvas_post_c2,   # Action menu verify
         canvas_panel,     # Upgrade panel
