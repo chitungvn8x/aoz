@@ -52,8 +52,8 @@ class TestMonsterTaskE2E:
         assert cfg.configured_level == 8
         assert cfg.search_only is False
         assert cfg.march_timeout == 120.0
-        assert cfg.poll_interval == 3.0
-        assert cfg.max_dispatches == 1
+        assert cfg.poll_interval == 5.0
+        assert cfg.max_dispatches == 0
 
     def test_calculate_monster_entity_point(self):
         adapter = MockAdapter()
@@ -75,11 +75,12 @@ class TestMonsterTaskE2E:
         task = MonsterTask(adapter, cfg)
 
         black_img = np.zeros((652, 400, 3), dtype=np.uint8)
-        found, score, cx, cy = task._detect_cyan_arrow_location(black_img)
+        found, score, cx, cy, arrow_len = task._detect_cyan_arrow_location(black_img)
         assert found is False
         assert score == 1.0
         assert cx == 200
         assert cy == 265
+        assert arrow_len == 24
 
     def test_detect_monster_attack_button_missing_template(self):
         adapter = MockAdapter()
@@ -111,21 +112,23 @@ class TestMonsterTaskE2E:
              patch.object(task, "_open_resource_search", return_value=(True, MonsterGameState.MONSTER_SEARCH_BASE)), \
              patch.object(task, "_verify_monster_search_base", return_value=(True, 0.05)), \
              patch.object(task, "_set_level", return_value=True), \
+             patch.object(task, "_verify_exact_search_level", return_value=True), \
              patch.object(task, "_scan_level", return_value=(MonsterGameState.MONSTER_SEARCH_FOUND, 0.02)):
             res = task.run()
             assert res == MonsterResult.FOUND
 
     def test_full_happy_path_success(self):
         adapter = MockAdapter()
-        cfg = MonsterConfig(configured_level=8, search_only=False)
+        cfg = MonsterConfig(configured_level=8, search_only=False, max_dispatches=1)
         task = MonsterTask(adapter, cfg)
 
         with patch.object(task, "_ensure_world_map", return_value=(True, MonsterGameState.WORLD_MAP_READY)), \
              patch.object(task, "_open_resource_search", return_value=(True, MonsterGameState.MONSTER_SEARCH_BASE)), \
              patch.object(task, "_verify_monster_search_base", return_value=(True, 0.05)), \
              patch.object(task, "_set_level", return_value=True), \
+             patch.object(task, "_verify_exact_search_level", return_value=True), \
              patch.object(task, "_scan_level", return_value=(MonsterGameState.MONSTER_SEARCH_FOUND, 0.02)), \
-             patch.object(task, "_detect_cyan_arrow_location", return_value=(True, 0.01, 203, 250)), \
+             patch.object(task, "_detect_cyan_arrow_location", return_value=(True, 0.01, 203, 250, 24)), \
              patch.object(task, "_detect_monster_attack_button", return_value=(True, 0.01, (200, 438))), \
              patch.object(task, "_detect_formation_screen", return_value=(True, 0.01, (333, 623))), \
              patch.object(task, "_wait_for_march_completion", return_value=True), \
@@ -133,8 +136,8 @@ class TestMonsterTaskE2E:
              patch("time.sleep"):
             res = task.run()
             assert res == MonsterResult.SUCCESS
-            # Verify clicks: monster entity (203, 295), attack (200, 438), set out (333, 623)
-            assert (203, 295) in adapter.clicks
+            # Verify clicks: monster entity (203, 298), attack (200, 438), set out (333, 623)
+            assert (203, 298) in adapter.clicks
             assert (200, 438) in adapter.clicks
             assert (333, 623) in adapter.clicks
 
@@ -151,8 +154,9 @@ class TestMonsterTaskE2E:
              patch.object(task, "_open_resource_search", return_value=(True, MonsterGameState.MONSTER_SEARCH_BASE)), \
              patch.object(task, "_verify_monster_search_base", return_value=(True, 0.05)), \
              patch.object(task, "_set_level", return_value=True), \
+             patch.object(task, "_verify_exact_search_level", return_value=True), \
              patch.object(task, "_scan_level", return_value=(MonsterGameState.MONSTER_SEARCH_FOUND, 0.02)), \
-             patch.object(task, "_detect_cyan_arrow_location", return_value=(True, 0.01, 203, 250)), \
+             patch.object(task, "_detect_cyan_arrow_location", return_value=(True, 0.01, 203, 250, 24)), \
              patch.object(task, "_detect_monster_attack_button", return_value=(True, 0.01, (200, 438))), \
              patch.object(task, "_detect_formation_screen", return_value=(True, 0.01, (333, 623))), \
              patch("time.sleep"):
@@ -170,8 +174,9 @@ class TestMonsterTaskE2E:
              patch.object(task, "_open_resource_search", return_value=(True, MonsterGameState.MONSTER_SEARCH_BASE)), \
              patch.object(task, "_verify_monster_search_base", return_value=(True, 0.05)), \
              patch.object(task, "_set_level", return_value=True), \
+             patch.object(task, "_verify_exact_search_level", return_value=True), \
              patch.object(task, "_scan_level", return_value=(MonsterGameState.MONSTER_SEARCH_FOUND, 0.02)), \
-             patch.object(task, "_detect_cyan_arrow_location", return_value=(True, 0.01, 203, 250)), \
+             patch.object(task, "_detect_cyan_arrow_location", return_value=(True, 0.01, 203, 250, 24)), \
              patch.object(task, "_detect_monster_attack_button", return_value=(True, 0.01, (200, 438))), \
              patch.object(task, "_detect_formation_screen", return_value=(False, 1.0, None)), \
              patch("time.sleep"):

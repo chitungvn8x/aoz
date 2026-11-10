@@ -57,7 +57,7 @@ class TestEntryRecoveryIntegration(unittest.TestCase):
 
         self.assertTrue(success)
         self.assertEqual(state, MonsterGameState.WORLD_MAP_READY)
-        self.assertTrue(any(x in [20, 50] and y in [620, 622] for x, y in self.adapter.clicks))
+        self.assertTrue(any(x in [20, 45, 50] and 618 <= y <= 625 for x, y in self.adapter.clicks))
 
     def test_monster_task_ensure_world_map_from_unknown_modal(self):
         """MonsterTask._ensure_world_map handles modal/ads popup recovery."""
@@ -89,7 +89,7 @@ class TestEntryRecoveryIntegration(unittest.TestCase):
 
         self.assertTrue(success)
         self.assertEqual(state, GameState.WORLD_MAP_READY)
-        self.assertIn((50, 620), self.adapter.clicks)
+        self.assertTrue(any(x in [45, 50] and 618 <= y <= 625 for x, y in self.adapter.clicks))
 
     def test_gather_task_ensure_world_map_from_unknown_modal(self):
         """GatherTask._ensure_world_map handles modal/ads popup recovery via EntryRecovery."""

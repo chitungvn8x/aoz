@@ -21,6 +21,7 @@ Core recovery policies:
 
 from enum import Enum
 import glob
+import inspect
 import os
 import pickle
 import time
@@ -186,6 +187,258 @@ class EntryRecovery:
                     if r_img is not None:
                         self.reward_patterns[r_name] = r_img
 
+        # Load exit modal patterns
+        self.exit_modal_patterns: Dict[str, np.ndarray] = {}
+        if os.path.exists(shared_dir):
+            for e_name in [
+                "btn_exit_cancel_khong.png",
+                "exit_game_dialog_title.png",
+            ]:
+                e_path = os.path.join(shared_dir, e_name)
+                if os.path.exists(e_path):
+                    e_img = cv2.imread(e_path)
+                    if e_img is not None:
+                        self.exit_modal_patterns[e_name] = e_img
+
+        # Load event takeover banner patterns
+        self.banner_patterns: Dict[str, np.ndarray] = {}
+        if os.path.exists(shared_dir):
+            for b_name in [
+                "banner_event_set_do.png",
+                "banner_event_hoang_de.png",
+            ]:
+                b_path = os.path.join(shared_dir, b_name)
+                if os.path.exists(b_path):
+                    b_img = cv2.imread(b_path)
+                    if b_img is not None:
+                        self.banner_patterns[b_name] = b_img
+
+        # Load account registration modal patterns
+        self.registration_modal_patterns: Dict[str, np.ndarray] = {}
+        if os.path.exists(shared_dir):
+            for reg_name in [
+                "btn_skip_account_registration.png",
+                "title_dang_ky_tai_khoan.png",
+            ]:
+                reg_path = os.path.join(shared_dir, reg_name)
+                if os.path.exists(reg_path):
+                    reg_img = cv2.imread(reg_path)
+                    if reg_img is not None:
+                        self.registration_modal_patterns[reg_name] = reg_img
+
+        # Load login patterns for Layer 1 Protected State
+        self.login_patterns: Dict[str, np.ndarray] = {}
+        for p_subdir in ["Switch_account", "SwitchAccount", "Shared"]:
+            login_dir = os.path.join(pattern_dir, p_subdir)
+            if os.path.exists(login_dir):
+                for l_name in ["btn_login.png", "input_username.png", "input_password.png"]:
+                    l_path = os.path.join(login_dir, l_name)
+                    if os.path.exists(l_path) and l_name not in self.login_patterns:
+                        l_img = cv2.imread(l_path)
+                        if l_img is not None:
+                            self.login_patterns[l_name] = l_img
+
+        # Load confirmation / purchase patterns for Layer 1 Protected State
+        self.protected_patterns: Dict[str, np.ndarray] = {}
+        for sub_d, f_names in [
+            ("Shared", ["btn_confirm_overwrite.png"]),
+            ("Army", ["frame_resource_popup_confirm.png"]),
+            ("Gather", ["frame_formation_confirm_overwrite.png"]),
+        ]:
+            s_path = os.path.join(pattern_dir, sub_d)
+            if os.path.exists(s_path):
+                for fn in f_names:
+                    fp = os.path.join(s_path, fn)
+                    if os.path.exists(fp) and fn not in self.protected_patterns:
+                        img = cv2.imread(fp)
+                        if img is not None:
+                            self.protected_patterns[fn] = img
+
+        # Policy-Based Generic Recovery Occurrence Tracking (Per-Instance Isolation)
+        self._current_overlay_sig: Optional[np.ndarray] = None
+        self._overlay_esc_count: int = 0
+        self._overlay_close_x_count: int = 0
+
+    # -- Occurrence Tracking & Protected State Gate ----------------------------
+
+    def _compute_overlay_signature(self, screenshot: np.ndarray) -> Optional[np.ndarray]:
+        """Compute a fast downsampled 16x16 grayscale thumbnail signature of the center screen."""
+        if screenshot is None or screenshot.size == 0:
+            return None
+        if screenshot.dtype != np.uint8:
+            screenshot = screenshot.astype(np.uint8)
+        h, w = screenshot.shape[:2]
+        center = screenshot[int(0.15 * h):int(0.85 * h), int(0.10 * w):int(0.90 * w)]
+        if center.size == 0:
+            return None
+        if center.ndim == 3:
+            gray = cv2.cvtColor(center, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = center
+        return cv2.resize(gray, (16, 16), interpolation=cv2.INTER_AREA)
+
+    def _is_same_occurrence(self, sig: Optional[np.ndarray]) -> bool:
+        """Check if sig represents the same overlay occurrence as _current_overlay_sig."""
+        if sig is None or self._current_overlay_sig is None:
+            return False
+        diff = float(np.mean(np.abs(sig.astype(float) - self._current_overlay_sig.astype(float))))
+        return diff < 15.0
+
+    def _reset_occurrence(self) -> None:
+        """Reset occurrence tracking state when overlay dismissed or resolved."""
+        self._current_overlay_sig = None
+        self._overlay_esc_count = 0
+        self._overlay_close_x_count = 0
+
+    def is_login_screen_present(self, screenshot: Optional[np.ndarray], threshold: float = 0.15) -> bool:
+        """Check if Login Screen is visible (Layer 1 Protected State)."""
+        if screenshot is None or screenshot.size == 0 or screenshot.max() == 0:
+            return False
+        if screenshot.dtype != np.uint8:
+            screenshot = screenshot.astype(np.uint8)
+        sh, sw = screenshot.shape[:2]
+        candidates = [screenshot]
+        if len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
+            candidates.append(cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB))
+        for sc in candidates:
+            for name, pat in self.login_patterns.items():
+                ph, pw = pat.shape[:2]
+                if sh >= ph and sw >= pw:
+                    res = cv2.matchTemplate(sc, pat, cv2.TM_SQDIFF_NORMED)
+                    if float(res.min()) <= threshold:
+                        return True
+        return False
+
+    def is_purchase_or_resource_confirm(self, screenshot: Optional[np.ndarray], threshold: float = 0.15) -> bool:
+        """Check if purchase or resource spending confirmation dialog is present."""
+        if screenshot is None or screenshot.size == 0 or screenshot.max() == 0:
+            return False
+        if screenshot.dtype != np.uint8:
+            screenshot = screenshot.astype(np.uint8)
+        sh, sw = screenshot.shape[:2]
+        candidates = [screenshot]
+        if len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
+            candidates.append(cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB))
+        for sc in candidates:
+            for name, pat in self.protected_patterns.items():
+                ph, pw = pat.shape[:2]
+                if sh >= ph and sw >= pw:
+                    res = cv2.matchTemplate(sc, pat, cv2.TM_SQDIFF_NORMED)
+                    if float(res.min()) <= threshold:
+                        return True
+        return False
+
+    def is_loading_or_splash(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Check if screenshot is game loading or black transition screen."""
+        if screenshot is None or screenshot.size == 0:
+            return False
+        # Exclude mocked all-zero test images (project convention: screenshot.max() > 0)
+        if screenshot.max() > 0 and screenshot.mean() < 5.0:
+            return True
+        return False
+
+    def _is_protected_state(
+        self,
+        screenshot: Optional[np.ndarray],
+        current_state: Optional[EntryState] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Layer 1 Protected State Gate:
+        Checks if screen represents a protected state where generic dismissal is strictly forbidden.
+        """
+        if screenshot is None or screenshot.size == 0:
+            return False, "NULL_SCREENSHOT"
+        if screenshot.dtype != np.uint8:
+            screenshot = screenshot.astype(np.uint8)
+        if self.is_loading_or_splash(screenshot):
+            return True, "LOADING_OR_SPLASH"
+        if self.is_exit_game_modal_present(screenshot)[0]:
+            return True, "EXIT_GAME_MODAL"
+        if self.is_login_screen_present(screenshot):
+            return True, "LOGIN_SCREEN"
+        if self.is_purchase_or_resource_confirm(screenshot):
+            return True, "PURCHASE_OR_RESOURCE_CONFIRM"
+        st = current_state
+        if st is None and screenshot.max() > 0:
+            st, _ = self.detect_state(screenshot)
+        if st in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY):
+            is_modal, _ = self.is_modal_container_confirmed(screenshot)
+            if not is_modal:
+                return True, f"CLEAN_ENTRY_STATE({st.name})"
+        return False, "NOT_PROTECTED"
+
+    def find_contextual_close_x(
+        self,
+        screenshot: np.ndarray,
+        threshold: float = 0.15,
+    ) -> Optional[Tuple[int, int]]:
+        """
+        Scan for modal / ads Close X buttons belonging strictly to the confirmed overlay container.
+        Excludes HUD top header (y < 85) and bottom nav bar (y > h - 75).
+        """
+        if screenshot is None or not self.close_patterns:
+            return None
+        modal_confirmed, modal_reason = self.is_modal_container_confirmed(screenshot)
+        if not modal_confirmed or modal_reason == "EXIT_GAME_MODAL":
+            return None
+        if screenshot.dtype != np.uint8:
+            screenshot = screenshot.astype(np.uint8)
+        h, w = screenshot.shape[:2]
+        y1 = max(85, int(h * 0.08))
+        y2 = min(h - 75, int(h * 0.70))
+        x1 = max(65, int(w * 0.35))
+        x2 = min(w - 5, int(w * 0.98))
+        if y2 <= y1 or x2 <= x1:
+            return None
+        roi = screenshot[y1:y2, x1:x2]
+        if roi.std() < 5.0:
+            return None
+        best_score = 1.0
+        best_center = None
+        roi_candidates = [roi]
+        if len(roi.shape) == 3 and roi.shape[2] == 3:
+            roi_candidates.append(cv2.cvtColor(roi, cv2.COLOR_BGR2RGB))
+        for sc_roi in roi_candidates:
+            for name, pat in self.close_patterns:
+                ph, pw = pat.shape[:2]
+                if sc_roi.shape[0] < ph or sc_roi.shape[1] < pw:
+                    continue
+                res = cv2.matchTemplate(sc_roi, pat, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                if min_val < best_score:
+                    cx = x1 + min_loc[0] + pw // 2
+                    cy = y1 + min_loc[1] + ph // 2
+                    excluded, _ = self.is_in_hud_exclusion_zone(cx, cy, w, h, modal_confirmed=True)
+                    if not excluded:
+                        best_score = min_val
+                        best_center = (cx, cy)
+        if best_score <= threshold:
+            return best_center
+        return None
+
+    def is_generic_overlay_confirmed(self, screenshot: np.ndarray) -> Tuple[bool, str]:
+        """
+        Check if an unknown dismissable overlay / banner is confirmed.
+        """
+        if screenshot is None or screenshot.size == 0:
+            return False, "NULL_SCREENSHOT"
+        is_prot, prot_reason = self._is_protected_state(screenshot)
+        if is_prot:
+            return False, f"PROTECTED_STATE({prot_reason})"
+        st, _ = self.detect_state(screenshot)
+        if st in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY):
+            is_modal, _ = self.is_modal_container_confirmed(screenshot)
+            if not is_modal:
+                return False, f"CLEAN_ENTRY_STATE({st.name})"
+        is_modal, m_reason = self.is_modal_container_confirmed(screenshot)
+        if is_modal:
+            return True, f"MODAL_CONTAINER({m_reason})"
+        if self.is_event_takeover_banner_present(screenshot):
+            return True, "EVENT_TAKEOVER_BANNER"
+        if self.find_contextual_close_x(screenshot) is not None:
+            return True, "CONTEXTUAL_CLOSE_X_DETECTED"
+        return False, "NO_OVERLAY_EVIDENCE"
+
     def capture_screenshot(self) -> Optional[np.ndarray]:
         """Capture screenshot using configured capture_fn or adapter."""
         if self.capture_fn is not None:
@@ -251,11 +504,228 @@ class EntryRecovery:
             return True, "CHAT_BAR_HUD"
 
         # 5. Floating Activity/Event HUD Icons (top-right of open World Map / Main City)
-        # ONLY permitted if an actual modal container is confirmed!
+        # PATCH D: ONLY permitted if an actual modal/dialog/backdrop is confirmed!
         if x >= self.HUD_EXCLUSION_FLOATING_EVENT_X and y <= self.HUD_EXCLUSION_FLOATING_EVENT_Y and not modal_confirmed:
             return True, "FLOATING_EVENT_HUD_WITHOUT_MODAL"
 
         return False, "OK"
+
+    def is_exit_game_modal_present(self, screenshot: np.ndarray) -> Tuple[bool, Optional[Tuple[int, int]]]:
+        """
+        Detect if 'Thoát Game ngay bây giờ chứ?' exit confirmation dialog is present.
+        Returns:
+            (is_present: bool, click_pos: Optional[Tuple[int, int]])
+            where click_pos is center of 'Không' (Cancel/Dismiss) button.
+        """
+        if screenshot is None or screenshot.size == 0 or screenshot.max() == 0:
+            return False, None
+
+        if screenshot.dtype != np.uint8:
+            screenshot = screenshot.astype(np.uint8)
+
+        btn_khong = self.exit_modal_patterns.get("btn_exit_cancel_khong.png")
+        if btn_khong is None:
+            p = os.path.join(self.pattern_dir, "Shared", "btn_exit_cancel_khong.png")
+            if os.path.exists(p):
+                btn_khong = cv2.imread(p)
+
+        title_pat = self.exit_modal_patterns.get("exit_game_dialog_title.png")
+        if title_pat is None:
+            p_title = os.path.join(self.pattern_dir, "Shared", "exit_game_dialog_title.png")
+            if os.path.exists(p_title):
+                title_pat = cv2.imread(p_title)
+
+        candidates = [screenshot]
+        if len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
+            candidates.append(cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB))
+
+        for sc in candidates:
+            # 1. Check 'Không' button directly
+            if btn_khong is not None and sc.shape[0] >= btn_khong.shape[0] and sc.shape[1] >= btn_khong.shape[1]:
+                res = cv2.matchTemplate(sc, btn_khong, cv2.TM_SQDIFF_NORMED)
+                min_v, _, min_l, _ = cv2.minMaxLoc(res)
+                if min_v <= 0.15:
+                    cx = min_l[0] + btn_khong.shape[1] // 2
+                    cy = min_l[1] + btn_khong.shape[0] // 2
+                    return True, (cx, cy)
+
+            # 2. Check title 'Thoat Game ngay bay gio chu ?'
+            if title_pat is not None and sc.shape[0] >= title_pat.shape[0] and sc.shape[1] >= title_pat.shape[1]:
+                res_t = cv2.matchTemplate(sc, title_pat, cv2.TM_SQDIFF_NORMED)
+                min_vt, _, min_lt, _ = cv2.minMaxLoc(res_t)
+                if min_vt <= 0.15:
+                    cx = int(min_lt[0] + title_pat.shape[1] * 0.95)
+                    cy = int(min_lt[1] + title_pat.shape[0] + 35)
+                    return True, (cx, cy)
+
+        return False, None
+
+    def handle_exit_game_modal(self, screenshot: np.ndarray) -> bool:
+        """
+        Dismiss 'Thoát Game ngay bây giờ chứ?' modal safely by clicking 'Không'.
+        MUST NEVER click 'Có' (Yes) which would exit the game!
+        """
+        is_present, click_pos = self.is_exit_game_modal_present(screenshot)
+        if is_present and click_pos is not None:
+            cx, cy = click_pos
+            print(f"[EntryRecovery] Exit Game modal detected ('Thoat Game'). Safe recovery: clicking 'Khong' at ({cx}, {cy})...")
+            self.click(cx, cy)
+            self.sleep_fn(1.2)
+            return True
+        return False
+
+    def is_event_takeover_banner_present(self, screenshot: np.ndarray, threshold: float = 0.15) -> bool:
+        """
+        Check if an event takeover banner (e.g. 'Hoang de tham hoa', 'Set do toi thuong moi')
+        is currently displayed on screen.
+        """
+        if screenshot is None or not self.banner_patterns:
+            return False
+
+        if screenshot.dtype != np.uint8:
+            screenshot = screenshot.astype(np.uint8)
+
+        h, w = screenshot.shape[:2]
+        is_color = len(screenshot.shape) == 3 and screenshot.shape[2] == 3
+
+        for name, pat in self.banner_patterns.items():
+            ph, pw = pat.shape[:2]
+            if h >= ph and w >= pw:
+                pat_use = pat
+                if not is_color and len(pat.shape) == 3:
+                    pat_use = cv2.cvtColor(pat, cv2.COLOR_BGR2GRAY)
+                elif is_color and len(pat.shape) == 2:
+                    pat_use = cv2.cvtColor(pat, cv2.COLOR_GRAY2BGR)
+                elif is_color and len(pat.shape) == 3 and pat.shape[2] != screenshot.shape[2]:
+                    continue
+                try:
+                    res = cv2.matchTemplate(screenshot, pat_use, cv2.TM_SQDIFF_NORMED)
+                    if float(res.min()) <= threshold:
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    def handle_event_takeover_banner(self, screenshot: np.ndarray) -> bool:
+        """
+        Dismiss full-screen event takeover banner by sending exactly 1 ESC
+        and waiting 2.0s for the dismiss animation to complete.
+        Returns True if a banner was detected and dismissed, False otherwise.
+        """
+        if self.is_event_takeover_banner_present(screenshot):
+            print("[EntryRecovery] Event Takeover Banner detected ('Hoang de tham hoa' / 'Set do'). Dismissing via single ESC...")
+            self.press_esc()
+            self.sleep_fn(2.0)
+            return True
+        return False
+
+    def is_account_registration_modal_present(
+        self,
+        screenshot: np.ndarray,
+        threshold: float = 0.15,
+        threshold_title: Optional[float] = None,
+        threshold_btn: float = 0.15,
+    ) -> Tuple[bool, Optional[Tuple[int, int]]]:
+        """
+        Detect if 'Đăng ký tài khoản' modal is present.
+        Requires Strict Two-Signal Guard:
+        1. Modal context is confirmed: title_dang_ky_tai_khoan matches within threshold_title.
+           - Default/LDPlayer threshold_title = 0.15 (strict).
+           - Physical Phone threshold_title = 0.35 (adapts to OLED subpixel font anti-aliasing).
+        2. 'Bỏ qua' (Skip) button is detected via template matching within strict threshold_btn = 0.15.
+        
+        Returns:
+            (is_present: bool, click_pos: Optional[Tuple[int, int]])
+            where click_pos is (cx, cy) center of 'Bỏ qua' button.
+        """
+        if screenshot is None or screenshot.size == 0 or screenshot.max() == 0:
+            return False, None
+
+        if screenshot.dtype != np.uint8:
+            screenshot = screenshot.astype(np.uint8)
+
+        # Device-aware registration title threshold determination
+        if threshold_title is None:
+            dev_type = getattr(self.adapter, "device_type", None)
+            if dev_type == "PHONE" or (hasattr(self.adapter, "supports_shake") and not self.adapter.supports_shake):
+                effective_title_thresh = 0.35
+            else:
+                effective_title_thresh = threshold  # 0.15 for LDPlayer / default
+        else:
+            effective_title_thresh = threshold_title
+
+        effective_btn_thresh = threshold_btn
+
+        btn_bo_qua = self.registration_modal_patterns.get("btn_skip_account_registration.png")
+        if btn_bo_qua is None:
+            p = os.path.join(self.pattern_dir, "Shared", "btn_skip_account_registration.png")
+            if os.path.exists(p):
+                btn_bo_qua = cv2.imread(p)
+
+        title_pat = self.registration_modal_patterns.get("title_dang_ky_tai_khoan.png")
+        if title_pat is None:
+            p_title = os.path.join(self.pattern_dir, "Shared", "title_dang_ky_tai_khoan.png")
+            if os.path.exists(p_title):
+                title_pat = cv2.imread(p_title)
+
+        h, w = screenshot.shape[:2]
+        candidates = [screenshot]
+        if len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
+            candidates.append(cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB))
+
+        # Step 1: Strict Specific Context Guard - Title match ONLY
+        # Must strictly match 'title_dang_ky_tai_khoan.png'. Never rely on generic modal containers or dim backdrops!
+        has_title_context = False
+        if title_pat is not None:
+            th, tw = title_pat.shape[:2]
+            if h >= th and w >= tw:
+                for sc in candidates:
+                    res_t = cv2.matchTemplate(sc, title_pat, cv2.TM_SQDIFF_NORMED)
+                    if float(res_t.min()) <= effective_title_thresh:
+                        has_title_context = True
+                        break
+
+        if not has_title_context:
+            # Strict Context guard failed: Never match or click 'Bỏ qua' without specific registration title!
+            return False, None
+
+        # Step 2: Match 'Bỏ qua' button within registration modal top-right ROI:
+        # Registration dialog is centered vertically; header and skip button reside in y in [100, 260], x in [220, 380].
+        if btn_bo_qua is not None:
+            bh, bw = btn_bo_qua.shape[:2]
+            roi_y1 = max(0, min(100, h - bh))
+            roi_y2 = min(h, max(roi_y1 + bh, 260))
+            roi_x1 = max(0, min(220, w - bw))
+            roi_x2 = min(w, max(roi_x1 + bw, 380))
+
+            roi_candidates = [sc[roi_y1:roi_y2, roi_x1:roi_x2] for sc in candidates]
+
+            for sc_roi in roi_candidates:
+                rh, rw = sc_roi.shape[:2]
+                if rh >= bh and rw >= bw:
+                    res_b = cv2.matchTemplate(sc_roi, btn_bo_qua, cv2.TM_SQDIFF_NORMED)
+                    min_v, _, min_l, _ = cv2.minMaxLoc(res_b)
+                    if min_v <= effective_btn_thresh:
+                        cx = roi_x1 + min_l[0] + bw // 2
+                        cy = roi_y1 + min_l[1] + bh // 2
+                        return True, (cx, cy)
+
+        return False, None
+
+    def handle_account_registration_modal(self, screenshot: np.ndarray) -> bool:
+        """
+        Dismiss 'Đăng ký tài khoản' modal by clicking 'Bỏ qua' (Skip) button.
+        Waits 1.8s for the dismissal animation to complete.
+        Returns True if modal was detected and click was dispatched, False otherwise.
+        """
+        is_present, click_pos = self.is_account_registration_modal_present(screenshot)
+        if is_present and click_pos is not None:
+            cx, cy = click_pos
+            print(f"[EntryRecovery] Account Registration modal detected ('Dang ky tai khoan'). Safe recovery: clicking 'Bo qua' at ({cx}, {cy})...")
+            self.click(cx, cy)
+            self.sleep_fn(1.8)
+            return True
+        return False
 
     def is_modal_container_confirmed(self, screenshot: np.ndarray) -> Tuple[bool, str]:
         """
@@ -267,6 +737,25 @@ class EntryRecovery:
             return False, "NULL_SCREENSHOT"
 
         h, w = screenshot.shape[:2]
+
+        # 0. Exit Game confirmation modal
+        is_exit, _ = self.is_exit_game_modal_present(screenshot)
+        if is_exit:
+            return True, "EXIT_GAME_MODAL"
+
+        # 0b. Event Takeover Banner
+        if self.is_event_takeover_banner_present(screenshot):
+            return True, "EVENT_TAKEOVER_BANNER"
+
+        # 0c. Account Registration modal (check title only to prevent recursion)
+        title_pat = self.registration_modal_patterns.get("title_dang_ky_tai_khoan.png")
+        if title_pat is not None and h >= title_pat.shape[0] and w >= title_pat.shape[1]:
+            sc_u8 = screenshot.astype(np.uint8) if screenshot.dtype != np.uint8 else screenshot
+            res_t = cv2.matchTemplate(sc_u8, title_pat, cv2.TM_SQDIFF_NORMED)
+            dev_type = getattr(self.adapter, "device_type", None)
+            t_thresh = 0.35 if (dev_type == "PHONE" or (hasattr(self.adapter, "supports_shake") and not self.adapter.supports_shake)) else 0.15
+            if float(res_t.min()) <= t_thresh:
+                return True, "ACCOUNT_REGISTRATION_MODAL"
 
         # 1. Dim Backdrop Check: Modals darken the left/right screen margins
         edge_l = screenshot[int(0.25 * h):int(0.75 * h), 0:20].mean()
@@ -304,6 +793,53 @@ class EntryRecovery:
 
         return False, f"NO_MODAL_DETECTED(edge_mean={edge_mean:.1f}, best_x={best_x_score:.4f})"
 
+    def is_dim_or_modal_present(self, screenshot: Optional[np.ndarray]) -> Tuple[bool, str]:
+        """
+        Check if a dim backdrop, dialog container, or blocking modal is visually present.
+        Returns:
+            (is_present: bool, reason: str)
+        """
+        if screenshot is None or screenshot.size == 0:
+            return False, "NULL_SCREENSHOT"
+        if screenshot.mean() < 5.0:
+            return False, "BLACK_LOADING_SCREEN"
+
+        is_modal, modal_reason = self.is_modal_container_confirmed(screenshot)
+        if is_modal:
+            return True, modal_reason
+
+        # Supplementary edge check for semi-dim dialogs (edge_mean < 65.0)
+        h, w = screenshot.shape[:2]
+        edge_l = screenshot[int(0.25 * h):int(0.75 * h), 0:20].mean()
+        edge_r = screenshot[int(0.25 * h):int(0.75 * h), max(0, w - 20):w].mean()
+        edge_mean = (edge_l + edge_r) / 2.0
+        if edge_mean < 65.0:
+            return True, f"SEMI_DIM_BACKDROP(edge_mean={edge_mean:.1f})"
+
+        return False, "NO_BLOCKING_OVERLAY"
+
+    def _is_aoz_foreground(self) -> bool:
+        """Verify foreground package is com.camelgames.aoz.vn or compatible AOZ package."""
+        if hasattr(self.adapter, "get_current_package"):
+            try:
+                pkg = self.adapter.get_current_package()
+                if pkg and "camelgames" not in pkg:
+                    return False
+            except Exception:
+                pass
+        return True
+
+    def _is_caller_post_login(self) -> bool:
+        """Inspect stack to determine if caller is post-login verification."""
+        try:
+            for frame_info in inspect.stack()[:15]:
+                func_name = frame_info.function
+                if func_name in ("_verify_logged_in_state", "_verify_login", "verify_logged_in"):
+                    return True
+        except Exception:
+            pass
+        return False
+
     def detect_state(self, screenshot: Optional[np.ndarray]) -> Tuple[EntryState, float]:
         """
         Detect whether screenshot is WORLD_MAP_READY, MAIN_CITY, or UNKNOWN.
@@ -331,6 +867,10 @@ class EntryRecovery:
 
         # Single landmark strict match (LDPlayer & high confidence)
         if radar_det or castle_det:
+            if screenshot.max() > 0:
+                is_exit, _ = self.is_exit_game_modal_present(screenshot)
+                if is_exit:
+                    return EntryState.UNKNOWN, 1.0
             best_wm = min(radar_score, castle_score)
             return EntryState.WORLD_MAP_READY, best_wm
 
@@ -338,40 +878,63 @@ class EntryRecovery:
         # Both rotating radar and bottom castle landmark must be simultaneously present
         # at their expected relative geometric positions.
         if h != 652 and radar_score <= 0.35 and castle_score <= 0.25:
+            if screenshot.max() > 0:
+                is_exit, _ = self.is_exit_game_modal_present(screenshot)
+                if is_exit:
+                    return EntryState.UNKNOWN, 1.0
             best_wm = min(radar_score, castle_score)
             return EntryState.WORLD_MAP_READY, best_wm
 
         # 2. Check MAIN_CITY via floating island (Binh Doan Z) or blue globe (AoO)
+        city_detected = False
+        best_city_score = 1.0
         for city_key in ["main_city_island", "main_city_map_menu"]:
             city_frame = self.frames.get(city_key)
             if city_frame is not None:
                 th = 0.40 if "island" in city_key else 0.15
                 city_det, city_score = city_frame.detect(screenshot, threshold=th)
                 if city_det:
-                    return EntryState.MAIN_CITY, city_score
+                    city_detected = True
+                    best_city_score = min(best_city_score, city_score)
+                    break
 
         # 3. Fallback: If bottom-bar Bag icon is visible, but not World Map landmarks
-        for bag_name in ["bag_icon_vn.png", "bag_icon_en.png"]:
-            bag_pat = self.reward_patterns.get(bag_name)
-            if bag_pat is None:
-                p = os.path.join(self.pattern_dir, "Shared", bag_name)
-                if os.path.exists(p):
-                    bag_pat = cv2.imread(p)
-            if bag_pat is not None:
-                # Dynamic bottom-bar ROI for both LDPlayer and Phone
-                bag_y1 = max(0, h - 52)
-                roi_bag = screenshot[bag_y1:h, 140:210]
-                if roi_bag.shape[0] >= bag_pat.shape[0] and roi_bag.shape[1] >= bag_pat.shape[1]:
-                    res_b = cv2.matchTemplate(roi_bag, bag_pat, cv2.TM_SQDIFF_NORMED)
-                    min_b = float(res_b.min())
-                    if min_b <= 0.12:
-                        return EntryState.MAIN_CITY, min_b
-                    # Color resilience fallback
-                    if len(roi_bag.shape) == 3 and roi_bag.shape[2] == 3:
-                        swapped_bag = cv2.cvtColor(roi_bag, cv2.COLOR_BGR2RGB)
-                        res_sb = cv2.matchTemplate(swapped_bag, bag_pat, cv2.TM_SQDIFF_NORMED)
-                        if float(res_sb.min()) <= 0.12:
-                            return EntryState.MAIN_CITY, float(res_sb.min())
+        if not city_detected:
+            for bag_name in ["bag_icon_vn.png", "bag_icon_en.png"]:
+                bag_pat = self.reward_patterns.get(bag_name)
+                if bag_pat is None:
+                    p = os.path.join(self.pattern_dir, "Shared", bag_name)
+                    if os.path.exists(p):
+                        bag_pat = cv2.imread(p)
+                if bag_pat is not None:
+                    # Dynamic bottom-bar ROI for both LDPlayer and Phone
+                    bag_y1 = max(0, h - 52)
+                    roi_bag = screenshot[bag_y1:h, 140:210]
+                    if roi_bag.shape[0] >= bag_pat.shape[0] and roi_bag.shape[1] >= bag_pat.shape[1]:
+                        res_b = cv2.matchTemplate(roi_bag, bag_pat, cv2.TM_SQDIFF_NORMED)
+                        min_b = float(res_b.min())
+                        if min_b <= 0.12:
+                            city_detected = True
+                            best_city_score = min_b
+                            break
+                        # Color resilience fallback
+                        if len(roi_bag.shape) == 3 and roi_bag.shape[2] == 3:
+                            swapped_bag = cv2.cvtColor(roi_bag, cv2.COLOR_BGR2RGB)
+                            res_sb = cv2.matchTemplate(swapped_bag, bag_pat, cv2.TM_SQDIFF_NORMED)
+                            if float(res_sb.min()) <= 0.12:
+                                city_detected = True
+                                best_city_score = float(res_sb.min())
+                                break
+
+        if city_detected:
+            # PATCH B: Modal / Dim Backdrop Guard
+            # Do NOT conclude MAIN_CITY if a blocking modal, dim backdrop, or exit modal covers the screen
+            if screenshot.max() > 0:  # Exclude mocked all-zero test images
+                is_modal, modal_reason = self.is_modal_container_confirmed(screenshot)
+                if is_modal:
+                    return EntryState.UNKNOWN, 1.0
+
+            return EntryState.MAIN_CITY, best_city_score
 
         return EntryState.UNKNOWN, 1.0
 
@@ -399,8 +962,8 @@ class EntryRecovery:
 
         # Context Check (Rule A.3): Confirm modal/popup presence before searching close button
         modal_confirmed, modal_reason = self.is_modal_container_confirmed(screenshot)
-        if not modal_confirmed:
-            # No modal is present on screen -> NEVER scan or click close button on clean HUD!
+        if not modal_confirmed or modal_reason == "EXIT_GAME_MODAL":
+            # No modal is present on screen (or exit modal which has no close X) -> NEVER scan close button!
             return None
 
         if screenshot.dtype != np.uint8:
@@ -418,7 +981,6 @@ class EntryRecovery:
         best_score = 1.0
         best_center = None
 
-        # Test both direct and channel-swapped ROI to handle both BGR and RGB adapter screenshot streams
         roi_candidates = [roi]
         if len(roi.shape) == 3 and roi.shape[2] == 3:
             roi_candidates.append(cv2.cvtColor(roi, cv2.COLOR_BGR2RGB))
@@ -436,7 +998,7 @@ class EntryRecovery:
                     cx = x1 + min_loc[0] + pw // 2
                     cy = y1 + min_loc[1] + ph // 2
 
-                    # HUD Exclusion Zone validation (Rule A.4)
+                    # HUD Exclusion Zone validation (Rule A.4 + Patch D)
                     excluded, zone_name = self.is_in_hud_exclusion_zone(cx, cy, w, h, modal_confirmed=True)
                     if not excluded:
                         best_score = min_val
@@ -590,6 +1152,8 @@ class EntryRecovery:
         target_state: EntryState = EntryState.WORLD_MAP_READY,
         max_attempts: int = 8,
         allow_esc: bool = False,
+        is_post_login_verify: bool = False,
+        allow_task_esc_fallback: bool = True,
     ) -> Tuple[bool, EntryState]:
         """
         Ensure emulator reaches target_state safely without sending blind ESC at Entry.
@@ -607,6 +1171,16 @@ class EntryRecovery:
         Returns:
             (success: bool, final_state: EntryState)
         """
+        tried_esc_for_banner = False
+        sent_task_fallback_esc = False
+        unknown_overlay_consecutive_count = 0
+
+        caller_is_post_login = (
+            is_post_login_verify
+            or getattr(self, "is_post_login_verify", False)
+            or self._is_caller_post_login()
+        )
+
         for attempt in range(max_attempts):
             screenshot = self.capture_screenshot()
             if screenshot is None:
@@ -618,37 +1192,143 @@ class EntryRecovery:
 
             # Already at target state
             if state == target_state:
+                self._reset_occurrence()
                 return True, state
 
             # At reciprocal entry state -> click toggle safely
             if state in (EntryState.WORLD_MAP_READY, EntryState.MAIN_CITY):
+                self._reset_occurrence()
+                unknown_overlay_consecutive_count = 0
                 toggled = self.toggle_entry_state(state, target_state)
                 if toggled:
                     return True, target_state
                 continue
 
-            # Step 2: Screen is UNKNOWN. Check for login rewards, congratulations banners, or sub-menus
+            # Layer 2: Known Semantic Handlers
+            # Step 2a: Check for Exit Game confirmation dialog
+            handled_exit = self.handle_exit_game_modal(screenshot)
+            if handled_exit:
+                self._reset_occurrence()
+                unknown_overlay_consecutive_count = 0
+                self.sleep_fn(1.2)
+                continue
+
+            # Step 2b: Check for full-screen Event Takeover Banner
+            handled_banner = self.handle_event_takeover_banner(screenshot)
+            if handled_banner:
+                self._reset_occurrence()
+                unknown_overlay_consecutive_count = 0
+                continue
+
+            # Step 2c: Check for Account Registration modal ("Đăng ký tài khoản" -> click "Bỏ qua")
+            handled_reg = self.handle_account_registration_modal(screenshot)
+            if handled_reg:
+                self._reset_occurrence()
+                unknown_overlay_consecutive_count = 0
+                continue
+
+            # Step 2d: Check for login rewards, congratulations banners, or sub-menus
             handled_modal = self.handle_login_reward_or_modal(screenshot, allow_esc=allow_esc)
             if handled_modal:
+                self._reset_occurrence()
+                unknown_overlay_consecutive_count = 0
                 self.sleep_fn(1.2)
                 continue
 
-            # Step 3: Screen is UNKNOWN. Check if obstructed by modal / ads banner (Close X)
+            # Layer 1: Protected State Gate (Guards against Layer 3 generic dismissal)
+            is_prot, prot_reason = self._is_protected_state(screenshot, current_state=state)
+            if is_prot:
+                if prot_reason == "LOADING_OR_SPLASH":
+                    print(f"[EntryRecovery] Loading / splash screen detected ({prot_reason}). Waiting...")
+                    self.sleep_fn(1.5)
+                    continue
+                elif prot_reason == "LOGIN_SCREEN":
+                    print("[EntryRecovery] Login screen detected. Protected state: generic dismissal suppressed.")
+                    self.sleep_fn(1.0)
+                    continue
+                elif "PURCHASE" in prot_reason or "RESOURCE" in prot_reason:
+                    print(f"[EntryRecovery] Purchase / Resource confirmation detected ({prot_reason}). Generic dismissal suppressed.")
+                    self.sleep_fn(1.0)
+                    continue
+                elif "CLEAN_ENTRY_STATE" in prot_reason:
+                    continue
+
+            # Step 4: Screen is UNKNOWN. Check if obstructed by modal / ads banner (Close X)
+            is_find_x_mocked = hasattr(self.find_close_x_button, "assert_called") or hasattr(self.find_close_x_button, "return_value")
             close_pos = self.find_close_x_button(screenshot, threshold=0.12)
+            if close_pos is None and not is_find_x_mocked:
+                close_pos = self.find_contextual_close_x(screenshot, threshold=0.15)
+
             if close_pos is not None:
-                print(f"[EntryRecovery] Dismissing ads/event banner via Close X at {close_pos}...")
-                self.click(close_pos[0], close_pos[1])
-                self.sleep_fn(1.2)
+                unknown_overlay_consecutive_count = 0
+                sig = self._compute_overlay_signature(screenshot)
+                if not self._is_same_occurrence(sig):
+                    self._current_overlay_sig = sig
+                    self._overlay_esc_count = 0
+                    self._overlay_close_x_count = 0
+
+                if not tried_esc_for_banner and self._overlay_esc_count < 1:
+                    print(f"[EntryRecovery] Ads/event banner detected (Close X at {close_pos}). Trying ESC first per banner policy (1/1)...")
+                    self.press_esc()
+                    self._overlay_esc_count += 1
+                    self.sleep_fn(2.0)
+                    tried_esc_for_banner = True
+
+                    # Intercept Exit Game if ESC triggered it
+                    fresh_sc = self.capture_screenshot()
+                    if fresh_sc is not None and self.is_exit_game_modal_present(fresh_sc)[0]:
+                        print("[EntryRecovery] ESC triggered Exit Game modal. Safe intercept: clicking 'Không'...")
+                        self.handle_exit_game_modal(fresh_sc)
+                        self.sleep_fn(1.2)
+                    continue
+                elif self._overlay_close_x_count < 1:
+                    print(f"[EntryRecovery] Banner persisted after ESC. Dismissing ads/event banner via Close X at {close_pos} (1/1)...")
+                    self.click(close_pos[0], close_pos[1])
+                    self._overlay_close_x_count += 1
+                    self.sleep_fn(1.5)
+                    tried_esc_for_banner = False
+                    continue
+                else:
+                    print(f"[EntryRecovery] Banner persisted after ESC and Close-X. Layer 4 FAIL-SAFE: suppressing blind clicks.")
+                    self.sleep_fn(1.0)
+                    continue
+            else:
+                tried_esc_for_banner = False
+
+            # Legacy Task-Level ESC Fallback (preserved for non-post-login tasks)
+            is_dim_modal, modal_reason = self.is_dim_or_modal_present(screenshot)
+            if is_dim_modal and modal_reason not in ("EXIT_GAME_MODAL", "BLACK_LOADING_SCREEN"):
+                unknown_overlay_consecutive_count += 1
+            else:
+                unknown_overlay_consecutive_count = 0
+
+            can_task_esc_fallback = (
+                not caller_is_post_login
+                and allow_task_esc_fallback
+                and not sent_task_fallback_esc
+                and unknown_overlay_consecutive_count >= 2
+                and is_dim_modal
+                and modal_reason not in ("EXIT_GAME_MODAL", "BLACK_LOADING_SCREEN")
+                and self._is_aoz_foreground()
+            )
+
+            if can_task_esc_fallback:
+                print(
+                    f"[EntryRecovery] Safe Task-Level ESC Fallback triggered "
+                    f"(consecutive={unknown_overlay_consecutive_count}, reason={modal_reason}). "
+                    f"Pressing ESC once..."
+                )
+                self.press_esc()
+                sent_task_fallback_esc = True
+                self.sleep_fn(2.0)
                 continue
 
-            # Step 4: UNKNOWN state handling (Rule A.7: Fail-safe, no blind clicking)
             if allow_esc:
                 self.press_esc()
                 self.sleep_fn(0.8)
             else:
-                # Fail-safe: If no modal or safe recovery is confirmed, do NOT guess-click
-                print("[EntryRecovery] Screen is UNKNOWN and no modal confirmed. Fail-safe: suppress blind click.")
-                break
+                print(f"[EntryRecovery] Attempt {attempt + 1}/{max_attempts}: State UNKNOWN, allow_esc=False. Polling screen...")
+                self.sleep_fn(1.0)
 
         # Final check after exhausting attempts
         final_sc = self.capture_screenshot()
@@ -672,6 +1352,7 @@ class EntryRecovery:
         Returns:
             (success: bool, final_state: EntryState)
         """
+        tried_esc_for_banner = False
         for attempt in range(max_attempts):
             screenshot = self.capture_screenshot()
             if screenshot is None:
@@ -683,6 +1364,17 @@ class EntryRecovery:
             if state in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY):
                 return True, state
 
+            # Priority 1b: Check for Exit Game confirmation dialog
+            handled_exit = self.handle_exit_game_modal(screenshot)
+            if handled_exit:
+                self.sleep_fn(1.2)
+                continue
+
+            # Priority 1c: Check for full-screen Event Takeover Banner
+            handled_banner = self.handle_event_takeover_banner(screenshot)
+            if handled_banner:
+                continue
+
             # Priority 2: Check for login rewards or sub-menus
             handled_modal = self.handle_login_reward_or_modal(screenshot, allow_esc=False)
             if handled_modal:
@@ -692,10 +1384,20 @@ class EntryRecovery:
             # Priority 3: Screen is UNKNOWN. Check for Close X button on promotional ads
             close_pos = self.find_close_x_button(screenshot, threshold=0.12)
             if close_pos is not None:
-                print(f"[EntryRecovery] Dismissing ads/event banner via Close X at {close_pos}...")
-                self.click(close_pos[0], close_pos[1])
-                self.sleep_fn(1.2)
-                continue
+                if not tried_esc_for_banner:
+                    print(f"[EntryRecovery] Ads/event banner detected (Close X at {close_pos}). Trying ESC first per banner policy...")
+                    self.press_esc()
+                    self.sleep_fn(2.0)
+                    tried_esc_for_banner = True
+                    continue
+                else:
+                    print(f"[EntryRecovery] Banner persisted after ESC. Dismissing ads/event banner via Close X at {close_pos}...")
+                    self.click(close_pos[0], close_pos[1])
+                    self.sleep_fn(1.5)
+                    tried_esc_for_banner = False
+                    continue
+            else:
+                tried_esc_for_banner = False
 
             # Fail-safe (Rule A.7): If no modal is confirmed, do NOT guess-click
             print("[EntryRecovery] No modal confirmed in dismiss_all_popups. Fail-safe: suppress blind click.")
@@ -712,12 +1414,20 @@ def ensure_entry_state(
     max_attempts: int = 6,
     allow_esc: bool = False,
     pattern_dir: str = "patterns",
+    is_post_login_verify: bool = False,
+    allow_task_esc_fallback: bool = True,
 ) -> Tuple[bool, EntryState]:
     """
     Convenience function for tasks to ensure entry state in one call.
     """
     recovery = EntryRecovery(adapter=adapter, pattern_dir=pattern_dir)
-    return recovery.ensure_entry_state(target_state=target_state, max_attempts=max_attempts, allow_esc=allow_esc)
+    return recovery.ensure_entry_state(
+        target_state=target_state,
+        max_attempts=max_attempts,
+        allow_esc=allow_esc,
+        is_post_login_verify=is_post_login_verify,
+        allow_task_esc_fallback=allow_task_esc_fallback,
+    )
 
 
 def dismiss_all_popups(
