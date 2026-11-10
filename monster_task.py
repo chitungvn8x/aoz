@@ -26,13 +26,20 @@ from typing import Optional, Tuple, Dict, Any, List
 from gather_task import GatherFrame, GameState
 
 # Shared formation troop ratio utility
-from formation_ratio import calculate_fleet_ratio, apply_formation_ratio
+from formation_ratio import (
+    calculate_fleet_ratio,
+    apply_formation_ratio,
+    select_formation_preset,
+    save_formation_preset,
+    TOP_PRESET_COORDS,
+)
 
 # Dedicated fleet tracking module
 from fleet_tracker import FleetTracker
 
 # Shared Entry State recovery and ads dismissal module
 from entry_recovery import EntryRecovery, EntryState
+from roi_adapter import adapt_box_pixel, get_anchor_for_frame
 
 
 class MonsterResult(Enum):
@@ -48,6 +55,7 @@ class MonsterResult(Enum):
     MAIN_CITY_UNREACHABLE = "MAIN_CITY_UNREACHABLE"
     OUT_OF_MOBILITY = "OUT_OF_MOBILITY"
     QUEUE_FULL = "QUEUE_FULL"
+    STOPPED = "STOPPED"
 
 
 class MonsterGameState(Enum):
@@ -72,9 +80,11 @@ class MonsterConfig:
     screenshot_dir: Optional[str] = None
     search_only: bool = False
     march_timeout: float = 120.0
-    poll_interval: float = 3.0
-    max_dispatches: int = 1
+    poll_interval: float = 5.0  # Configurable polling interval for map scanning / fleet tracking (default: 5.0s)
+    max_dispatches: int = 0  # 0 or None = unlimited continuous dispatches until OUT_OF_MOBILITY
     fleet_count: Optional[int] = None  # None/1=full troops; 2-10=split ratio 100/N%
+    use_preset: bool = True  # Use formation preset when fleet_count is configured
+    override_preset: bool = False  # If True, re-save preset ratio on initial dispatch of session
 
 
 @dataclass
@@ -160,6 +170,30 @@ class MonsterTask:
         except FileNotFoundError as e:
             print(f"[MonsterTask] Warning: Could not load queue_full frame: {e}")
 
+        # Load force set out frame
+        try:
+            self.frames["force_setout"] = GatherFrame("force_setout", pattern_dir="patterns/Monster")
+        except FileNotFoundError:
+            fs_png = os.path.join("patterns", "Monster", "force_setout.png")
+            fs_pkl = os.path.join("patterns", "Monster", "force_setout.pickle")
+            dst_png = os.path.join("patterns", "Monster", "frame_force_setout.png")
+            dst_pkl = os.path.join("patterns", "Monster", "frame_force_setout.pickle")
+            if os.path.exists(fs_png) and os.path.exists(fs_pkl):
+                import shutil
+                if not os.path.exists(dst_png):
+                    shutil.copyfile(fs_png, dst_png)
+                if not os.path.exists(dst_pkl):
+                    shutil.copyfile(fs_pkl, dst_pkl)
+                try:
+                    self.frames["force_setout"] = GatherFrame("force_setout", pattern_dir="patterns/Monster")
+                except Exception as ex:
+                    print(f"[MonsterTask] Warning: Could not load force_setout frame: {ex}")
+            else:
+                print("[MonsterTask] Warning: Could not load force_setout frame")
+
+        self._verbose = getattr(config, 'verbose', False)
+        self._in_search = False
+
         # Load toast banner template (for out of mobility detection)
         self.toast_template = None
         toast_path = os.path.join("patterns", "Monster", "toast_exact.png")
@@ -167,19 +201,41 @@ class MonsterTask:
             toast_path = os.path.join("patterns", "Monster", "toast_not_enough_mobility.png")
         if os.path.exists(toast_path):
             self.toast_template = cv2.imread(toast_path)
-            if self.toast_template is not None:
+            if self.toast_template is not None and self._verbose:
                 print(f"[MonsterTask] Loaded toast template: {self.toast_template.shape[1]}x{self.toast_template.shape[0]}")
 
-        # Load wheel icon template
-        self.wheel_template = None
-        wheel_path = os.path.join("patterns", "Monster", "wheel_icon_exact.png")
-        if os.path.exists(wheel_path):
-            self.wheel_template = cv2.imread(wheel_path)
-            if self.wheel_template is not None:
-                print(f"[MonsterTask] Loaded wheel template: {self.wheel_template.shape[1]}x{self.wheel_template.shape[0]}")
+        # Load wheel icon templates (EN and VN)
+        self.wheel_templates = []
+        for w_name in ["wheel_icon_exact.png", "wheel_icon_vn.png"]:
+            w_path = os.path.join("patterns", "Monster", w_name)
+            if os.path.exists(w_path):
+                tmpl = cv2.imread(w_path)
+                if tmpl is not None:
+                    self.wheel_templates.append(tmpl)
+                    if self._verbose:
+                        print(f"[MonsterTask] Loaded wheel template ({w_name}): {tmpl.shape[1]}x{tmpl.shape[0]}")
+        self.wheel_template = self.wheel_templates[0] if self.wheel_templates else None
 
-        # Attack button template path
+        # Attack button template path and templates list (EN and VN)
         self.attack_button_path = os.path.join("patterns", "Monster", "monster_attack_button.png")
+        self.attack_button_templates = []
+        for atk_name in ["monster_attack_button.png", "monster_attack_button_vn.png"]:
+            atk_path = os.path.join("patterns", "Monster", atk_name)
+            if os.path.exists(atk_path):
+                tmpl = cv2.imread(atk_path)
+                if tmpl is not None:
+                    self.attack_button_templates.append(tmpl)
+                    if self._verbose:
+                        print(f"[MonsterTask] Loaded attack button template ({atk_name}): {tmpl.shape[1]}x{tmpl.shape[0]}")
+
+        # Load set_out_button_vn template for Vietnamese formation screen detection
+        self.set_out_button_vn = None
+        set_out_vn_path = os.path.join("patterns", "Monster", "set_out_button_vn.png")
+        if os.path.exists(set_out_vn_path):
+            self.set_out_button_vn = cv2.imread(set_out_vn_path)
+            if self.set_out_button_vn is not None and self._verbose:
+                print(f"[MonsterTask] Loaded set_out_button_vn template: {self.set_out_button_vn.shape[1]}x{self.set_out_button_vn.shape[0]}")
+        self.set_out_vn_template = self.set_out_button_vn
 
         # Load castle for composite WORLD_MAP_READY
         try:
@@ -187,99 +243,197 @@ class MonsterTask:
         except FileNotFoundError as e:
             print(f"[MonsterTask] Warning: Could not load castle frame: {e}")
 
+        # Load btn_level_decrease landmark and template (prefer Monster-specific)
+        self.btn_level_decrease_frame = None
+        self.btn_level_decrease_template = None
+        for dec_dir, dec_file in [("patterns/Monster", "btn_monster_level_decrease.png"), ("patterns/Gather", "btn_level_decrease.png")]:
+            dec_path = os.path.join(dec_dir, dec_file)
+            if os.path.exists(dec_path):
+                self.btn_level_decrease_template = cv2.imread(dec_path)
+                if self.btn_level_decrease_template is not None:
+                    break
+
+        # Load btn_level_increase landmark and template (prefer Monster-specific)
+        self.btn_level_increase_frame = None
+        self.btn_level_increase_template = None
+        for inc_dir, inc_file in [("patterns/Monster", "btn_monster_level_increase.png"), ("patterns/Gather", "btn_level_increase.png")]:
+            inc_path = os.path.join(inc_dir, inc_file)
+            if os.path.exists(inc_path):
+                self.btn_level_increase_template = cv2.imread(inc_path)
+                if self.btn_level_increase_template is not None:
+                    break
+
+        # Load numeric keyboard OK button template
+        self.numeric_keyboard_ok_template = None
+        for kb_dir in ["patterns/Monster", "patterns/Gather"]:
+            kb_path = os.path.join(kb_dir, "numeric_keyboard_ok.png")
+            if os.path.exists(kb_path):
+                self.numeric_keyboard_ok_template = cv2.imread(kb_path)
+                if self.numeric_keyboard_ok_template is not None:
+                    break
+
         # State tracking
         self.configured_level = config.configured_level
         self.current_level = config.configured_level
+        self.search_level = config.configured_level
+        self.found_level = None
+        self.attacked_level = None
         self.screenshot_count = 0
         self.last_world_state = None
 
-        # Load Monster Report template for dynamic visual localization
-        self.mr_template = None
-        mr_template_path = os.path.join("patterns", "Monster", "monster_report_icon.png")
-        if os.path.exists(mr_template_path):
-            self.mr_template = cv2.imread(mr_template_path)
-            if self.mr_template is not None:
-                print(f"[MonsterTask] Loaded Monster Report template: {self.mr_template.shape[1]}x{self.mr_template.shape[0]}")
+        # Load Monster Report templates for dynamic visual localization (EN and VN)
+        self.mr_templates = []
+        for mr_name in ["monster_report_icon.png", "monster_report_icon_vn.png"]:
+            mr_path = os.path.join("patterns", "Monster", mr_name)
+            if os.path.exists(mr_path):
+                tmpl = cv2.imread(mr_path)
+                if tmpl is not None:
+                    self.mr_templates.append(tmpl)
+                    if self._verbose:
+                        print(f"[MonsterTask] Loaded Monster Report template ({mr_name}): {tmpl.shape[1]}x{tmpl.shape[0]}")
+        self.mr_template = self.mr_templates[0] if self.mr_templates else None
+
+        # Load arrow templates (EN from monster_search_found and VN from arrow_found_vn.png)
+        self.arrow_templates = []
+        if "monster_search_found" in self.frames and getattr(self.frames["monster_search_found"], "ref_pattern", None) is not None:
+            self.arrow_templates.append(self.frames["monster_search_found"].ref_pattern)
+        arrow_vn_path = os.path.join("patterns", "Monster", "arrow_found_vn.png")
+        if os.path.exists(arrow_vn_path):
+            arrow_vn_tmpl = cv2.imread(arrow_vn_path)
+            if arrow_vn_tmpl is not None:
+                self.arrow_templates.append(arrow_vn_tmpl)
+                if self._verbose:
+                    print(f"[MonsterTask] Loaded arrow_found_vn template: {arrow_vn_tmpl.shape[1]}x{arrow_vn_tmpl.shape[0]}")
 
         # Icon row region (y1%, x1%, y2%, x2%) - where resource/Monster Report icons live
-        self.icon_row_region = (0.775, 0.0, 0.845, 1.0)  # y1%, x1%, y2%, x2%
-        self.mr_match_threshold = 0.15
+        self.icon_row_region = (0.75, 0.0, 0.88, 1.0)  # y1%, x1%, y2%, x2%
+        self.mr_match_threshold = 0.22
         self.max_swipes = 2
+
+        # Load search panel Tiep tuc template for Vietnamese client (click action only)
+        self.tiep_tuc_template = None
+        tt_path = os.path.join("patterns", "Monster", "button_tiep_tuc_vn.png")
+        if os.path.exists(tt_path):
+            self.tiep_tuc_template = cv2.imread(tt_path)
+
+        # Load canonical bilingual VN resource search frame (patterns/Gather/frame_resource_search_vn.png)
+        self.resource_search_vn = None
+        vn_search_path = os.path.join("patterns", "Gather", "frame_resource_search_vn.png")
+        if os.path.exists(vn_search_path):
+            self.resource_search_vn = cv2.imread(vn_search_path)
+
+        # Load Auto Kill landmark template to distinguish Monster Search vs Resource Search
+        self.auto_kill_skull_template = None
+        skull_path = os.path.join("patterns", "Monster", "landmark_auto_kill_skull.png")
+        if os.path.exists(skull_path):
+            self.auto_kill_skull_template = cv2.imread(skull_path)
+            if self.auto_kill_skull_template is not None and self._verbose:
+                print(f"[MonsterTask] Loaded Auto Kill landmark: {self.auto_kill_skull_template.shape[1]}x{self.auto_kill_skull_template.shape[0]}")
+
+        # Load Force Set Out button templates (Vietnamese & English for low battle power warning)
+        self.force_set_out_templates = []
+        for btn_name in ["btn_force_set_out_vn.png", "btn_force_set_out_en.png"]:
+            btn_path = os.path.join("patterns", "Monster", btn_name)
+            if os.path.exists(btn_path):
+                tmpl = cv2.imread(btn_path)
+                if tmpl is not None:
+                    self.force_set_out_templates.append(tmpl)
+                    if self._verbose:
+                        print(f"[MonsterTask] Loaded force set out template ({btn_name}): {tmpl.shape[1]}x{tmpl.shape[0]}")
+
+        # Track whether presets have already been overridden/saved in this session
+        self._saved_presets = set()
+        self._preset_saved_this_session = False
 
     def _capture_screenshot(self):
         """Capture and convert screenshot from RGB to BGR."""
         screenshot = self.adapter.capture_game_area()
-        # Adapter returns RGB, OpenCV expects BGR
-        screenshot = cv2.cvtColor(screenshot, cv2.COLOR_RGB2BGR)
         self.screenshot_count += 1
 
         # Save debug screenshot
-        if self.screenshot_dir:
-            filename = f"monster_{self.screenshot_count:04d}.png"
-            filepath = os.path.join(self.screenshot_dir, filename)
-            cv2.imwrite(filepath, screenshot)
+        if self.screenshot_dir and screenshot is not None and getattr(screenshot, 'size', 0) > 0:
+            try:
+                os.makedirs(self.screenshot_dir, exist_ok=True)
+                filename = f"monster_{self.screenshot_count:04d}.png"
+                filepath = os.path.join(self.screenshot_dir, filename)
+                cv2.imwrite(filepath, screenshot)
+            except Exception:
+                pass
 
         return screenshot
 
-    def _detect_msf_multimatch(self, screenshot, threshold=0.06,
-                                cyan_thresh=0.18, y_min=180, y_max=350,
-                                x_min=120, x_max=280):
-        """Detect MONSTER_SEARCH_FOUND using full-image multi-match + cyan ratio.
+    def _detect_msf_multimatch(self, screenshot, threshold=0.10,
+                                cyan_thresh=0.10, y_min=140, y_max=420,
+                                x_min=70, x_max=330):
+        """Detect MONSTER_SEARCH_FOUND using full-image multi-match + cyan/yellow ratio.
 
         Instead of ROI-based matching (which produces false positives from blue
         buildings), this scans the full image for ALL template matches below
         threshold, then verifies each match location contains sufficient bright
-        cyan pixels (the arrow's signature color).
+        cyan (EN) or yellow (VN) pixels (the arrow's signature color).
 
         Returns:
             (detected, score) tuple matching GatherFrame.detect() interface.
         """
-        frame = self.frames.get("monster_search_found")
-        if frame is None:
+        templates = getattr(self, "arrow_templates", [])
+        if not templates:
+            frame = self.frames.get("monster_search_found")
+            if frame is not None and getattr(frame, "ref_pattern", None) is not None:
+                templates = [frame.ref_pattern]
+
+        if not templates:
             return False, 1.0
 
         h, w = screenshot.shape[:2]
-        template = frame.ref_pattern
-        th, tw = template.shape[:2]
-
-        try:
-            result = cv2.matchTemplate(screenshot, template, cv2.TM_SQDIFF_NORMED)
-        except Exception:
-            return False, 1.0
-
         hsv = cv2.cvtColor(screenshot, cv2.COLOR_BGR2HSV)
-        locations = np.where(result <= threshold)
 
         best_score = 1.0
         found = False
 
-        for y, x in zip(locations[0], locations[1]):
-            score = float(result[y, x])
-            match_cx = x + tw // 2
-            match_cy = y + th // 2
+        delta_c = (h // 2 - 326) if h != 652 else 0
+        eff_ymin = y_min + delta_c
+        eff_ymax = y_max + delta_c
 
-            if match_cy < y_min or match_cy > y_max:
+        for template in templates:
+            th, tw = template.shape[:2]
+            try:
+                result = cv2.matchTemplate(screenshot, template, cv2.TM_SQDIFF_NORMED)
+            except Exception:
                 continue
-            if match_cx < x_min or match_cx > x_max:
-                continue
 
-            y1s = max(0, y)
-            y2s = min(h, y + th)
-            x1s = max(0, x)
-            x2s = min(w, x + tw)
-            patch_hsv = hsv[y1s:y2s, x1s:x2s]
+            locations = np.where(result <= threshold)
 
-            cyan_mask = cv2.inRange(
-                patch_hsv, np.array([88, 100, 200]), np.array([100, 255, 255])
-            )
-            patch_pixels = patch_hsv.shape[0] * patch_hsv.shape[1]
-            if patch_pixels == 0:
-                continue
-            cyan_ratio = cv2.countNonZero(cyan_mask) / patch_pixels
+            for y, x in zip(locations[0], locations[1]):
+                score = float(result[y, x])
+                match_cx = x + tw // 2
+                match_cy = y + th // 2
 
-            if cyan_ratio > cyan_thresh and score < best_score:
-                best_score = score
-                found = True
+                if match_cy < eff_ymin or match_cy > eff_ymax:
+                    continue
+                if match_cx < x_min or match_cx > x_max:
+                    continue
+
+                y1s = max(0, y)
+                y2s = min(h, y + th)
+                x1s = max(0, x)
+                x2s = min(w, x + tw)
+                patch_hsv = hsv[y1s:y2s, x1s:x2s]
+                patch_pixels = patch_hsv.shape[0] * patch_hsv.shape[1]
+                if patch_pixels == 0:
+                    continue
+
+                cyan_mask = cv2.inRange(
+                    patch_hsv, np.array([88, 100, 200]), np.array([100, 255, 255])
+                )
+                yellow_mask = cv2.inRange(
+                    patch_hsv, np.array([5, 80, 200]), np.array([35, 255, 255])
+                )
+                arrow_pixels = cv2.countNonZero(cyan_mask) + cv2.countNonZero(yellow_mask)
+                color_ratio = arrow_pixels / patch_pixels
+
+                if color_ratio > cyan_thresh and score < best_score:
+                    best_score = score
+                    found = True
 
         return found, best_score if found else 1.0
 
@@ -287,60 +441,113 @@ class MonsterTask:
         """Detect current game state using priority chain."""
         h, w = screenshot.shape[:2]
 
-        # 1. MONSTER_SEARCH_FOUND (cyan arrow) - highest priority
-        #    Uses full-image multi-match + cyan ratio to avoid building FPs
-        if "monster_search_found" in self.frames:
-            detected, score = self._detect_msf_multimatch(screenshot)
-            if detected:
-                return MonsterGameState.MONSTER_SEARCH_FOUND, score
+        # 1. Formation screen
+        form_detected, form_score, _ = self._detect_formation_screen(screenshot)
+        if form_detected:
+            return MonsterGameState.FORMATION_SCREEN, form_score
 
-        # Formation screen
-        if "gather_formation" in self.frames and self.frames["gather_formation"] is not None:
-            detected, score = self.frames["gather_formation"].detect(screenshot)
-            if detected:
-                return MonsterGameState.FORMATION_SCREEN, score
-
-        # Monster Attack button (Action Card)
+        # 2. Monster Attack button (Action Card)
         atk_matched, atk_score, _ = self._detect_monster_attack_button(screenshot)
         if atk_matched:
             return MonsterGameState.MONSTER_ATTACK_MENU, atk_score
 
-        # 2. MONSTER_SEARCH_BASE (Auto-Kill)
-        if "monster_search_base" in self.frames:
-            detected, score = self.frames["monster_search_base"].detect(screenshot)
-            if detected:
-                return MonsterGameState.MONSTER_SEARCH_BASE, score
+        # 3. Canonical Search Panel Detection (MONSTER_SEARCH_BASE vs RESOURCE_SEARCH_BASE)
+        # Chỉ kiểm tra khi bảng tìm kiếm thực sự mở (radar đã bị che khuất).
+        # Tuyệt đối KHÔNG sử dụng button_tiep_tuc_vn làm state detector.
+        panel_open = False
+        panel_score = 1.0
 
-        # 3. WORLD_MAP_READY (radar + castle composite)
+        if "monster_search_base" in self.frames:
+            detected, score = self.frames["monster_search_base"].detect(
+                screenshot, adapter=self.adapter
+            )
+            if detected:
+                panel_open = True
+                panel_score = score
+
+        if not panel_open and "resource_search" in self.frames:
+            detected, score = self.frames["resource_search"].detect(
+                screenshot, adapter=self.adapter
+            )
+            if detected:
+                panel_open = True
+                panel_score = score
+            elif getattr(self, "resource_search_vn", None) is not None:
+                # Bilingual VN client search panel check inside ref_box of resource_search.pickle
+                ref_box = self.frames["resource_search"].ref_box
+                try:
+                    from roi_adapter import adapt_box_pixel, get_anchor_for_frame
+                    anchor = get_anchor_for_frame("resource_search", ref_box)
+                    (ref_x1, ref_y1), (ref_x2, ref_y2) = adapt_box_pixel(ref_box, w, h, anchor=anchor)
+                    ref_y1 = max(0, ref_y1 - 10)
+                    ref_y2 = min(h, ref_y2 + 10)
+                    ref_x1 = max(0, ref_x1 - 10)
+                    ref_x2 = min(w, ref_x2 + 10)
+                except Exception:
+                    ref_x1 = max(0, int(ref_box[0][0] * w))
+                    ref_y1 = max(0, int(ref_box[0][1] * h))
+                    ref_x2 = min(w, int(ref_box[1][0] * w))
+                    ref_y2 = min(h, int(ref_box[1][1] * h))
+                ref_region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
+                if ref_region.size > 0 and ref_region.shape[0] >= self.resource_search_vn.shape[0] and ref_region.shape[1] >= self.resource_search_vn.shape[1]:
+                    res = cv2.matchTemplate(ref_region, self.resource_search_vn, cv2.TM_SQDIFF_NORMED)
+                    min_val = float(res.min())
+                    if min_val <= 0.15:
+                        panel_open = True
+                        panel_score = min_val
+
+        if panel_open:
+            # Phân biệt tab Quái (MONSTER_SEARCH_BASE) vs tab Tài nguyên (RESOURCE_SEARCH_BASE)
+            # bằng landmark Auto-Kill skull ở góc trái dưới và viền vàng trên icon Báo Cáo Quái Vật
+            if self._is_monster_tab_active(screenshot):
+                return MonsterGameState.MONSTER_SEARCH_BASE, panel_score
+            else:
+                return MonsterGameState.RESOURCE_SEARCH_BASE, panel_score
+
+        # 4. Canonical Entry State Verification (WORLD_MAP_READY / MAIN_CITY)
+        # Ưu tiên xác minh bằng EntryRecovery và các frame chuẩn (frame_world_map_ready, world_map_castle, main_city_map_menu)
+        try:
+            from entry_recovery import EntryRecovery, EntryState
+            rec_st, rec_sc = EntryRecovery().detect_state(screenshot)
+            if rec_st == EntryState.WORLD_MAP_READY:
+                return MonsterGameState.WORLD_MAP_READY, rec_sc
+            if rec_st == EntryState.MAIN_CITY:
+                return MonsterGameState.MAIN_CITY, rec_sc
+        except Exception:
+            pass
+
         radar_detected = False
         castle_detected = False
         radar_score = 1.0
         castle_score = 1.0
 
         if "world_map_ready" in self.frames:
-            radar_detected, radar_score = self.frames["world_map_ready"].detect(screenshot)
+            radar_detected, radar_score = self.frames["world_map_ready"].detect(
+                screenshot, threshold=0.08, adapter=self.adapter
+            )
 
         if self.castle_frame:
-            castle_detected, castle_score = self.castle_frame.detect(screenshot)
+            castle_detected, castle_score = self.castle_frame.detect(
+                screenshot, adapter=self.adapter
+            )
 
         if radar_detected and castle_detected:
             return MonsterGameState.WORLD_MAP_READY, min(radar_score, castle_score)
 
-        # 4. RESOURCE_SEARCH_BASE (for navigation)
-        if "resource_search" in self.frames:
-            detected, score = self.frames["resource_search"].detect(screenshot)
-            if detected:
-                return MonsterGameState.RESOURCE_SEARCH_BASE, score
-
-        # 5. MAIN_CITY (map menu)
         if "main_city_map_menu" in self.frames:
-            detected, score = self.frames["main_city_map_menu"].detect(screenshot)
+            detected, score = self.frames["main_city_map_menu"].detect(screenshot, threshold=0.13)
             if detected:
                 return MonsterGameState.MAIN_CITY, score
 
-        # Radar fallback (when camera is panned on World Map away from Castle)
         if radar_detected:
             return MonsterGameState.WORLD_MAP_READY, radar_score
+
+        # 5. MONSTER_SEARCH_FOUND (cyan/yellow arrow trên map - CHỈ KHI ĐANG TRONG QUÁ TRÌNH TÌM KIẾM QUÁI)
+        if getattr(self, "_in_search", False):
+            if "monster_search_found" in self.frames or getattr(self, "arrow_templates", None):
+                detected, score = self._detect_msf_multimatch(screenshot)
+                if detected:
+                    return MonsterGameState.MONSTER_SEARCH_FOUND, score
 
         return MonsterGameState.UNKNOWN, 1.0
 
@@ -361,36 +568,75 @@ class MonsterTask:
         time.sleep(0.5)
 
     def _ensure_world_map(self):
-        """Ensure we're on World Map Ready using EntryRecovery."""
+        """Ensure we're on World Map Ready using EntryRecovery, dismissing any ads/banners."""
+        recovery = EntryRecovery(
+            adapter=self.adapter,
+            capture_fn=self._capture_screenshot,
+            sleep_fn=time.sleep,
+        )
+        # Step 0: Check current state first
         screenshot = self._capture_screenshot()
         state, score = self._detect_state(screenshot)
 
         if state == MonsterGameState.WORLD_MAP_READY:
             return True, state
 
+        if state in (MonsterGameState.MONSTER_SEARCH_FOUND, MonsterGameState.MONSTER_ATTACK_MENU):
+            # Already on World Map with a monster targeted. Press ESC to deselect.
+            self._press_esc()
+            time.sleep(0.8)
+            screenshot = self._capture_screenshot()
+            state, score = self._detect_state(screenshot)
+            if state in (MonsterGameState.WORLD_MAP_READY, MonsterGameState.MONSTER_SEARCH_FOUND):
+                return True, MonsterGameState.WORLD_MAP_READY
+            if state == MonsterGameState.MAIN_CITY:
+                if "main_city_map_menu" in self.frames and self.frames["main_city_map_menu"] is not None:
+                    self.frames["main_city_map_menu"].click_box("click", self.adapter, screenshot)
+                else:
+                    recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, max_attempts=3, allow_esc=True)
+                time.sleep(2.5)
+                found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=8.0)
+                return found, state
+
         if state == MonsterGameState.MAIN_CITY:
-            if "main_city_map_menu" in self.frames:
+            if "main_city_map_menu" in self.frames and self.frames["main_city_map_menu"] is not None:
                 self.frames["main_city_map_menu"].click_box("click", self.adapter, screenshot)
             else:
-                self.adapter.click(20, 622)
-            time.sleep(1.5)
-            found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=6.0)
+                recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, max_attempts=3, allow_esc=True)
+            time.sleep(2.5)
+            found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=8.0)
             return found, state
 
-        # Delegate modal/ads recovery to EntryRecovery
-        recovery = EntryRecovery(
-            adapter=self.adapter,
-            capture_fn=self._capture_screenshot,
-            sleep_fn=time.sleep,
-        )
-        for name in ["world_map_ready", "world_map_castle", "main_city_map_menu"]:
-            if name in self.frames and self.frames[name] is not None:
-                recovery.frames[name] = self.frames[name]
+        # Step 1: Screen is UNKNOWN / obstructed -> dismiss any ads / event banners
+        if recovery.find_close_x_button(screenshot, threshold=0.06) is not None:
+            print("[MonsterTask] Ads/event banner detected at Entry. Dismissing...")
+            recovery.dismiss_all_popups(max_attempts=4)
+            screenshot = self._capture_screenshot()
+            state, score = self._detect_state(screenshot)
+            if state == MonsterGameState.WORLD_MAP_READY:
+                return True, state
+            if state == MonsterGameState.MAIN_CITY:
+                if "main_city_map_menu" in self.frames and self.frames["main_city_map_menu"] is not None:
+                    self.frames["main_city_map_menu"].click_box("click", self.adapter, screenshot)
+                else:
+                    recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, max_attempts=3, allow_esc=True)
+                time.sleep(2.5)
+                found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=8.0)
+                return found, state
 
-        success, _ = recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, max_attempts=4)
+        if state in (MonsterGameState.MONSTER_SEARCH_BASE, MonsterGameState.RESOURCE_SEARCH_BASE):
+            # Tap neutral map area or press ESC on search panel only
+            self._press_esc()
+            time.sleep(1.0)
+            screenshot = self._capture_screenshot()
+            state, score = self._detect_state(screenshot)
+            if state in (MonsterGameState.WORLD_MAP_READY, MonsterGameState.MONSTER_SEARCH_FOUND):
+                return True, MonsterGameState.WORLD_MAP_READY
+
+        success, _ = recovery.ensure_entry_state(EntryState.WORLD_MAP_READY, max_attempts=4, allow_esc=False)
         screenshot = self._capture_screenshot()
         state, score = self._detect_state(screenshot)
-        if success or state == MonsterGameState.WORLD_MAP_READY:
+        if success or state in (MonsterGameState.WORLD_MAP_READY, MonsterGameState.MONSTER_SEARCH_FOUND):
             return True, MonsterGameState.WORLD_MAP_READY
 
         return False, state
@@ -414,6 +660,28 @@ class MonsterTask:
                     return True, "toast"
 
         # Method B: Formation screen mobility metric (< 10)
+        # ONLY evaluated if wheel icon is matched (confirming we are on Formation screen)
+        wheel_matched = False
+        roi_wheel = screenshot[60:96, 225:260]
+        if roi_wheel.size > 0:
+            for w_tmpl in getattr(self, "wheel_templates", []):
+                if roi_wheel.shape[0] >= w_tmpl.shape[0] and roi_wheel.shape[1] >= w_tmpl.shape[1]:
+                    res_w = cv2.matchTemplate(roi_wheel, w_tmpl, cv2.TM_SQDIFF_NORMED)
+                    min_w, _, _, _ = cv2.minMaxLoc(res_w)
+                    if min_w <= 0.25:
+                        wheel_matched = True
+                        break
+            if not wheel_matched and getattr(self, "wheel_template", None) is not None:
+                w_tmpl = self.wheel_template
+                if roi_wheel.shape[0] >= w_tmpl.shape[0] and roi_wheel.shape[1] >= w_tmpl.shape[1]:
+                    res_w = cv2.matchTemplate(roi_wheel, w_tmpl, cv2.TM_SQDIFF_NORMED)
+                    min_w, _, _, _ = cv2.minMaxLoc(res_w)
+                    if min_w <= 0.25:
+                        wheel_matched = True
+
+        if not wheel_matched:
+            return False, "not_detected"
+
         # Region y: [64, 92], x: [260, 315]
         roi_header = screenshot[64:92, 260:315]
         if roi_header.size > 0:
@@ -421,7 +689,8 @@ class MonsterTask:
             G = roi_header[:, :, 1]
             R = roi_header[:, :, 2]
             blue_mask = (B > 160) & (R < 100) & (G < 100)
-            col_sums = np.sum(blue_mask, axis=0)
+            text_mask = blue_mask
+            col_sums = np.sum(text_mask, axis=0)
             if np.any(col_sums > 0):
                 # Text formatted as <cost>/<remaining>, slash is around x=280..284
                 # ROI starts at x=260, so x=285 is relative index 25
@@ -450,8 +719,8 @@ class MonsterTask:
         self._press_esc()
         recovered, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=5.0)
         if not recovered:
-            print("[MonsterTask] Not recovered to WORLD_MAP_READY after ESC. Clicking top-left safe corner (10, 10).")
-            self.adapter.click(10, 10)
+            print("[MonsterTask] Not recovered to WORLD_MAP_READY after ESC. Retrying ESC and recovering to map.")
+            self._press_esc()
             time.sleep(0.5)
             recovered, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=5.0)
             if not recovered:
@@ -468,25 +737,117 @@ class MonsterTask:
         screenshot = self._capture_screenshot()
         state, score = self._detect_state(screenshot)
 
+        if state in (MonsterGameState.MONSTER_SEARCH_BASE,
+                     MonsterGameState.RESOURCE_SEARCH_BASE):
+            return True, state
+
         if state != MonsterGameState.WORLD_MAP_READY:
             return False, state
 
-        # Click green radar (same as GatherTask)
-        if "world_map_ready" in self.frames:
-            self.frames["world_map_ready"].click_box("click", self.adapter, screenshot)
-        time.sleep(1)
+        radar_frame = self.frames.get("world_map_ready")
+        radar_threshold = 0.35
+        radar_score = 1.0
+        radar_roi = None
+        radar_center = None
+        match_error = None
 
-        # Wait for either Resource Search Base or Monster Search Base
-        # (Monster Report tab may already be active from previous session)
-        start_time = time.time()
-        while time.time() - start_time < 5:
-            screenshot = self._capture_screenshot()
-            state, score = self._detect_state(screenshot)
-            if state in (MonsterGameState.RESOURCE_SEARCH_BASE,
-                         MonsterGameState.MONSTER_SEARCH_BASE):
+        # Prefer the visual landmark over the static pickle click box.  The
+        # adapter expands/adapts this search ROI for each device profile.
+        if radar_frame is not None:
+            try:
+                pattern = getattr(radar_frame, "ref_pattern", None)
+                ref_box = getattr(radar_frame, "ref_box", None)
+                if pattern is None or ref_box is None:
+                    raise ValueError("world_map_ready template or ref_box is missing")
+
+                h, w = screenshot.shape[:2]
+                from device_adapter import DeviceAdapter
+                ui = (self.adapter if hasattr(self.adapter, "ui_box")
+                      else DeviceAdapter)
+                (rx1, ry1), (rx2, ry2) = ui.ui_box(
+                    "world_map_ready", ref_box, (w, h), search=True
+                )
+                rx1, ry1 = max(0, rx1), max(0, ry1)
+                rx2, ry2 = min(w, rx2), min(h, ry2)
+                radar_roi = ((rx1, ry1), (rx2, ry2))
+                roi = screenshot[ry1:ry2, rx1:rx2]
+                ph, pw = pattern.shape[:2]
+                if roi.shape[0] < ph or roi.shape[1] < pw:
+                    raise ValueError(
+                        f"radar ROI {roi.shape[:2]} is smaller than template {(ph, pw)}"
+                    )
+
+                result = cv2.matchTemplate(
+                    roi, pattern, cv2.TM_SQDIFF_NORMED
+                )
+                radar_score, _, min_loc, _ = cv2.minMaxLoc(result)
+                radar_score = float(radar_score)
+                if radar_score <= radar_threshold:
+                    cx = rx1 + min_loc[0] + pw // 2
+                    cy = ry1 + min_loc[1] + ph // 2
+                    radar_center = (int(cx), int(cy))
+                    self.adapter.click(*radar_center)
+                else:
+                    radar_frame.click_box("click", self.adapter, screenshot)
+            except Exception as exc:
+                match_error = str(exc)
+                try:
+                    radar_frame.click_box("click", self.adapter, screenshot)
+                except Exception as fallback_exc:
+                    match_error = f"{match_error}; fallback failed: {fallback_exc}"
+        else:
+            match_error = "world_map_ready frame is missing"
+
+        self._last_radar_click_diagnostic = {
+            "score": radar_score,
+            "threshold": radar_threshold,
+            "roi": radar_roi,
+            "center": radar_center,
+            "error": match_error,
+        }
+
+        def wait_for_search_panel(timeout):
+            """Verify the panel before permitting any downstream selection."""
+            nonlocal state, score
+            time.sleep(1.0)
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                current = self._capture_screenshot()
+                state, score = self._detect_state(current)
+                if state in (MonsterGameState.RESOURCE_SEARCH_BASE,
+                             MonsterGameState.MONSTER_SEARCH_BASE):
+                    return True
+                time.sleep(0.3)
+            return False
+
+        if wait_for_search_panel(4.0):
+            return True, state
+
+        # One bounded retry is allowed only at a center confirmed visually in
+        # the original screenshot.  Never turn an unverified fallback into
+        # repeated blind clicks.
+        if radar_center is not None:
+            self.adapter.click(*radar_center)
+            if wait_for_search_panel(3.0):
                 return True, state
-            time.sleep(0.3)
 
+        diagnostic = (
+            "[MonsterTask] Radar click failed closed: search panel not verified; "
+            f"score={radar_score:.6f}, threshold={radar_threshold:.2f}, "
+            f"roi={radar_roi}, center={radar_center}, error={match_error}"
+        )
+        print(diagnostic)
+        try:
+            log_dir = getattr(self, "screenshot_dir", None)
+            if log_dir:
+                os.makedirs(log_dir, exist_ok=True)
+                with open(os.path.join(log_dir, "radar_click_failures.log"),
+                          "a", encoding="utf-8") as log_file:
+                    log_file.write(
+                        f"{datetime.now().isoformat(timespec='seconds')} {diagnostic}\n"
+                    )
+        except OSError as exc:
+            print(f"[MonsterTask] Could not save radar diagnostic: {exc}")
         return False, state
 
     def _locate_monster_report(self, screenshot):
@@ -494,7 +855,14 @@ class MonsterTask:
 
         Returns: (found, score, center_x, center_y) or (False, 1.0, 0, 0)
         """
-        if self.mr_template is None:
+        templates = []
+        if getattr(self, "mr_templates", None):
+            templates = [t for t in self.mr_templates if t is not None]
+        if getattr(self, "mr_template", None) is not None:
+            if not any(t is self.mr_template for t in templates):
+                templates.insert(0, self.mr_template)
+
+        if not templates or (self.mr_template is None and not getattr(self, "mr_templates", None)):
             return False, 1.0, 0, 0
 
         h, w = screenshot.shape[:2]
@@ -509,21 +877,26 @@ class MonsterTask:
         if icon_row.size == 0:
             return False, 1.0, 0, 0
 
-        th, tw = self.mr_template.shape[:2]
         rh, rw = icon_row.shape[:2]
-        if th > rh or tw > rw:
-            return False, 1.0, 0, 0
+        best_score = 1.0
+        best_cx, best_cy = 0, 0
 
-        result = cv2.matchTemplate(icon_row, self.mr_template, cv2.TM_SQDIFF_NORMED)
-        min_score = result.min()
-        min_loc = np.unravel_index(result.argmin(), result.shape)
+        for tmpl in templates:
+            th, tw = tmpl.shape[:2]
+            if th > rh or tw > rw:
+                continue
 
-        # Convert to full screenshot coordinates
-        match_x = min_loc[1] + ix1 + tw // 2
-        match_y = min_loc[0] + iy1 + th // 2
+            result = cv2.matchTemplate(icon_row, tmpl, cv2.TM_SQDIFF_NORMED)
+            min_score = float(result.min())
+            if min_score < best_score:
+                min_loc = np.unravel_index(result.argmin(), result.shape)
+                best_score = min_score
+                best_cx = int(min_loc[1] + ix1 + tw // 2)
+                best_cy = int(min_loc[0] + iy1 + th // 2)
 
-        found = min_score <= self.mr_match_threshold
-        return found, min_score, match_x, match_y
+        mr_th = 0.25 if h != 652 else self.mr_match_threshold
+        found = best_score <= mr_th
+        return bool(found), float(best_score), best_cx, best_cy
 
     def _select_monster_report(self):
         """Select Monster Report using dynamic visual localization.
@@ -571,6 +944,45 @@ class MonsterTask:
         print("[MonsterTask] ERROR: Monster Report not found after max swipes")
         return False
 
+    def _is_monster_tab_active(self, screenshot: np.ndarray) -> bool:
+        """Check if Monster tab is actively selected on the radar search panel.
+
+        Uses two independent, validated landmarks:
+        1. Auto Kill Skull icon at bottom-left (y: 580-645, x: 10-70).
+        2. Yellow selection highlight border around the Monster Report icon (HSV H:20-35, S>150, V>150).
+        """
+        h, w = screenshot.shape[:2]
+
+        # Landmark 1: Auto Kill Skull icon template match
+        if getattr(self, "auto_kill_skull_template", None) is not None:
+            # Search in bottom-left region
+            y1 = max(0, int(0.85 * h))
+            y2 = min(h, int(0.99 * h))
+            x1 = 0
+            x2 = min(w, int(0.25 * w))
+            roi = screenshot[y1:y2, x1:x2]
+            tmpl = self.auto_kill_skull_template
+            if roi.shape[0] >= tmpl.shape[0] and roi.shape[1] >= tmpl.shape[1]:
+                res = cv2.matchTemplate(roi, tmpl, cv2.TM_SQDIFF_NORMED)
+                min_val = float(res.min())
+                if min_val <= 0.10:
+                    return True
+
+        # Landmark 2: Yellow highlight border on the active icon in the slider row
+        # When Monster is selected, yellow border appears at x: ~295-345, y: ~495-555
+        box_y1 = int(0.76 * h)
+        box_y2 = int(0.86 * h)
+        box_x1 = int(0.70 * w)
+        box_x2 = int(0.88 * w)
+        box_region = screenshot[box_y1:box_y2, box_x1:box_x2]
+        if box_region.size > 0:
+            hsv = cv2.cvtColor(box_region, cv2.COLOR_BGR2HSV)
+            yellow_mask = (hsv[:, :, 0] >= 20) & (hsv[:, :, 0] <= 35) & (hsv[:, :, 1] > 150) & (hsv[:, :, 2] > 150)
+            if np.sum(yellow_mask) > 100:
+                return True
+
+        return False
+
     def _verify_monster_search_base(self):
         """Verify MONSTER_SEARCH_BASE using Auto-Kill landmark."""
         screenshot = self._capture_screenshot()
@@ -580,20 +992,99 @@ class MonsterTask:
             return True, score
         return False, score
 
+    @staticmethod
+    def _detect_level_from_slider(screenshot: np.ndarray) -> Optional[int]:
+        """Read the selected monster level from the red slider knob position."""
+        if screenshot is None or screenshot.size == 0:
+            return None
+        h, w = screenshot.shape[:2]
+        x1, x2 = int(0.20 * w), int(0.72 * w)
+        y1, y2 = max(0, h - 100), max(0, h - 20)
+        roi = screenshot[y1:y2, x1:x2]
+        if roi.size == 0:
+            return None
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        red = cv2.inRange(hsv, np.array([0, 100, 70]), np.array([12, 255, 255]))
+        red |= cv2.inRange(hsv, np.array([170, 100, 70]), np.array([179, 255, 255]))
+        count, _, stats, centers = cv2.connectedComponentsWithStats(red)
+        candidates = []
+        for idx in range(1, count):
+            area = int(stats[idx, cv2.CC_STAT_AREA])
+            cw = int(stats[idx, cv2.CC_STAT_WIDTH])
+            ch = int(stats[idx, cv2.CC_STAT_HEIGHT])
+            if 150 <= area <= 900 and 0.55 <= (cw / max(1, ch)) <= 1.80:
+                candidates.append((area, float(centers[idx][0]) + x1))
+        if not candidates:
+            return None
+        _, knob_x = max(candidates)
+        # Validated endpoints on the 400-wide Monster slider: level 1 at
+        # x~=123.5 and level 35 at x~=247.3. Scale horizontally by width.
+        min_x = 0.30875 * w
+        max_x = 0.61825 * w
+        level = round(1 + (knob_x - min_x) * 34 / max(1.0, max_x - min_x))
+        return max(1, min(35, int(level)))
+
+    def _dismiss_numeric_keyboard(self) -> bool:
+        """Dismiss numeric IME keyboard via template match or ENTER keycode fallback."""
+        sc_kb = self._capture_screenshot()
+        if sc_kb is None or sc_kb.size == 0:
+            self.adapter.android_keyevent(66)
+            time.sleep(0.8)
+            return True
+
+        h, w = sc_kb.shape[:2]
+        ok_dismissed = False
+        if getattr(self, "numeric_keyboard_ok_template", None) is not None:
+            tmpl_ok = self.numeric_keyboard_ok_template
+            kh, kw = sc_kb.shape[:2]
+            y1, y2 = int(0.45 * kh), int(0.65 * kh)
+            x1, x2 = int(0.70 * kw), kw
+            roi_ok = sc_kb[y1:y2, x1:x2]
+            if roi_ok.shape[0] >= tmpl_ok.shape[0] and roi_ok.shape[1] >= tmpl_ok.shape[1]:
+                res_ok = cv2.matchTemplate(roi_ok, tmpl_ok, cv2.TM_SQDIFF_NORMED)
+                min_ok, _, loc_ok, _ = cv2.minMaxLoc(res_ok)
+                if min_ok <= 0.25:
+                    ok_x = x1 + loc_ok[0] + tmpl_ok.shape[1] // 2
+                    ok_y = y1 + loc_ok[1] + tmpl_ok.shape[0] // 2
+                    self.adapter.click(ok_x, ok_y)
+                    ok_dismissed = True
+                    time.sleep(0.8)
+
+        if not ok_dismissed:
+            if h != 652:
+                ok_x = int(0.9125 * w)
+                ok_y = int(0.541 * h)
+                self.adapter.click(ok_x, ok_y)
+                time.sleep(0.8)
+            else:
+                self.adapter.android_keyevent(66)
+                time.sleep(0.8)
+        return True
+
     def _set_level(self, level):
-        """Set monster level via Android ADB input.
+        """Set monster level using Smart-Prefix / Stepper hybrid algorithm.
 
-        Uses Monster-specific level_input box from monster_search_base frame
-        for the click target, then Android long-press / input text / ENTER.
+        Game Invariant:
+            Deleting all characters via Backspace (KEYCODE_DEL) causes the game engine
+            to auto-fill the minimum valid level '1'.
 
-        Sequence:
-            1. Click level_input (frame-derived center)
-            2. adapter.android_long_press(20, 618, 1800)
-            3. adapter.android_input_text(str(level))
-            4. adapter.android_keyevent(66)
-            5. Verify return to MONSTER_SEARCH_BASE
-            6. Update current_level
+        Algorithm:
+            - Target 1: Clear (4x DEL) -> auto-fill '1' -> Dismiss. (0 taps +/-)
+            - Target 2..5: Clear -> '1' -> Dismiss -> Tap '+' (target - 1) times (1..4 taps).
+            - Target 6..9: Clear -> '1' -> Type '0' (makes 10) -> Dismiss -> Tap '-' (10 - target) times (1..4 taps).
+            - Target 10..19: Clear -> '1' -> Type (target % 10) directly onto '1' -> Dismiss. (0 taps +/-)
+            - Target 20..35:
+                1. Clear -> '1' -> Dismiss.
+                2. Tap '+' (tens - 1) times -> game level becomes tens digit (2 for 20..29, 3 for 30..35).
+                3. Click level_input box again (field already holds '2' or '3').
+                4. Type units digit (target % 10) directly onto '2' or '3'.
+                5. Dismiss. (Only 1 tap for 20..29, 2 taps for 30..35!)
         """
+        target = int(level)
+        if not (1 <= target <= 35):
+            print(f"[MonsterTask] Invalid level: {target}")
+            return False
+
         screenshot = self._capture_screenshot()
         h, w = screenshot.shape[:2]
 
@@ -602,49 +1093,153 @@ class MonsterTask:
             return False
 
         box = frame.boxes["level_input"]
-        cx = int((box[0][0] + box[1][0]) / 2 * w)
-        cy = int((box[0][1] + box[1][1]) / 2 * h)
+        if h != 652:
+            from roi_adapter import adapt_box_center, AnchorType
+            cx, cy = adapt_box_center(box, w, h, anchor=AnchorType.BOTTOM)
+        else:
+            cx = int((box[0][0] + box[1][0]) / 2 * w)
+            cy = int((box[0][1] + box[1][1]) / 2 * h)
 
-        # 1. Click level_input field (frame-derived, not hard-coded)
-        self.adapter.click(cx, cy)
-        time.sleep(0.5)
+        def _clear_to_one():
+            self.adapter.click(cx, cy)
+            time.sleep(0.5)
+            for _ in range(4):
+                self.adapter.android_keyevent(67)  # KEYCODE_DEL
+                time.sleep(0.1)
 
-        # 2. Long-press to select existing numeric value
-        self.adapter.android_long_press(20, 618, 1800)
-        time.sleep(0.5)
+        def _verify_msb():
+            verify_sc = self._capture_screenshot()
+            st, _ = self._detect_state(verify_sc)
+            if st != MonsterGameState.MONSTER_SEARCH_BASE:
+                self.adapter.android_keyevent(66)
+                time.sleep(0.5)
 
-        # 3. Input configured level
-        self.adapter.android_input_text(str(level))
-        time.sleep(0.5)
+        # 1. Level 1: Reset to '1' only
+        if target == 1:
+            print(f"[MonsterTask] Target level 1: Clearing to game auto-filled '1'")
+            _clear_to_one()
+            self._dismiss_numeric_keyboard()
 
-        # 4. ENTER to confirm
-        self.adapter.android_keyevent(66)
-        time.sleep(1.0)
+        # 2. Level 2..5: Reset to '1' then step '+' up to target
+        elif 2 <= target <= 5:
+            print(f"[MonsterTask] Target level {target} (2..5): Reset to '1', stepping [+] {target - 1} time(s)")
+            _clear_to_one()
+            self._dismiss_numeric_keyboard()
+            _verify_msb()
+            for _ in range(target - 1):
+                self._click_level_increase()
+                time.sleep(0.25)
 
-        # 5. Verify return to MONSTER_SEARCH_BASE
+        # 3. Level 6..9: Reset to '1' + '0' -> '10', then step '-' down to target
+        elif 6 <= target <= 9:
+            taps = 10 - target
+            print(f"[MonsterTask] Target level {target} (6..9): Reset to '10', stepping [-] {taps} time(s)")
+            _clear_to_one()
+            self.adapter.android_keyevent(7)  # KEYCODE_0 = 7
+            time.sleep(0.15)
+            self._dismiss_numeric_keyboard()
+            _verify_msb()
+            for _ in range(taps):
+                self._click_level_decrease()
+                time.sleep(0.25)
+
+        # 4. Level 10..19: Reset to '1' + type unit digit directly
+        elif 10 <= target <= 19:
+            unit_digit = target % 10
+            print(f"[MonsterTask] Target level {target} (10..19): Typing unit digit '{unit_digit}' directly onto '1'")
+            _clear_to_one()
+            self.adapter.android_keyevent(7 + unit_digit)
+            time.sleep(0.15)
+            self._dismiss_numeric_keyboard()
+
+        # 5. Level 20..35: Set tens prefix (2 or 3) via '+' then append units digit
+        else:
+            tens = target // 10
+            unit_digit = target % 10
+            tens_taps = tens - 1  # 1 tap for 20..29, 2 taps for 30..35
+            print(f"[MonsterTask] Target level {target} (20..35): Setting tens prefix '{tens}' via {tens_taps} [+] tap(s), then appending '{unit_digit}'")
+            _clear_to_one()
+            self._dismiss_numeric_keyboard()
+            _verify_msb()
+            for _ in range(tens_taps):
+                self._click_level_increase()
+                time.sleep(0.25)
+            # Click level_input again to type the unit digit onto the active tens digit
+            self.adapter.click(cx, cy)
+            time.sleep(0.5)
+            self.adapter.android_keyevent(7 + unit_digit)
+            time.sleep(0.15)
+            self._dismiss_numeric_keyboard()
+
+        # Verify return to MONSTER_SEARCH_BASE
         verify_screenshot = self._capture_screenshot()
         state, _ = self._detect_state(verify_screenshot)
         if state != MonsterGameState.MONSTER_SEARCH_BASE:
-            print(f"[MonsterTask] Level input did not return to MONSTER_SEARCH_BASE: {state.value}")
-            return False
+            self.adapter.android_keyevent(66)
+            time.sleep(0.5)
+            verify_screenshot = self._capture_screenshot()
+            state, _ = self._detect_state(verify_screenshot)
+            if state != MonsterGameState.MONSTER_SEARCH_BASE:
+                print(f"[MonsterTask] Level input did not return to MONSTER_SEARCH_BASE: {state.value}")
+                return False
 
-        # 6. Update current_level only after verified return
+        # Final Slider Verification & Fine-tuning
+        final_sc = self._capture_screenshot()
+        detected_level = self._detect_level_from_slider(final_sc)
+        if detected_level is not None and detected_level != target:
+            diff = target - detected_level
+            if abs(diff) <= 3:
+                print(f"[MonsterTask] Slider detected level {detected_level} (diff={diff}). Fine-tuning...")
+                for _ in range(abs(diff)):
+                    if diff > 0:
+                        self._click_level_increase()
+                    else:
+                        self._click_level_decrease()
+                    time.sleep(0.25)
+                final_sc = self._capture_screenshot()
+                detected_level = self._detect_level_from_slider(final_sc)
+
+        # Update level tracking
+        self.configured_level = target
         self.current_level = level
+        self.search_level = target
+        print(f"[MonsterTask] Level successfully set to {target} (verified slider={detected_level})")
         return True
 
     def _click_go(self):
         """Click Go button.
 
-        Uses Monster-specific go box from monster_search_base frame.
+        Uses Monster-specific go box from monster_search_base frame with
+        bottom-anchor adaptation for non-652 screens.
         """
         screenshot = self._capture_screenshot()
         h, w = screenshot.shape[:2]
 
+        # 1. Check VN "Tiếp tục" template first
+        if getattr(self, "tiep_tuc_template", None) is not None:
+            tt_y1 = int(0.75 * h)
+            tt_y2 = min(h, int(0.99 * h))
+            tt_x1 = int(0.65 * w)
+            tt_x2 = min(w, int(0.99 * w))
+            roi_tt = screenshot[tt_y1:tt_y2, tt_x1:tt_x2]
+            if roi_tt.shape[0] >= self.tiep_tuc_template.shape[0] and roi_tt.shape[1] >= self.tiep_tuc_template.shape[1]:
+                res_tt = cv2.matchTemplate(roi_tt, self.tiep_tuc_template, cv2.TM_SQDIFF_NORMED)
+                min_tt, _, min_loc, _ = cv2.minMaxLoc(res_tt)
+                if min_tt <= 0.15:
+                    cx = min_loc[0] + tt_x1 + self.tiep_tuc_template.shape[1] // 2
+                    cy = min_loc[1] + tt_y1 + self.tiep_tuc_template.shape[0] // 2
+                    self.adapter.click(cx, cy)
+                    return True
+
         frame = self.frames.get("monster_search_base")
         if frame and "go" in frame.boxes:
             box = frame.boxes["go"]
-            cx = int((box[0][0] + box[1][0]) / 2 * w)
-            cy = int((box[0][1] + box[1][1]) / 2 * h)
+            if h != 652:
+                from roi_adapter import adapt_box_center, AnchorType
+                cx, cy = adapt_box_center(box, w, h, anchor=AnchorType.BOTTOM)
+            else:
+                cx = int((box[0][0] + box[1][0]) / 2 * w)
+                cy = int((box[0][1] + box[1][1]) / 2 * h)
             self.adapter.click(cx, cy)
             return True
         return False
@@ -652,37 +1247,131 @@ class MonsterTask:
     def _click_level_decrease(self):
         """Click level decrease button.
 
-        Uses Monster-specific level_decrease box from monster_search_base frame.
+        Uses btn_level_decrease landmark / template matching from patterns/Gather
+        with fallback to adapted ref_box. Protects against clicking the bottom-left
+        Castle icon (x < 72 in 400-width space).
         """
         screenshot = self._capture_screenshot()
         h, w = screenshot.shape[:2]
 
+        # 1. Template matching using validated btn_level_decrease
+        tmpl = getattr(self, "btn_level_decrease_template", None)
+        if tmpl is not None:
+            roi_y1, roi_y2 = int(0.85 * h), int(0.98 * h)
+            roi_x1, roi_x2 = int(0.05 * w), int(0.40 * w)
+            roi = screenshot[roi_y1:roi_y2, roi_x1:roi_x2]
+            match_tmpl = tmpl
+            if w != 540 and tmpl.shape[1] > 0:
+                scale = w / 540.0
+                match_tmpl = cv2.resize(tmpl, (0, 0), fx=scale, fy=scale)
+            if roi.shape[0] >= match_tmpl.shape[0] and roi.shape[1] >= match_tmpl.shape[1]:
+                res = cv2.matchTemplate(roi, match_tmpl, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                if min_val <= 0.15:
+                    cx = roi_x1 + min_loc[0] + match_tmpl.shape[1] // 2
+                    cy = roi_y1 + min_loc[1] + match_tmpl.shape[0] // 2
+                    # Guard: Ensure we never click in Castle icon area (x < 72 on 400w)
+                    if cx >= int(0.18 * w):
+                        print(f"[MonsterTask] Clicked '-' button via template at ({cx}, {cy}) (score={min_val:.4f})")
+                        self.adapter.click(cx, cy)
+                        time.sleep(0.3)
+                        return True
+
+        # 2. Landmark frame fallback using btn_level_decrease_frame
+        frame = getattr(self, "btn_level_decrease_frame", None)
+        if frame is not None:
+            box = getattr(frame, "ref_box", None) or frame.boxes.get("click")
+            if box:
+                from roi_adapter import adapt_box_center, AnchorType
+                cx, cy = adapt_box_center(box, w, h, anchor=AnchorType.BOTTOM)
+                if cx >= int(0.18 * w):
+                    print(f"[MonsterTask] Clicked '-' button via landmark frame at ({cx}, {cy})")
+                    self.adapter.click(cx, cy)
+                    time.sleep(0.3)
+                    return True
+
+        # 3. Last fallback: adapted coordinate from validated ref_box ((0.1875, 0.9126), (0.2525, 0.9509))
+        from roi_adapter import adapt_box_center, AnchorType
+        validated_box = ((0.1875, 0.9126), (0.2525, 0.9509))
+        cx, cy = adapt_box_center(validated_box, w, h, anchor=AnchorType.BOTTOM)
+        print(f"[MonsterTask] Clicked '-' button via adapted box at ({cx}, {cy})")
+        self.adapter.click(cx, cy)
+        time.sleep(0.3)
+        return True
+
+    def _click_level_increase(self) -> bool:
+        """Click the level increase button using symmetric validated fallbacks."""
+        screenshot = self._capture_screenshot()
+        h, w = screenshot.shape[:2]
+
+        tmpl = getattr(self, "btn_level_increase_template", None)
+        if tmpl is not None:
+            roi_y1, roi_y2 = int(0.85 * h), int(0.98 * h)
+            roi_x1, roi_x2 = int(0.60 * w), int(0.80 * w)
+            roi = screenshot[roi_y1:roi_y2, roi_x1:roi_x2]
+            match_tmpl = tmpl
+            if w != 540 and tmpl.shape[1] > 0:
+                scale = w / 540.0
+                match_tmpl = cv2.resize(tmpl, (0, 0), fx=scale, fy=scale)
+            if roi.shape[0] >= match_tmpl.shape[0] and roi.shape[1] >= match_tmpl.shape[1]:
+                res = cv2.matchTemplate(roi, match_tmpl, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                if min_val <= 0.15:
+                    cx = roi_x1 + min_loc[0] + match_tmpl.shape[1] // 2
+                    cy = roi_y1 + min_loc[1] + match_tmpl.shape[0] // 2
+                    self.adapter.click(cx, cy)
+                    time.sleep(0.3)
+                    return True
+
         frame = self.frames.get("monster_search_base")
-        if frame and "level_decrease" in frame.boxes:
-            box = frame.boxes["level_decrease"]
-            cx = int((box[0][0] + box[1][0]) / 2 * w)
-            cy = int((box[0][1] + box[1][1]) / 2 * h)
+        if frame and "level_increase" in frame.boxes:
+            from roi_adapter import adapt_box_center, AnchorType
+            cx, cy = adapt_box_center(frame.boxes["level_increase"], w, h, anchor=AnchorType.BOTTOM)
             self.adapter.click(cx, cy)
             time.sleep(0.3)
             return True
-        return False
+
+        frame = getattr(self, "btn_level_increase_frame", None)
+        if frame is not None:
+            box = getattr(frame, "ref_box", None) or frame.boxes.get("click")
+            if box:
+                from roi_adapter import adapt_box_center, AnchorType
+                cx, cy = adapt_box_center(box, w, h, anchor=AnchorType.BOTTOM)
+                self.adapter.click(cx, cy)
+                time.sleep(0.3)
+                return True
+
+        from roi_adapter import adapt_box_center, AnchorType
+        validated_box = ((0.665, 0.9034), (0.7375, 0.9525))
+        cx, cy = adapt_box_center(validated_box, w, h, anchor=AnchorType.BOTTOM)
+        self.adapter.click(cx, cy)
+        time.sleep(0.3)
+        return True
+
+    def _verify_exact_search_level(self) -> bool:
+        """Require the search panel and exact intended level before Go."""
+        screenshot = self._capture_screenshot()
+        state, _ = self._detect_state(screenshot)
+        detected = self._detect_level_from_slider(screenshot)
+        return (
+            state == MonsterGameState.MONSTER_SEARCH_BASE
+            and detected is not None
+            and detected == int(self.search_level)
+        )
 
     def _wait_for_clean_base(self, timeout=2.5, interval=0.10):
-        """Wait for clean MONSTER_SEARCH_BASE (no FOUND overlay)."""
+        """Wait for MONSTER_SEARCH_BASE to be ready."""
         start_time = time.time()
         while time.time() - start_time < timeout:
             screenshot = self._capture_screenshot()
             state, score = self._detect_state(screenshot)
 
-            base_detected = (state == MonsterGameState.MONSTER_SEARCH_BASE)
-            found_detected = (state == MonsterGameState.MONSTER_SEARCH_FOUND)
-
-            if base_detected and not found_detected:
+            if state == MonsterGameState.MONSTER_SEARCH_BASE:
                 return True
             time.sleep(interval)
         return False
 
-    def _scan_level(self, max_timeout=5.0):
+    def _scan_level(self, max_timeout=6.0, poll_interval=0.25):
         """
         Scan current level: click Go and wait for result.
 
@@ -691,144 +1380,275 @@ class MonsterTask:
         """
         # Clean-base guard
         if not self._wait_for_clean_base():
-            return MonsterGameState.TRANSITION_FAILED, 1.0
+            return MonsterGameState.UNKNOWN, 1.0
 
         # Click Go
         self._click_go()
 
-        # Wait for result
-        initial_wait = 0.4
-        poll_interval = 0.15
-        time.sleep(initial_wait)
+        # Wait exactly 1.0s for camera pan to monster
+        poll_interval = 0.25
+        time.sleep(1.0)
 
-        start_time = time.time()
-        while time.time() - start_time < max_timeout:
+        self._in_search = True
+        self._last_arrow_info = None
+        try:
+            start_time = time.time()
+            while time.time() - start_time < max_timeout:
+                screenshot = self._capture_screenshot()
+
+                # Immediately check arrow location at 1.0s
+                found_arrow, arrow_score, acx, acy, alen = self._detect_cyan_arrow_location(screenshot)
+                if found_arrow:
+                    self._last_arrow_info = (acx, acy, alen)
+                    return MonsterGameState.MONSTER_SEARCH_FOUND, arrow_score
+
+                state, score = self._detect_state(screenshot)
+                if state == MonsterGameState.MONSTER_SEARCH_FOUND:
+                    return state, score
+
+                # Check if we're still in search base (not found yet)
+                if state == MonsterGameState.MONSTER_SEARCH_BASE:
+                    # Continue waiting
+                    pass
+
+                time.sleep(poll_interval)
+
+            # Timeout - check final state
             screenshot = self._capture_screenshot()
             state, score = self._detect_state(screenshot)
-
-            if state == MonsterGameState.MONSTER_SEARCH_FOUND:
-                return state, score
-
-            # Check if we're still in search base (not found yet)
-            if state == MonsterGameState.MONSTER_SEARCH_BASE:
-                # Continue waiting
-                pass
-
-            time.sleep(poll_interval)
-
-        # Timeout - check final state
-        screenshot = self._capture_screenshot()
-        state, score = self._detect_state(screenshot)
-
-        if state == MonsterGameState.MONSTER_SEARCH_FOUND:
             return state, score
-        elif state == MonsterGameState.MONSTER_SEARCH_BASE:
-            # Still in search base = not found at this level
-            return MonsterGameState.MONSTER_SEARCH_BASE, score
-        else:
-            return state, score
+        finally:
+            self._in_search = False
 
-    def _detect_cyan_arrow_location(self, screenshot: np.ndarray) -> Tuple[bool, float, int, int]:
-        """Find cyan arrow multi-match location and return (found, score, cx, cy)."""
-        frame = self.frames.get("monster_search_found")
-        if frame is None or getattr(frame, "ref_pattern", None) is None:
-            return False, 1.0, 200, 265
+    def _detect_cyan_arrow_location(self, screenshot: np.ndarray) -> Tuple[bool, float, int, int, int]:
+        """Find arrow (cyan EN or yellow VN) multi-match location and return (found, score, cx, cy, arrow_len)."""
+        templates = getattr(self, "arrow_templates", [])
+        if not templates:
+            frame = self.frames.get("monster_search_found")
+            if frame is not None and getattr(frame, "ref_pattern", None) is not None:
+                templates = [frame.ref_pattern]
+
+        if not templates:
+            return False, 1.0, 200, 265, 24
 
         h, w = screenshot.shape[:2]
-        template = frame.ref_pattern
-        th, tw = template.shape[:2]
-
-        try:
-            result = cv2.matchTemplate(screenshot, template, cv2.TM_SQDIFF_NORMED)
-        except Exception:
-            return False, 1.0, 200, 265
-
         hsv = cv2.cvtColor(screenshot, cv2.COLOR_BGR2HSV)
-        locations = np.where(result <= 0.06)
 
         best_score = 1.0
         best_cx, best_cy = 200, 265
+        best_len = 24
         found = False
 
-        for y, x in zip(locations[0], locations[1]):
-            score = float(result[y, x])
-            match_cx = x + tw // 2
-            match_cy = y + th // 2
-
-            if match_cy < 180 or match_cy > 350:
-                continue
-            if match_cx < 120 or match_cx > 280:
+        for template in templates:
+            th, tw = template.shape[:2]
+            try:
+                result = cv2.matchTemplate(screenshot, template, cv2.TM_SQDIFF_NORMED)
+            except Exception:
                 continue
 
-            y1s = max(0, y)
-            y2s = min(h, y + th)
-            x1s = max(0, x)
-            x2s = min(w, x + tw)
-            patch_hsv = hsv[y1s:y2s, x1s:x2s]
+            # The yellow VN arrow animates.  Settled live frames on Phone 02
+            # vary up to ~0.088 while retaining >97% cyan/yellow pixels, so
+            # keep the template gate slightly wider and rely on the existing
+            # color/position guards to reject unrelated map features.
+            locations = np.where(result <= 0.10)
 
-            cyan_mask = cv2.inRange(patch_hsv, np.array([88, 100, 200]), np.array([100, 255, 255]))
-            patch_pixels = patch_hsv.shape[0] * patch_hsv.shape[1]
-            if patch_pixels == 0:
-                continue
-            cyan_ratio = cv2.countNonZero(cyan_mask) / patch_pixels
+            delta_c = (h // 2 - 326) if h != 652 else 0
+            eff_ymin = 140 + delta_c
+            eff_ymax = 420 + delta_c
 
-            if cyan_ratio > 0.18 and score < best_score:
-                best_score = score
-                best_cx = match_cx
-                best_cy = match_cy
-                found = True
+            for y, x in zip(locations[0], locations[1]):
+                score = float(result[y, x])
+                match_cx = x + tw // 2
+                match_cy = y + th // 2
 
-        return bool(found), float(best_score if found else 1.0), best_cx, best_cy
+                if match_cy < eff_ymin or match_cy > eff_ymax:
+                    continue
+                if match_cx < 70 or match_cx > 330:
+                    continue
 
-    def _calculate_monster_entity_point(self, arrow_cx: int, arrow_cy: int, offset_y: int = 45) -> Tuple[int, int]:
-        """Calculate monster entity click target point from cyan arrow location."""
+                y1s = max(0, y)
+                y2s = min(h, y + th)
+                x1s = max(0, x)
+                x2s = min(w, x + tw)
+                patch_hsv = hsv[y1s:y2s, x1s:x2s]
+                patch_pixels = patch_hsv.shape[0] * patch_hsv.shape[1]
+                if patch_pixels == 0:
+                    continue
+
+                cyan_mask = cv2.inRange(patch_hsv, np.array([88, 100, 200]), np.array([100, 255, 255]))
+                # Require the bright/saturated yellow of the VN target arrow.
+                # The former S>=40/V>=140 gate admitted beige cliff terrain as
+                # an arrow after the transient marker disappeared.
+                yellow_mask = cv2.inRange(patch_hsv, np.array([20, 80, 180]), np.array([35, 255, 255]))
+                color_ratio = (cv2.countNonZero(cyan_mask) + cv2.countNonZero(yellow_mask)) / patch_pixels
+
+                if color_ratio > 0.10 and score < best_score:
+                    best_score = score
+                    best_cx = match_cx
+                    best_cy = match_cy
+                    best_len = th
+                    found = True
+
+        return bool(found), float(best_score if found else 1.0), best_cx, best_cy, best_len
+
+    def _calculate_monster_entity_point(self, arrow_cx: int, arrow_cy: int, arrow_len: int = 24, offset_multiplier: float = 2.0, offset_y: Optional[int] = None) -> Tuple[int, int]:
+        """Calculate monster entity click target point from arrow location.
+        
+        Target area is a square with side = 4 * arrow_len, located approximately
+        offset_multiplier (default: 2.0) * arrow_len below the arrow (or offset_y if provided).
+        Clicks the center of this target area.
+        """
         target_x = max(10, min(arrow_cx, 390))
+        if offset_y is not None:
+            dy = offset_y
+        else:
+            dy = int(offset_multiplier * arrow_len)
         max_y = getattr(self.adapter, "norm_height", 652) - 10 if hasattr(self, "adapter") else 642
-        target_y = max(10, min(arrow_cy + offset_y, max_y))
+        target_y = max(10, min(int(arrow_cy + dy), max_y))
         return int(target_x), int(target_y)
 
     def _detect_monster_attack_button(self, screenshot: np.ndarray, threshold: float = 0.15) -> Tuple[bool, float, Tuple[int, int]]:
-        """Detect Monster Attack button on Monster Action Card."""
-        if not hasattr(self, "attack_button_path") or not os.path.exists(self.attack_button_path):
-            return False, 1.0, (200, 438)
-        tmpl = cv2.imread(self.attack_button_path)
-        if tmpl is None:
-            return False, 1.0, (200, 438)
-        if screenshot.shape[0] < tmpl.shape[0] or screenshot.shape[1] < tmpl.shape[1]:
-            return False, 1.0, (200, 438)
-        res = cv2.matchTemplate(screenshot, tmpl, cv2.TM_SQDIFF_NORMED)
-        min_val, _, min_loc, _ = cv2.minMaxLoc(res)
-        th, tw = tmpl.shape[:2]
-        cx = min_loc[0] + tw // 2
-        cy = min_loc[1] + th // 2
-        h = screenshot.shape[0]
-        delta_c = (h // 2 - 326) if h != 652 else 0
-        max_cy = 450 + delta_c
-        matched = (min_val <= threshold and cy <= max_cy)
-        return bool(matched), float(min_val), (cx, cy)
+        """Detect the Monster Attack button only inside the Action Menu ROI."""
+        default_center = (200, 438)
+        if hasattr(self, "attack_button_path") and not os.path.exists(self.attack_button_path):
+            return False, 1.0, default_center
+
+        templates = []
+        if getattr(self, "attack_button_templates", None):
+            templates = [t for t in self.attack_button_templates if t is not None]
+        if not templates and hasattr(self, "attack_button_path") and os.path.exists(self.attack_button_path):
+            tmpl = cv2.imread(self.attack_button_path)
+            if tmpl is not None:
+                templates.append(tmpl)
+
+        if not templates:
+            return False, 1.0, default_center
+
+        best_score = 1.0
+        best_cx, best_cy = default_center
+
+        h, w = screenshot.shape[:2]
+        action_menu_box = ((0.20, 0.50), (0.80, 0.85))
+        (roi_x1, roi_y1), (roi_x2, roi_y2) = adapt_box_pixel(
+            action_menu_box, w, h,
+            anchor=get_anchor_for_frame("monster_action_menu", action_menu_box))
+        action_menu_roi = screenshot[roi_y1:roi_y2, roi_x1:roi_x2]
+
+        if action_menu_roi.size == 0:
+            return False, 1.0, default_center
+
+        for tmpl in templates:
+            if action_menu_roi.shape[0] < tmpl.shape[0] or action_menu_roi.shape[1] < tmpl.shape[1]:
+                continue
+            res = cv2.matchTemplate(action_menu_roi, tmpl, cv2.TM_SQDIFF_NORMED)
+            min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+            th, tw = tmpl.shape[:2]
+            cx = roi_x1 + min_loc[0] + tw // 2
+            cy = roi_y1 + min_loc[1] + th // 2
+
+            if min_val < best_score:
+                best_score = float(min_val)
+                best_cx = cx
+                best_cy = cy
+
+        matched = best_score <= threshold
+        return bool(matched), float(best_score), (best_cx, best_cy)
 
     def _detect_formation_screen(self, screenshot: np.ndarray, threshold: float = 0.15) -> Tuple[bool, float, Optional[Tuple[int, int]]]:
         """Detect Formation screen and return (detected, score, set_out_center)."""
+        # Guard: If monster_search_base is strongly active (panel open), cannot be formation screen
+        frame_msb = self.frames.get("monster_search_base")
+        if frame_msb is not None:
+            msb_det, msb_sc = frame_msb.detect(screenshot)
+            if msb_det and msb_sc <= 0.10:
+                return False, 1.0, None
+
         frame = self.frames.get("gather_formation")
-        if frame is None:
-            return False, 1.0, (333, 623)
-        detected, score = frame.detect(screenshot)
         set_out_center = (333, 623)
-        if hasattr(frame, "boxes") and "set_out" in frame.boxes:
-            box = frame.boxes["set_out"]
-            h, w = screenshot.shape[:2]
-            if h != 652:
-                from roi_adapter import adapt_box_center, AnchorType
-                cx, cy = adapt_box_center(box, w, h, anchor=AnchorType.BOTTOM)
-            else:
+        score = 1.0
+
+        h, w = screenshot.shape[:2]
+        eff_threshold = 0.25 if h != 652 else threshold
+
+        if frame is not None:
+            detected, score = frame.detect(screenshot, threshold=eff_threshold)
+            if hasattr(frame, "boxes") and "set_out" in frame.boxes:
+                box = frame.boxes["set_out"]
+                if h != 652:
+                    from roi_adapter import adapt_box_center, AnchorType
+                    cx, cy = adapt_box_center(box, w, h, anchor=AnchorType.BOTTOM)
+                else:
+                    cx = int((box[0][0] + box[1][0]) / 2 * w)
+                    cy = int((box[0][1] + box[1][1]) / 2 * h)
+                set_out_center = (cx, cy)
+
+            if detected and score <= eff_threshold:
+                return True, float(score), set_out_center
+
+        # If gather_formation score > threshold (or not detected), check Vietnamese set_out fallback in bottom-right ROI
+        set_out_vn = getattr(self, "set_out_button_vn", None)
+        if set_out_vn is not None:
+            btn_roi = screenshot[int(0.85 * h):int(0.98 * h), int(0.68 * w):int(0.99 * w)]
+            if btn_roi.size > 0 and btn_roi.shape[0] >= set_out_vn.shape[0] and btn_roi.shape[1] >= set_out_vn.shape[1]:
+                res = cv2.matchTemplate(btn_roi, set_out_vn, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                th, tw = set_out_vn.shape[:2]
+                set_out_cx = int(0.68 * w) + min_loc[0] + tw // 2
+                set_out_cy = int(0.85 * h) + min_loc[1] + th // 2
+                set_out_score = float(min_val)
+
+                if set_out_score <= 0.15:
+                    return True, set_out_score, (set_out_cx, set_out_cy)
+
+        return False, float(score), set_out_center
+
+    def _detect_battle_power_warning(self, screenshot: np.ndarray, threshold: float = 0.12) -> Tuple[bool, Tuple[int, int]]:
+        """
+        Detect Low Battle Power / Warning popup ('Nhắc nhở chiến lực' / 'Battle Power Tips').
+        Returns (detected, (cx, cy)) of the 'Kiên quyết xuất phát' / 'Set Out' button.
+        """
+        if screenshot is None:
+            return False, (0, 0)
+
+        # 1. Primary check: force_setout landmark frame
+        if "force_setout" in self.frames and self.frames["force_setout"] is not None:
+            frame = self.frames["force_setout"]
+            detected, score = frame.detect(screenshot, threshold=0.15)
+            if detected:
+                h, w = screenshot.shape[:2]
+                box = frame.boxes.get("click") or frame.boxes.get("ref_box") or frame.ref_box
                 cx = int((box[0][0] + box[1][0]) / 2 * w)
                 cy = int((box[0][1] + box[1][1]) / 2 * h)
-            set_out_center = (cx, cy)
-        return bool(detected and score <= threshold), float(score), set_out_center
+                return True, (cx, cy)
+
+        # 2. Fallback check: template matching via force_set_out_templates
+        for tmpl in getattr(self, "force_set_out_templates", []):
+            if screenshot.shape[0] >= tmpl.shape[0] and screenshot.shape[1] >= tmpl.shape[1]:
+                res = cv2.matchTemplate(screenshot, tmpl, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                if min_val <= threshold:
+                    th, tw = tmpl.shape[:2]
+                    cx = min_loc[0] + tw // 2
+                    cy = min_loc[1] + th // 2
+                    return True, (cx, cy)
+
+        return False, (0, 0)
 
     def _click_set_out(self, set_out_center: Tuple[int, int]) -> bool:
-        """Click the Set Out button on Formation screen."""
+        """
+        Click the Set Out button on Formation screen and handle any low combat power warning popup.
+        """
         self.adapter.click(set_out_center[0], set_out_center[1])
+        time.sleep(1.2)
+
+        # Check if Low Battle Power Warning dialog appeared immediately
+        sc = self._capture_screenshot()
+        warn_detected, warn_pos = self._detect_battle_power_warning(sc)
+        if warn_detected and warn_pos != (0, 0):
+            print(f"[MonsterTask] Low Combat Power warning dialog appeared! Clicking 'Kiên quyết xuất phát' at {warn_pos}...")
+            self.adapter.click(warn_pos[0], warn_pos[1])
+            time.sleep(1.0)
+
         return True
 
     def _wait_for_march_completion(self, march_timeout: float = 120.0, poll_interval: float = 3.0) -> bool:
@@ -853,18 +1673,32 @@ class MonsterTask:
         """
         Execute full attack, formation verification, set out, and march monitoring to completion.
         """
-        # 1. Settle delay after camera pan to monster
-        time.sleep(1.0)
-        screenshot = self._capture_screenshot()
-        found_arrow, _, arrow_cx, arrow_cy = self._detect_cyan_arrow_location(screenshot)
-        if not found_arrow:
-            arrow_cx, arrow_cy = 200, 265
+        # 1. Immediately use detected arrow coordinates from search (or detect without sleep)
+        arrow_info = getattr(self, "_last_arrow_info", None)
+        self._last_arrow_info = None
+        if arrow_info is not None:
+            arrow_cx, arrow_cy, arrow_len = arrow_info
+            found_arrow = True
+        else:
+            screenshot = self._capture_screenshot()
+            found_arrow, _, arrow_cx, arrow_cy, arrow_len = self._detect_cyan_arrow_location(screenshot)
+            if not found_arrow:
+                print("[MonsterTask] Target arrow not found initially. Retrying capture...")
+                time.sleep(0.5)
+                screenshot = self._capture_screenshot()
+                found_arrow, _, arrow_cx, arrow_cy, arrow_len = self._detect_cyan_arrow_location(screenshot)
 
-        # 2. Click monster entity
-        monster_x, monster_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, offset_y=45)
-        print(f"[MonsterTask] Clicking monster entity at ({monster_x}, {monster_y})")
+        if not found_arrow:
+            print("[MonsterTask] Target arrow not found on map. Aborting without blind click.")
+            self._press_esc()
+            self._ensure_world_map()
+            return MonsterResult.TRANSITION_FAILED
+
+        # 2. Click monster entity immediately (arrow_len below arrow)
+        monster_x, monster_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, arrow_len=arrow_len, offset_multiplier=2.0)
+        print(f"[MonsterTask] Clicking monster entity at ({monster_x}, {monster_y}) [arrow_len={arrow_len}]")
         self.adapter.click(monster_x, monster_y)
-        time.sleep(1.5)
+        time.sleep(1.2)
 
         # 3. Detect Monster Action Card / Attack Button
         start_card = time.time()
@@ -878,8 +1712,16 @@ class MonsterTask:
             time.sleep(0.3)
 
         if not atk_matched:
-            alt_x, alt_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, offset_y=72)
-            print(f"[MonsterTask] Card not detected. Retrying click at badge ({alt_x}, {alt_y})")
+            # Re-localize the animated arrow before retrying the established
+            # deeper entity point; the map may have moved since search completed.
+            sc = self._capture_screenshot()
+            atk_matched, atk_score, (atk_cx, atk_cy) = self._detect_monster_attack_button(sc)
+        if not atk_matched:
+            found_arrow, _, retry_cx, retry_cy, retry_len = self._detect_cyan_arrow_location(sc)
+            if found_arrow:
+                arrow_cx, arrow_cy, arrow_len = retry_cx, retry_cy, retry_len
+            alt_x, alt_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, arrow_len=arrow_len, offset_multiplier=3.0)
+            print(f"[MonsterTask] Card not detected. Retrying click at deeper offset ({alt_x}, {alt_y})")
             self.adapter.click(alt_x, alt_y)
             time.sleep(1.5)
             start_card2 = time.time()
@@ -942,29 +1784,83 @@ class MonsterTask:
                 self._ensure_world_map()
                 return MonsterResult.NO_TROOPS
 
-        # 7. Apply formation troop ratio (if multi-fleet dispatch configured)
+        # 7. Apply formation troop ratio or preset (if multi-fleet dispatch configured)
         fleet_count = getattr(self.config, 'fleet_count', None)
-        if fleet_count is not None:
+        if fleet_count is not None and fleet_count > 1:
+            use_preset = getattr(self.config, 'use_preset', True)
+            override_preset = getattr(self.config, 'override_preset', False)
             current_index = getattr(self, 'current_fleet_index', 1)
-            ratio_percent = calculate_fleet_ratio(
-                fleet_count=fleet_count,
-                current_fleet_index=current_index,
-            )
-            if ratio_percent is not None:
-                print(f"[MonsterTask] Applying formation ratio {ratio_percent}% (fleet {current_index}/{fleet_count})")
-                apply_formation_ratio(self.adapter, ratio_percent)
-                time.sleep(0.5)
+            is_last_fleet = (current_index >= fleet_count) or (getattr(self, 'current_remaining_fleets', None) == 1)
+
+            if use_preset:
+                preset_idx = 1
+                saved_presets = getattr(self, '_saved_presets', set())
+                preset_already_saved = preset_idx in saved_presets
+                if override_preset and not preset_already_saved:
+                    ratio_pct = calculate_fleet_ratio(
+                        fleet_count=fleet_count,
+                        current_fleet_index=1,
+                    )
+                    if ratio_pct is not None:
+                        print(f"[MonsterTask] Initial setup: Overriding Preset {preset_idx} with {ratio_pct}% troops (fleet {current_index}/{fleet_count})...")
+                        apply_formation_ratio(self.adapter, ratio_pct)
+                        time.sleep(0.5)
+                        save_formation_preset(self.adapter, slot_index=preset_idx)
+                        time.sleep(0.5)
+                        if not hasattr(self, '_saved_presets'):
+                            self._saved_presets = set()
+                        self._saved_presets.add(preset_idx)
+                        self._preset_saved_this_session = True
+                    else:
+                        print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: selecting formation Preset [{preset_idx}] (M3/M4 policy: all fleets use Preset 1)...")
+                        select_formation_preset(self.adapter, preset_index=preset_idx)
+                        time.sleep(0.5)
+                else:
+                    pos = TOP_PRESET_COORDS.get(preset_idx, (150, 107))
+                    print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: selecting formation Preset [{preset_idx}] at {pos}...")
+                    select_formation_preset(self.adapter, preset_index=preset_idx)
+                    time.sleep(0.5)
+
                 proof_dir = getattr(self.config, 'screenshot_dir', None)
                 if proof_dir:
                     try:
                         os.makedirs(proof_dir, exist_ok=True)
-                        proof_path = os.path.join(proof_dir, f"proof_formation_ratio_{ratio_percent}.png")
+                        proof_path = os.path.join(proof_dir, f"proof_formation_preset_{current_index}.png")
                         cv2.imwrite(proof_path, self._capture_screenshot())
-                        print(f"[MonsterTask] Saved ratio proof: {proof_path}")
+                        print(f"[MonsterTask] Saved preset proof: {proof_path}")
                     except Exception as e:
                         print(f"[MonsterTask] Could not save proof screenshot: {e}")
             else:
-                print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops")
+                s_free = getattr(self, 'current_remaining_fleets', None)
+                if s_free is not None:
+                    ratio_percent = calculate_fleet_ratio(remaining_fleets=s_free)
+                    ratio_desc = f"{ratio_percent}% (dynamic S_free={s_free}/{fleet_count})"
+                else:
+                    ratio_percent = calculate_fleet_ratio(
+                        fleet_count=fleet_count,
+                        current_fleet_index=current_index,
+                    )
+                    ratio_desc = f"{ratio_percent}% (fleet {current_index}/{fleet_count})"
+
+                if ratio_percent is not None:
+                    print(f"[MonsterTask] Applying formation ratio {ratio_desc}")
+                    apply_formation_ratio(self.adapter, ratio_percent)
+                    time.sleep(0.5)
+                    proof_dir = getattr(self.config, 'screenshot_dir', None)
+                    if proof_dir:
+                        try:
+                            os.makedirs(proof_dir, exist_ok=True)
+                            proof_path = os.path.join(proof_dir, f"proof_formation_ratio_{ratio_percent}.png")
+                            cv2.imwrite(proof_path, self._capture_screenshot())
+                            print(f"[MonsterTask] Saved ratio proof: {proof_path}")
+                        except Exception as e:
+                            print(f"[MonsterTask] Could not save proof screenshot: {e}")
+                else:
+                    current_index = getattr(self, 'current_fleet_index', 1)
+                    preset_idx = 1
+                    print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: M3/M4 policy enforced - selecting Preset [{preset_idx}] instead of 100% remaining troops")
+                    select_formation_preset(self.adapter, preset_index=preset_idx)
+                    time.sleep(0.5)
 
         # 8. Click Set Out
         print(f"[MonsterTask] Clicking Set Out at {set_out_center}")
@@ -978,6 +1874,14 @@ class MonsterTask:
             if self._detect_queue_full(sc):
                 print("[MonsterTask] QUEUE_FULL detected after Set Out.")
                 return self._handle_queue_full()
+
+            warn_detected, warn_pos = self._detect_battle_power_warning(sc)
+            if warn_detected and warn_pos != (0, 0):
+                print(f"[MonsterTask] Low Combat Power warning detected in dispatch loop! Clicking 'Kiên quyết xuất phát' at {warn_pos}...")
+                self.adapter.click(warn_pos[0], warn_pos[1])
+                time.sleep(1.0)
+                continue
+
             oom_detected, oom_reason = self._detect_out_of_mobility(sc)
             if oom_detected:
                 print(f"[MonsterTask] OUT_OF_MOBILITY detected after Set Out ({oom_reason}). Aborting.")
@@ -989,10 +1893,21 @@ class MonsterTask:
             radar_m, _ = self.frames["world_map_ready"].detect(sc) if "world_map_ready" in self.frames else (False, 1.0)
             if st == MonsterGameState.WORLD_MAP_READY or radar_m:
                 dispatched = True
+                self.attacked_level = self.found_level
                 break
             time.sleep(0.5)
 
         if not dispatched:
+            # Check if formation screen is still open (insufficient mobility to dispatch)
+            sc_fail = self._capture_screenshot()
+            form_open, _, _ = self._detect_formation_screen(sc_fail)
+            oom_det, _ = self._detect_out_of_mobility(sc_fail)
+            if form_open or oom_det:
+                print("[MonsterTask] Formation screen still open after Set Out -> OUT_OF_MOBILITY.")
+                self._press_esc()
+                self._ensure_world_map()
+                return MonsterResult.OUT_OF_MOBILITY
+
             print("[MonsterTask] Dispatch transition failed. Formation still open?")
             self._press_esc()
             self._ensure_world_map()
@@ -1001,6 +1916,7 @@ class MonsterTask:
         if not wait_march:
             print("[MonsterTask] Fleet dispatched successfully. Returning immediately (wait_march=False).")
             self.last_world_state = MonsterGameState.WORLD_MAP_READY
+            self.attacked_level = self.found_level
             return MonsterResult.SUCCESS
 
         # 9. Wait for March Completion
@@ -1017,6 +1933,7 @@ class MonsterTask:
         if st_final == MonsterGameState.WORLD_MAP_READY or returned:
             print("[MonsterTask] Monster attack lifecycle completed successfully.")
             self.last_world_state = MonsterGameState.WORLD_MAP_READY
+            self.attacked_level = self.found_level
             return MonsterResult.SUCCESS
         else:
             return MonsterResult.TRANSITION_FAILED
@@ -1033,6 +1950,12 @@ class MonsterTask:
             MonsterResult indicating the outcome
         """
         print(f"[MonsterTask] Starting Monster search for level {self.configured_level}")
+
+        self.configured_level = self.config.configured_level
+        self.current_level = self.config.configured_level
+        self.search_level = self.config.configured_level
+        self.found_level = None
+        self.attacked_level = None
 
         # Validate level
         if not (1 <= self.config.configured_level <= 35):
@@ -1088,20 +2011,43 @@ class MonsterTask:
 
         # Main search loop: decrease level until found or level 1 fails
         while True:
-            print(f"[MonsterTask] Searching at level {self.current_level}")
+            self.search_level = self.current_level
+            print(f"[MonsterTask] Searching at level {self.search_level}")
 
-            # Scan current level
+            # Scan current level (Attempt 1)
+            if not self._verify_exact_search_level():
+                print(f"[MonsterTask] Pre-scan quality gate failed for level {self.search_level}")
+                self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+                return MonsterResult.TRANSITION_FAILED
             result_state, score = self._scan_level()
 
+            # Retry once at the SAME level if not found before decreasing level
+            if result_state != MonsterGameState.MONSTER_SEARCH_FOUND:
+                print(f"[MonsterTask] Not found at level {self.current_level} (attempt 1). Retrying Go at same level...")
+                sc_retry = self._capture_screenshot()
+                st_retry, _ = self._detect_state(sc_retry)
+                if st_retry != MonsterGameState.MONSTER_SEARCH_BASE:
+                    print(f"[MonsterTask] Re-opening search panel for retry...")
+                    self._open_resource_search()
+                    self._verify_monster_search_base()
+
+                # Scan current level (Attempt 2)
+                if not self._verify_exact_search_level():
+                    print(f"[MonsterTask] Pre-scan quality gate failed for retry level {self.search_level}")
+                    self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+                    return MonsterResult.TRANSITION_FAILED
+                result_state, score = self._scan_level()
+
             if result_state == MonsterGameState.MONSTER_SEARCH_FOUND:
-                print(f"[MonsterTask] FOUND at level {self.current_level} (score={score:.4f})")
+                self.found_level = self.search_level
+                print(f"[MonsterTask] FOUND at level {self.found_level} (score={score:.4f})")
                 self.last_world_state = MonsterGameState.MONSTER_SEARCH_FOUND
                 if getattr(self.config, "search_only", False):
                     return MonsterResult.FOUND
                 return self._handle_attack_and_march(wait_march=wait_march)
 
-            # Not found at this level
-            print(f"[MonsterTask] Not found at level {self.current_level}")
+            # Not found at this level after retry
+            print(f"[MonsterTask] Not found at level {self.current_level} after retry")
 
             if self.current_level <= 1:
                 print(f"[MonsterTask] Level 1 also failed")
@@ -1110,12 +2056,32 @@ class MonsterTask:
 
             # Decrease level
             self.current_level -= 1
-            print(f"[MonsterTask] Decreasing to level {self.current_level}")
+            self.search_level = self.current_level
+            print(f"[MonsterTask] Decreasing to level {self.search_level}")
 
-            if not self._click_level_decrease():
-                print(f"[MonsterTask] Failed to decrease level")
-                self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
-                return MonsterResult.TRANSITION_FAILED
+            decreased = self._click_level_decrease()
+            if decreased:
+                step_screen = self._capture_screenshot()
+                step_state, _ = self._detect_state(step_screen)
+                step_level = self._detect_level_from_slider(step_screen)
+                if (
+                    step_state != MonsterGameState.MONSTER_SEARCH_BASE
+                    or step_level != int(self.current_level)
+                ):
+                    print(
+                        "[MonsterTask] Descending level verification failed: "
+                        f"expected={self.current_level}, detected={step_level}, state={step_state.value}; "
+                        "trying direct input"
+                    )
+                    if not self._set_level(self.current_level):
+                        self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+                        return MonsterResult.TRANSITION_FAILED
+            else:
+                print(f"[MonsterTask] Failed to decrease level via minus button, trying direct input")
+                if not self._set_level(self.current_level):
+                    print(f"[MonsterTask] Failed to decrease level")
+                    self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+                    return MonsterResult.TRANSITION_FAILED
 
             # Wait for clean base before next Go
             if not self._wait_for_clean_base():
@@ -1139,42 +2105,132 @@ class MonsterTask:
         """
         Coordinate the multi-dispatch monster attack loop.
 
+        ``max_dispatches`` values of ``None`` or less than or equal to zero
+        denote unlimited dispatches; the loop then continues until mobility is
+        exhausted, a stop condition is encountered, or an error occurs.
+
         Runs repeated dispatches until:
         - max_dispatches reached (returns SUCCESS)
         - OUT_OF_MOBILITY encountered (stops immediately)
         - QUEUE_FULL or NO_TROOPS: waits for active fleet return via FleetTracker; if returned, resumes loop
         - Unrecoverable error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.): stops and returns terminal reason
         """
-        limit = max_dispatches if max_dispatches is not None else getattr(self.config, 'max_dispatches', None)
+        raw_limit = max_dispatches if max_dispatches is not None else getattr(self.config, 'max_dispatches', None)
+        limit = raw_limit if (raw_limit is not None and raw_limit > 0) else None
         fleet_count = getattr(self.config, 'fleet_count', None)
         tracker = getattr(self, 'fleet_tracker', None) or FleetTracker()
+        poll_interval = getattr(self.config, 'poll_interval', 5.0)
         dispatch_count = 0
 
         while True:
             if limit is not None and dispatch_count >= limit:
                 return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.SUCCESS)
 
+            # Proactive queue check: measure active fleets on World Map
             if fleet_count is not None:
+                timeout_val = getattr(self.config, 'march_timeout', 180.0)
+                timeout = float(timeout_val if timeout_val is not None and timeout_val > 0 else 180.0)
+                fleet_gate_deadline = time.monotonic() + timeout
+                consecutive_free = 0
+                active = None
+
+                # A slot is usable only after two consecutive WORLD_MAP_READY
+                # observations agree that the active count is below the limit.
+                while consecutive_free < 2:
+                    # Check for stop / cooperative cancellation
+                    if getattr(self, "check_cancelled", None) and self.check_cancelled():
+                        print("[MonsterLoop] Stop requested. Terminating loop cleanly.")
+                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.STOPPED)
+
+                    sc_verify = self._capture_screenshot()
+                    verify_state, _ = self._detect_state(sc_verify)
+                    if verify_state == MonsterGameState.WORLD_MAP_READY:
+                        active = tracker.count_active_fleets(sc_verify)
+                    else:
+                        active = None
+
+                    if active is not None and active < fleet_count:
+                        consecutive_free += 1
+                        if consecutive_free >= 2:
+                            print(f"[MonsterLoop] Confirmed free fleet slot in 2 consecutive World Map observations: {active}/{fleet_count} active.")
+                            break
+                        time.sleep(1.0)
+                        continue
+
+                    consecutive_free = 0
+                    remaining = fleet_gate_deadline - time.monotonic()
+                    if remaining <= 0:
+                        print("[MonsterLoop] Timeout waiting for fleet return.")
+                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TIMEOUT)
+
+                    if active is None:
+                        print("[MonsterLoop] Fleet state UNKNOWN; fail-closed while waiting for WORLD_MAP_READY.")
+                        time.sleep(min(poll_interval, remaining))
+                        continue
+
+                    print(f"[MonsterLoop] All {fleet_count} fleets occupied ({active} active/returning). Standing still at WORLD_MAP_READY ({poll_interval}s polling)...")
+                    returned, _ = tracker.wait_for_fleet_return(
+                        self.adapter,
+                        initial_count=fleet_count,
+                        timeout=remaining,
+                        poll_interval=poll_interval,
+                        cancel_check=getattr(self, "check_cancelled", None),
+                        world_map_check=lambda screen: self._detect_state(screen)[0] == MonsterGameState.WORLD_MAP_READY,
+                    )
+                    if not returned:
+                        print("[MonsterLoop] Timeout waiting for fleet return.")
+                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TIMEOUT)
+
+                # Dynamic troop ratio calculation based on free fleet slots:
+                s_free = max(1, fleet_count - active)
+                self.current_remaining_fleets = s_free
                 self.current_fleet_index = (dispatch_count % fleet_count) + 1
+                ratio_val = calculate_fleet_ratio(remaining_fleets=s_free)
+                ratio_str = f"{ratio_val}%" if ratio_val is not None else "100%"
+                print(f"[MonsterLoop] Active fleets: {active}/{fleet_count} -> S_free = {s_free}. Next dispatch ratio: {ratio_str}")
 
             result = self.run_dispatch()
 
             if result == MonsterResult.OUT_OF_MOBILITY:
-                print(f"[MonsterLoop] Out of mobility after {dispatch_count} dispatches.")
+                if dispatch_count == 0:
+                    print("[MonsterLoop] OUT_OF_MOBILITY on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
+                    self._ensure_world_map()
+                    return MonsterLoopResult(total_dispatches=0, terminal_reason=result)
+                print(f"[MonsterLoop] Out of mobility after {dispatch_count} dispatches. Waiting for all fleets to return cleanly...")
+                tracker.wait_for_all_fleets_return(self.adapter, poll_interval=poll_interval, cancel_check=getattr(self, "check_cancelled", None))
+                self._ensure_world_map()
                 return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
 
             elif result in (MonsterResult.QUEUE_FULL, MonsterResult.NO_TROOPS):
+                if dispatch_count == 0:
+                    print(f"[MonsterLoop] {result.value} on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
+                    self._ensure_world_map()
+                    return MonsterLoopResult(total_dispatches=0, terminal_reason=result)
+
                 print(f"[MonsterLoop] {result.value}: Checking active fleets...")
                 sc = self._capture_screenshot()
                 active = tracker.count_active_fleets(sc)
                 if active > 0:
-                    print(f"[MonsterLoop] Waiting for at least 1 of {active} active fleets to return...")
-                    timeout = getattr(self.config, 'march_timeout', 180.0)
-                    returned, remaining = tracker.wait_for_fleet_return(self.adapter, initial_count=active, timeout=timeout)
+                    print(f"[MonsterLoop] Waiting for at least 1 of {active} active fleets to return ({poll_interval}s polling)...")
+                    timeout_val = getattr(self.config, 'march_timeout', 180.0)
+                    timeout = max(float(timeout_val if timeout_val is not None and timeout_val > 0 else 180.0), 180.0)
+                    returned, remaining = tracker.wait_for_fleet_return(
+                        self.adapter,
+                        initial_count=active,
+                        timeout=timeout,
+                        poll_interval=poll_interval,
+                        cancel_check=getattr(self, "check_cancelled", None),
+                    )
                     if returned:
                         print(f"[MonsterLoop] Fleet returned! Active fleets now {remaining}. Continuing loop.")
                         continue
                     else:
+                        time.sleep(2.0)
+                        sc_recheck = self._capture_screenshot()
+                        active_recheck = tracker.count_active_fleets(sc_recheck)
+                        if active_recheck < active:
+                            print(f"[MonsterLoop] Settle re-check confirmed fleet returned! Active fleets now {active_recheck}.")
+                            continue
                         print("[MonsterLoop] Timeout waiting for fleet return.")
                         return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
                 else:
@@ -1184,7 +2240,16 @@ class MonsterTask:
             elif result == MonsterResult.SUCCESS:
                 dispatch_count += 1
                 print(f"[MonsterLoop] Dispatch #{dispatch_count} complete.")
-                time.sleep(1.0)
+                time.sleep(2.0)  # Wait for formation window to close and march bar to render
+
+                if limit is not None and dispatch_count >= limit:
+                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.SUCCESS)
+
+                # Verify return to WORLD_MAP_READY before beginning the next search cycle
+                success_wm, wm_state = self._ensure_world_map()
+                if not success_wm:
+                    print(f"[MonsterLoop] Failed to verify WORLD_MAP_READY after dispatch #{dispatch_count}. State: {wm_state}")
+                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TRANSITION_FAILED)
 
             else:
                 # Terminal error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.)
