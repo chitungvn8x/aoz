@@ -502,6 +502,11 @@ class TestPostLoginEntryRecoveryGates(unittest.TestCase):
 
     def test_patch_b_main_city_behind_modal_or_dim_backdrop_rejected(self):
         """PATCH B: detect_state() rejects MAIN_CITY when a dim backdrop is present."""
+        mock_wm = MagicMock()
+        mock_wm.detect.return_value = (False, 1.0)
+        self.recovery.frames["world_map_ready"] = mock_wm
+        self.recovery.frames["world_map_castle"] = mock_wm
+
         mock_island = MagicMock()
         mock_island.detect.return_value = (True, 0.04)
         self.recovery.frames["main_city_island"] = mock_island
@@ -516,6 +521,11 @@ class TestPostLoginEntryRecoveryGates(unittest.TestCase):
 
     def test_patch_b_main_city_accepted_when_clean(self):
         """PATCH B: detect_state() accepts MAIN_CITY when no blocking modal is present."""
+        mock_wm = MagicMock()
+        mock_wm.detect.return_value = (False, 1.0)
+        self.recovery.frames["world_map_ready"] = mock_wm
+        self.recovery.frames["world_map_castle"] = mock_wm
+
         mock_island = MagicMock()
         mock_island.detect.return_value = (True, 0.04)
         self.recovery.frames["main_city_island"] = mock_island
