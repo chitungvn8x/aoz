@@ -1,43 +1,35 @@
 """
-Quest Task - State machine for Quest analysis (Slices 1-3 + Final Exit).
+Quest Task - Daily Quest -> Growth Quest -> safe Main City exit.
 
-Slice 1.1 scope:
+Daily scope:
     MAIN_CITY -> inspect Quest button reward indicator ->
-    CASE A: reward present -> open Quest -> verify QUEST_DAILY ->
-            DAILY_HAS_REWARD -> inspect chest states -> target chest -> STOP
-    CASE B: no reward -> NO_QUEST_REWARD_AVAILABLE -> STOP
+    open Quest -> verify QUEST_DAILY -> claim completed Daily rewards.
 
-Slice 2 scope:
-    QUEST_DAILY -> click Daily chest -> QUEST_REWARD_POPUP -> ESC -> QUEST_DAILY -> STOP
-
-Slice 3 scope:
+Growth scope:
     QUEST_DAILY -> detect GROWTH_TAB_ACTION -> click Growth Quest tab ->
     verify QUEST_GROWTH -> detect visible group(s) with gift icon ->
-    select one reward group deterministically -> click gift icon to expand ->
-    detect green Claim button -> STOP
+    expand reward groups and claim available rewards until complete.
 
-Do NOT click Claim in Slice 3.
-Do NOT implement claim loop.
-
-Slice 4 (Final Exit) scope:
-    GROWTH_COMPLETE -> navigate to MAIN_CITY or WORLD_MAP using ESC ->
-    either terminal state is acceptable -> STOP
+Final exit scope:
+    GROWTH_COMPLETE -> retract the Quest drawer by clicking the Main City
+    island anchor (or outside the dialog) -> MAIN_CITY.  ESC is never used
+    for drawer retraction because it can open the Exit Game modal.
 
 Usage:
     task = QuestTask(adapter)
     result = task.run()
 """
 
-import cv2
+import os
 import pickle
 import time
-import os
-import numpy as np
-from enum import Enum
 from dataclasses import dataclass, field
-from typing import Optional, Tuple, List
+from enum import Enum
+from typing import List, Optional, Tuple
 
-from aooutils.Navigator import Frame
+import cv2
+import numpy as np
+
 from gather_task import GatherFrame
 
 # Emergency infinite-loop safety guard.
@@ -52,8 +44,7 @@ GROWTH_LOOP_MAX = 200
 
 # Technical emergency guard for final exit navigation.
 # This is NOT a business-state assumption.
-# If neither MAIN_CITY nor WORLD_MAP is detected before the guard is
-# exhausted: FAIL CLOSED. Do not send further ESC.
+# If MAIN_CITY is not detected before the guard is exhausted: fail closed.
 FINAL_EXIT_MAX_STEPS = 8
 
 
@@ -142,15 +133,10 @@ class QuestFrame:
 
     def detect(self, screenshot: cv2.Mat, threshold: float = 0.15) -> Tuple[bool, float]:
         h, w = screenshot.shape[:2]
-        try:
-            from roi_adapter import adapt_box_pixel, get_anchor_for_frame
-            anc = get_anchor_for_frame(self.name, self.ref_box)
-            (ref_x1, ref_y1), (ref_x2, ref_y2) = adapt_box_pixel(self.ref_box, w, h, anchor=anc)
-        except Exception:
-            ref_x1 = int(self.ref_box[0][0] * w)
-            ref_y1 = int(self.ref_box[0][1] * h)
-            ref_x2 = int(self.ref_box[1][0] * w)
-            ref_y2 = int(self.ref_box[1][1] * h)
+        ref_x1 = int(self.ref_box[0][0] * w)
+        ref_y1 = int(self.ref_box[0][1] * h)
+        ref_x2 = int(self.ref_box[1][0] * w)
+        ref_y2 = int(self.ref_box[1][1] * h)
 
         ref_x1 = max(0, min(ref_x1, w - 1))
         ref_y1 = max(0, min(ref_y1, h - 1))
@@ -209,6 +195,61 @@ class QuestDetector:
 
     THRESHOLD = 0.15
 
+    @staticmethod
+    def _tab_rois(screenshot: cv2.Mat):
+        """Return Daily/Growth tab crops for LDPlayer and Phone Farm layouts."""
+        if screenshot is None or screenshot.size == 0:
+            return None, None
+
+        h, w = screenshot.shape[:2]
+        if w < 350 or h < 100:
+            return None, None
+
+        y1, y2 = (45, 75) if h > 700 else (45, 85)
+        return (
+            screenshot[y1:min(y2, h), 55:min(195, w)],
+            screenshot[y1:min(y2, h), 205:min(345, w)],
+        )
+
+    @staticmethod
+    def _active_tab(tab1_roi: cv2.Mat, tab2_roi: cv2.Mat, tab: int) -> bool:
+        """Distinguish the selected Quest tab from the darker inactive tab."""
+        if tab1_roi is None or tab2_roi is None or tab1_roi.size == 0 or tab2_roi.size == 0:
+            return False
+        mean1 = float(np.mean(cv2.cvtColor(tab1_roi, cv2.COLOR_BGR2GRAY)))
+        mean2 = float(np.mean(cv2.cvtColor(tab2_roi, cv2.COLOR_BGR2GRAY)))
+        selected, other = (mean1, mean2) if tab == 1 else (mean2, mean1)
+        return selected > 80.0 and selected > other + 15.0
+
+    @staticmethod
+    def _has_quest_dialog_header(screenshot: cv2.Mat) -> bool:
+        """Confirm Quest chrome before applying the tab-brightness fallback."""
+        if screenshot is None or screenshot.size == 0:
+            return False
+
+        h, w = screenshot.shape[:2]
+        if h < 45 or w < 300:
+            return False
+
+        header = screenshot[0:45, 100:300]
+        if header.size > 0 and float(np.mean(header)) < 60.0:
+            return True
+
+        arrow_path = os.path.join("patterns", "Shared", "top_left_back_arrow.png")
+        arrow = cv2.imread(arrow_path) if os.path.exists(arrow_path) else None
+        if arrow is None:
+            return False
+
+        arrow_h, arrow_w = arrow.shape[:2]
+        top_left = screenshot[0:min(100, h), 0:min(120, w)]
+        if top_left.shape[0] < arrow_h or top_left.shape[1] < arrow_w:
+            return False
+        try:
+            result = cv2.matchTemplate(top_left, arrow, cv2.TM_SQDIFF_NORMED)
+            return float(result.min()) <= 0.30
+        except cv2.error:
+            return False
+
     def __init__(self):
         self.frames = {}
         self._load_frames()
@@ -236,25 +277,23 @@ class QuestDetector:
         ]
 
     def get_daily_chest_crops(self, h: int = 652) -> List[Tuple[int, int, int, int]]:
-        """Return adapted crop boxes for daily chests according to screenshot height."""
+        """Return height-adapted Daily chest crops."""
         if h == 652:
             return self.daily_chest_crops
+        if h > 700:
+            return [(x1, y1 + 10, x2, y2 + 10) for x1, y1, x2, y2 in self.daily_chest_crops]
         scale_y = h / 652.0
-        y_center = int(129 * scale_y)
-        y1 = max(0, y_center - 38)
-        y2 = min(h, y_center + 42)
-        return [
-            (max(0, c[0] - 5), y1, min(400, c[2] + 5), y2)
-            for c in self.daily_chest_crops
-        ]
+        center_y = int(129 * scale_y)
+        return [(x1, max(0, center_y - 38), x2, center_y + 41) for x1, _, x2, _ in self.daily_chest_crops]
 
     def get_daily_chest_positions(self, h: int = 652) -> List[Tuple[int, int]]:
-        """Return adapted click targets for daily chests according to screenshot height."""
+        """Return height-adapted Daily chest click targets."""
         if h == 652:
             return self.daily_chest_positions
-        scale_y = h / 652.0
-        y_center = int(129 * scale_y)
-        return [(pos[0], y_center) for pos in self.daily_chest_positions]
+        if h > 700:
+            return [(x, y + 10) for x, y in self.daily_chest_positions]
+        center_y = int(129 * (h / 652.0))
+        return [(x, center_y) for x, _ in self.daily_chest_positions]
 
     def _load_frames(self):
         frame_names = [
@@ -284,13 +323,11 @@ class QuestDetector:
                 return True, score
 
         # Bilingual / Layout-based detection: check if daily chest bar is present
-        # In Daily Quest screen, chests are along the milestone progress bar
+        # In Daily Quest screen, chests are at y=95..160
         if "daily_chest_closed_small" in self.frames or "daily_chest_opened_small" in self.frames:
             chest_matches = 0
             best_score = 1.0
-            h = screenshot.shape[0] if screenshot is not None else 652
-            crops = self.get_daily_chest_crops(h)
-            for crop_box in crops[:4]:
+            for crop_box in self.get_daily_chest_crops(screenshot.shape[0])[:3]:
                 st, score_c, _ = self.detect_daily_chest_state(screenshot, crop_box)
                 if st in (DailyChestState.CLOSED, DailyChestState.OPENED) and score_c <= self.THRESHOLD:
                     chest_matches += 1
@@ -298,15 +335,10 @@ class QuestDetector:
             if chest_matches >= 1:
                 return True, best_score
 
-        # Tab 1 (Daily) active state check in Quest dialog
-        if screenshot is not None and screenshot.shape[0] >= 100 and screenshot.shape[1] >= 350:
-            tab1_roi = screenshot[45:80, 60:190]
-            tab2_roi = screenshot[45:80, 220:340]
-            if tab1_roi.size > 0 and tab2_roi.size > 0:
-                m1 = float(np.mean(tab1_roi))
-                m2 = float(np.mean(tab2_roi))
-                if m1 > 80 and m1 > m2 + 15:
-                    return True, 0.05
+        if self._has_quest_dialog_header(screenshot):
+            tab1_roi, tab2_roi = self._tab_rois(screenshot)
+            if self._active_tab(tab1_roi, tab2_roi, tab=1):
+                return True, 0.05
 
         return False, 1.0
 
@@ -384,6 +416,9 @@ class QuestDetector:
         Detect QUEST_BUTTON in bottom navigation bar or left overlay.
         Supports both English and Vietnamese Binh Doan Z.
         """
+        if screenshot is None or screenshot.size == 0:
+            return False, 1.0, None
+
         # 1. English template
         if "quest_button" in self.frames:
             detected, score = self.frames["quest_button"].detect(screenshot)
@@ -397,8 +432,13 @@ class QuestDetector:
                 return True, score, (ref_x1, ref_y1, ref_x2, ref_y2)
 
         # 2. Vietnamese template (template_quest_button_vn.png)
-        vn_path = os.path.join("patterns", "Quest", "template_quest_button_vn.png")
-        if os.path.exists(vn_path):
+        vn_paths = [
+            os.path.join("patterns", "Quest", "template_quest_button_vn.png"),
+            os.path.join("patterns", "Quest", "Archive", "template_quest_button_vn.png"),
+        ]
+        for vn_path in vn_paths:
+            if not os.path.exists(vn_path):
+                continue
             vn_tmpl = cv2.imread(vn_path)
             if vn_tmpl is not None:
                 res = cv2.matchTemplate(screenshot, vn_tmpl, cv2.TM_SQDIFF_NORMED)
@@ -414,41 +454,37 @@ class QuestDetector:
 
     def detect_quest_reward_popup(self, screenshot: cv2.Mat) -> Tuple[bool, float]:
         """
-        Detect QUEST_REWARD_POPUP using template matching or modal container + ribbon.
+        Detect QUEST_REWARD_POPUP using the approved dual-layer strategy.
 
-        The popup contains the text "Congratulations, you got" (EN) or
-        "Chúc mừng, Ngài đã nhận được" (VI) which appears after claiming a Daily Quest chest reward.
+        The popup contains the text "Congratulations, you got" which appears
+        after claiming a Daily Quest chest reward.
 
         Parameters:
-        - screenshot: BGR screenshot (400x652 or 400x822)
+        - screenshot: BGR screenshot (400x652)
 
         Returns:
         - detected: True if QUEST_REWARD_POPUP detected
         - score: Template matching score (lower is better for TM_SQDIFF_NORMED)
         """
-        if screenshot is None:
+        if screenshot is None or screenshot.size == 0:
             return False, 1.0
 
+        # F4 primary: canonical QuestFrame template/ref-box matching.
         if "quest_reward_popup" in self.frames:
             detected, score = self.frames["quest_reward_popup"].detect(screenshot)
             if detected:
                 return True, score
 
-        # Vietnamese client / Phone Farm: modal container backdrop + red ribbon
-        try:
-            from entry_recovery import EntryRecovery
-            er = EntryRecovery()
-            is_modal, _ = er.is_modal_container_confirmed(screenshot)
-            if is_modal and screenshot.shape[0] >= 350 and screenshot.shape[1] >= 330:
-                roi = screenshot[200:350, 70:330]
-                hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-                mask1 = cv2.inRange(hsv, (0, 150, 100), (10, 255, 255))
-                mask2 = cv2.inRange(hsv, (170, 150, 100), (180, 255, 255))
-                red_pixels = int(np.sum((mask1 > 0) | (mask2 > 0)))
-                if red_pixels >= 1500:
-                    return True, 0.05
-        except Exception:
-            pass
+        # F4 fallback: Vietnamese "Chúc mừng, Ngài đã nhận được" red ribbon.
+        h, w = screenshot.shape[:2]
+        roi = screenshot[200:min(350, h), 70:min(330, w)]
+        if roi.size > 0:
+            hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+            low_red = cv2.inRange(hsv, (0, 150, 100), (10, 255, 255))
+            high_red = cv2.inRange(hsv, (170, 150, 100), (180, 255, 255))
+            red_pixels = int(np.count_nonzero((low_red > 0) | (high_red > 0)))
+            if red_pixels >= 1500:
+                return True, 0.05
 
         return False, 1.0
 
@@ -478,15 +514,10 @@ class QuestDetector:
         # Get match location
         h, w = screenshot.shape[:2]
         ref_box = self.frames["growth_tab_action"].ref_box
-        try:
-            from roi_adapter import adapt_box_pixel, get_anchor_for_frame
-            anc = get_anchor_for_frame("growth_tab_action", ref_box)
-            (ref_x1, ref_y1), (ref_x2, ref_y2) = adapt_box_pixel(ref_box, w, h, anchor=anc)
-        except Exception:
-            ref_x1 = int(ref_box[0][0] * w)
-            ref_y1 = int(ref_box[0][1] * h)
-            ref_x2 = int(ref_box[1][0] * w)
-            ref_y2 = int(ref_box[1][1] * h)
+        ref_x1 = int(ref_box[0][0] * w)
+        ref_y1 = int(ref_box[0][1] * h)
+        ref_x2 = int(ref_box[1][0] * w)
+        ref_y2 = int(ref_box[1][1] * h)
 
         ref_x1 = max(0, min(ref_x1, w - 1))
         ref_y1 = max(0, min(ref_y1, h - 1))
@@ -553,15 +584,10 @@ class QuestDetector:
                     if float(res_t.min()) <= 0.15:
                         return True, float(res_t.min())
 
-        # 4. Tab 2 (Growth) active state check in Quest dialog
-        if screenshot is not None and screenshot.shape[0] >= 100 and screenshot.shape[1] >= 350:
-            tab1_roi = screenshot[45:80, 60:190]
-            tab2_roi = screenshot[45:80, 220:340]
-            if tab1_roi.size > 0 and tab2_roi.size > 0:
-                m1 = float(np.mean(tab1_roi))
-                m2 = float(np.mean(tab2_roi))
-                if m2 > 80 and m2 > m1 + 15:
-                    return True, 0.05
+        if self._has_quest_dialog_header(screenshot):
+            tab1_roi, tab2_roi = self._tab_rois(screenshot)
+            if self._active_tab(tab1_roi, tab2_roi, tab=2):
+                return True, 0.05
 
         return False, 1.0
 
@@ -674,9 +700,9 @@ class QuestDetector:
         all_boxes = []
         best_score = 1.0
 
-        # Search region: right column of quest list (y in [120..760], x in [int(0.65 * w)..w])
+        # Search region: right column of quest list (y in [120..600], x in [int(0.65 * w)..w])
         roi_y1 = 120
-        roi_y2 = min(h - 50, 760)
+        roi_y2 = min(h - 50, 600)
         roi_x1 = int(0.65 * w)
         roi_x2 = w
         roi = screenshot[roi_y1:roi_y2, roi_x1:roi_x2]
@@ -774,10 +800,7 @@ class QuestDetector:
             return DailyChestTarget(has_reward=False)
 
         chest_states = []
-        h = screenshot.shape[0] if screenshot is not None else 652
-        adapted_crops = self.get_daily_chest_crops(h)
-        adapted_positions = self.get_daily_chest_positions(h)
-        for crop in adapted_crops:
+        for crop in self.get_daily_chest_crops(screenshot.shape[0]):
             state, cs, os = self.detect_daily_chest_state(screenshot, crop)
             chest_states.append(state)
 
@@ -807,8 +830,9 @@ class QuestDetector:
                 if opened_end < len(chest_states):
                     target_index = opened_end
 
-        if target_index is not None and target_index < len(adapted_positions):
-            target_x, target_y = adapted_positions[target_index]
+        chest_positions = self.get_daily_chest_positions(screenshot.shape[0])
+        if target_index is not None and target_index < len(chest_positions):
+            target_x, target_y = chest_positions[target_index]
 
         return DailyChestTarget(
             has_reward=True,
@@ -834,20 +858,38 @@ class QuestTask:
     Do NOT click chest in this slice.
     """
 
-    def __init__(self, adapter, config: Optional[QuestConfig] = None):
+    def __init__(
+        self,
+        adapter,
+        config: Optional[QuestConfig] = None,
+        enable_daily_quest: bool = True,
+        enable_growth_quest: bool = True,
+    ):
         self.adapter = adapter
         self.config = config or QuestConfig()
+        # F7 Option B: legacy toggles are accepted for compatibility but cannot
+        # disable either phase.  Every run is Daily -> Growth -> Exit.
+        self.enable_daily_quest = True
+        self.enable_growth_quest = True
         self.screenshot_dir = self.config.screenshot_dir or "debug/quest"
         os.makedirs(self.screenshot_dir, exist_ok=True)
 
         self.detector = QuestDetector()
         self.screenshot_count = 0
 
-        # Use shared Frame class with map_menu landmark for MAIN_CITY detection
-        self._main_city_frame = Frame("main_city", "map_menu")
+        self._main_city_frame = GatherFrame("main_city_map_menu")
+        try:
+            self._main_city_island_frame = GatherFrame(
+                "main_city_island", pattern_dir=os.path.join("patterns", "Shared")
+            )
+        except (FileNotFoundError, ValueError):
+            self._main_city_island_frame = None
 
     def _capture_screenshot(self) -> cv2.Mat:
         screenshot = self.adapter.capture_game_area()
+        is_direct_adb = hasattr(self.adapter, "serial") or hasattr(getattr(self.adapter, "base_adapter", None), "serial")
+        if is_direct_adb and screenshot is not None and len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
+            screenshot = cv2.cvtColor(screenshot, cv2.COLOR_RGB2BGR)
         self.screenshot_count += 1
 
         if self.screenshot_dir:
@@ -859,7 +901,7 @@ class QuestTask:
 
     def _detect_main_city(self, screenshot: cv2.Mat) -> bool:
         """
-        Detect MAIN_CITY using EntryRecovery, Frame.am_i_here(), or GatherFrame.
+        Detect MAIN_CITY using EntryRecovery or shared Gather landmarks.
         """
         try:
             from entry_recovery import EntryRecovery, EntryState
@@ -870,16 +912,19 @@ class QuestTask:
             pass
 
         try:
-            if self._main_city_frame.am_i_here(screenshot):
+            detected, _ = self._main_city_frame.detect(screenshot, threshold=0.15)
+            if detected:
                 return True
         except Exception:
             pass
 
         try:
-            from gather_task import GatherFrame
-            for name in ["main_city_island", "main_city_map_menu"]:
+            for name, pattern_dir in [
+                ("main_city_island", os.path.join("patterns", "Shared")),
+                ("main_city_map_menu", "patterns/Gather"),
+            ]:
                 try:
-                    gf = GatherFrame(name)
+                    gf = GatherFrame(name, pattern_dir=pattern_dir)
                     det, _ = gf.detect(screenshot, threshold=0.15)
                     if det:
                         return True
@@ -893,12 +938,20 @@ class QuestTask:
     def _open_quest(self) -> bool:
         screenshot = self._capture_screenshot()
 
-        # Check if Quest dialog is ALREADY open
+        # F7: an already-open Growth tab must still return to Daily first.
         qd_already, _ = self.detector.detect_quest_daily(screenshot)
         qg_already, _ = self.detector.detect_quest_growth(screenshot)
-        if qd_already or qg_already:
-            print("[QuestTask] Quest dialog is already open on screen!")
+        if qd_already:
+            print("[QuestTask] Quest dialog is already open on Daily Quest")
             return True
+        if qg_already:
+            tab1_center = (125, 60) if screenshot.shape[0] > 700 else (130, 65)
+            print("[QuestTask] Quest dialog is on Growth; switching to Daily first")
+            self.adapter.click(*tab1_center)
+            time.sleep(1.5)
+            daily_screen = self._capture_screenshot()
+            daily_detected, _ = self.detector.detect_quest_daily(daily_screen)
+            return daily_detected
 
         is_city = self._detect_main_city(screenshot)
         is_map = self._detect_world_map(screenshot)
@@ -930,6 +983,8 @@ class QuestTask:
         # Calculate click target from match box center
         click_x = (quest_box[0] + quest_box[2]) // 2
         click_y = (quest_box[1] + quest_box[3]) // 2
+        if screenshot.shape[0] > 700:
+            click_x, click_y = 115, 785
 
         print(f"[QuestTask] QUEST_BUTTON detected (score={quest_score:.4f}, box={quest_box})")
         print(f"[QuestTask] Clicking Quest button at ({click_x}, {click_y})")
@@ -950,8 +1005,8 @@ class QuestTask:
                 print(f"[QuestTask] Opened to remembered tab QUEST_GROWTH (score={growth_score:.4f}).")
                 # Try to switch to Daily Quest tab
                 print("[QuestTask] Switching to Daily Quest tab...")
-                tab1_y = 65 if screenshot.shape[0] > 700 else 58
-                self.adapter.click(130, tab1_y)
+                tab1_center = (125, 60) if screenshot.shape[0] > 700 else (130, 65)
+                self.adapter.click(*tab1_center)
                 time.sleep(1.5)
                 screenshot = self._capture_screenshot()
                 qd, s = self.detector.detect_quest_daily(screenshot)
@@ -959,8 +1014,8 @@ class QuestTask:
                     print(f"[QuestTask] Switched to QUEST_DAILY successfully (score={s:.4f})")
                     return True
                 else:
-                    print(f"[QuestTask] Remained on or Daily not detected (score={s:.4f}). Proceeding with current Quest tab.")
-                    return True
+                    print(f"[QuestTask] Daily Quest not detected after mandatory tab switch (score={s:.4f})")
+                    return False
 
         print("[QuestTask] Timeout waiting for Quest dialog to open")
         return False
@@ -1191,10 +1246,8 @@ class QuestTask:
         claimed_chests = 0
 
         screenshot = self._capture_screenshot()
-        h = screenshot.shape[0] if screenshot is not None else 652
-        chest_positions = self.detector.get_daily_chest_positions(h)
-        chest_crops = self.detector.get_daily_chest_crops(h)
-
+        chest_positions = self.detector.get_daily_chest_positions(screenshot.shape[0])
+        chest_crops = self.detector.get_daily_chest_crops(screenshot.shape[0])
         # Tap each chest in sequence from left to right
         for idx, (cx, cy) in enumerate(chest_positions):
             # Check chest state via detector if possible
@@ -1262,8 +1315,7 @@ class QuestTask:
                 tab_center = ((tab_box[0] + tab_box[2]) // 2, (tab_box[1] + tab_box[3]) // 2)
                 print(f"[QuestTask] GROWTH_TAB_ACTION detected (score={tab_score:.4f}, box={tab_box})")
             else:
-                tab2_y = 65 if screenshot.shape[0] > 700 else 80
-                tab_center = (270, tab2_y)
+                tab_center = (275, 75) if screenshot.shape[0] > 700 else (270, 65)
                 print(f"[QuestTask] Using Tab 2 fallback coordinate: {tab_center}")
 
             # Step 3: Click Growth Quest tab
@@ -1365,13 +1417,13 @@ class QuestTask:
 
     def _run_final_exit(self) -> Tuple[QuestResult, int]:
         """
-        Final exit navigation after GROWTH_COMPLETE.
+        Retract the Quest drawer through the island/outside anchor (F6).
 
-        Navigate from intermediate Quest/UI screens to either MAIN_CITY or
-        WORLD_MAP using ESC.
+        ESC is forbidden here because it opens the Exit Game modal when the
+        drawer has already returned the game to Main City.
         """
-        print("[QuestTask] Starting final exit navigation")
-        esc_count = 0
+        print("[QuestTask] Starting safe final drawer retraction")
+        action_count = 0
 
         for exit_step in range(FINAL_EXIT_MAX_STEPS):
             # Capture fresh screenshot
@@ -1384,21 +1436,36 @@ class QuestTask:
             print(f"[QuestTask] Final exit step {exit_step + 1}: MAIN_CITY={is_main_city}, WORLD_MAP={is_world_map}")
 
             if is_main_city:
-                print(f"[QuestTask] Terminal state reached: MAIN_CITY (steps used: {esc_count})")
-                return QuestResult.SUCCESS_MAIN_CITY, esc_count
+                print(f"[QuestTask] Terminal state reached: MAIN_CITY (actions used: {action_count})")
+                return QuestResult.SUCCESS_MAIN_CITY, action_count
 
             if is_world_map:
-                print(f"[QuestTask] Terminal state reached: WORLD_MAP (steps used: {esc_count})")
-                return QuestResult.SUCCESS_WORLD_MAP, esc_count
+                print(f"[QuestTask] Terminal state reached: WORLD_MAP (actions used: {action_count})")
+                return QuestResult.SUCCESS_WORLD_MAP, action_count
 
-            print(f"[QuestTask] Sending ESC to exit screen (step {exit_step + 1}/{FINAL_EXIT_MAX_STEPS})")
-            self.adapter.send_key("{ESC}")
-            esc_count += 1
+            h, w = screenshot.shape[:2]
+            if h > 700:
+                exit_target = (40, 792)
+                self.adapter.click(*exit_target)
+            elif self._main_city_island_frame is not None and self._main_city_island_frame.click_box(
+                "click", self.adapter, screenshot
+            ):
+                box = self._main_city_island_frame.boxes["click"]
+                exit_target = (
+                    int((box[0][0] + box[1][0]) * w / 2),
+                    int((box[0][1] + box[1][1]) * h / 2),
+                )
+            else:
+                exit_target = (40, max(0, h - 30))
+                self.adapter.click(*exit_target)
+
+            action_count += 1
+            print(f"[QuestTask] Clicked safe island/outside target {exit_target}")
             time.sleep(1.5)
 
         # Guard exhausted — fail closed
         print(f"[QuestTask] Final exit guard exhausted ({FINAL_EXIT_MAX_STEPS} steps)")
-        return QuestResult.FINAL_EXIT_FAILED, esc_count
+        return QuestResult.FINAL_EXIT_FAILED, action_count
 
     def run(self) -> Tuple[QuestResult, Optional[DailyChestTarget]]:
         print("[QuestTask] Starting Quest task (Slices 1-3)")
@@ -1436,10 +1503,9 @@ class QuestTask:
         # Check if opened to QUEST_DAILY or QUEST_GROWTH
         screenshot = self._capture_screenshot()
         quest_daily_detected, daily_score = self.detector.detect_quest_daily(screenshot)
-        quest_growth_detected, growth_score = self.detector.detect_quest_growth(screenshot)
 
-        if not quest_daily_detected and not quest_growth_detected:
-            print("[QuestTask] Neither QUEST_DAILY nor QUEST_GROWTH detected after opening Quest")
+        if not quest_daily_detected:
+            print("[QuestTask] Mandatory QUEST_DAILY phase was not detected after opening Quest")
             return QuestResult.TRANSITION_FAILED, None
 
         chest_target = None
@@ -1479,9 +1545,6 @@ class QuestTask:
                         break
             else:
                 print("[QuestTask] No Daily chest to claim, proceeding to Growth Quest")
-        else:
-            print("[QuestTask] In QUEST_GROWTH, proceeding directly to Growth claims")
-
         # Slice 3: Growth Quest processing
         slice3_result = self._run_slice3_growth_quest()
 
