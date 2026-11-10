@@ -21,6 +21,29 @@ class AnchorType(Enum):
 
 # Explicit anchor mapping for known frames (geometry-verified)
 FRAME_ANCHOR_MAP = {
+    "formation_slider_plus": AnchorType.BOTTOM,
+    "formation_percent_box": AnchorType.BOTTOM,
+    "formation_save_floppy": AnchorType.TOP,
+    "formation_save_slots": AnchorType.CENTER,
+    "formation_confirm_overwrite": AnchorType.CENTER,
+    "formation_ime_ok": AnchorType.BOTTOM,
+
+    # Building Upgrade HUD, panels, requirements, resources, and dependency UI
+    "building_queue_idle": AnchorType.TOP,
+    "building_queue_busy": AnchorType.TOP,
+    "building_upgrade_panel": AnchorType.BOTTOM,
+    "building_upgrade_confirm": AnchorType.BOTTOM,
+    "building_upgrade_free": AnchorType.BOTTOM,
+    "building_requirement_forward": AnchorType.CENTER,
+    "building_requirement_city": AnchorType.CENTER,
+    "building_resource_panel": AnchorType.CENTER,
+    "building_resource_use": AnchorType.CENTER,
+    "building_resource_confirm": AnchorType.CENTER,
+    "building_resource_gold": AnchorType.CENTER,
+    "building_resource_chest_panel": AnchorType.CENTER,
+    "building_garage_panel_title": AnchorType.TOP,
+    "building_garage_next_level_13": AnchorType.CENTER,
+
     # Viewport center-anchored UI / Circular context menus around targets
     "resource_action_menu": AnchorType.CENTER,
     "action_menu": AnchorType.CENTER,
@@ -80,6 +103,8 @@ FRAME_ANCHOR_MAP = {
     "icon_hospital_floating_help": AnchorType.CENTER,
     # Officer Recruitment Center
     "slot_officer_recruit_center": AnchorType.CENTER,
+    "slot_subtext_free_green": AnchorType.CENTER,
+    "slot_subtext_unavailable_white": AnchorType.CENTER,
     "header_officer_recruit": AnchorType.TOP,
     "btn_officer_recruit_free": AnchorType.BOTTOM,
     "btn_officer_recruit_10_normal": AnchorType.BOTTOM,
@@ -104,6 +129,13 @@ FRAME_ANCHOR_MAP = {
     "daily_chest_opened_small": AnchorType.TOP,
     "growth_group_has_reward": AnchorType.TOP,
     "growth_claim_action": AnchorType.TOP,
+    # Switch Account Task
+    "btn_open_player_info": AnchorType.BOTTOM,
+    "tab_account": AnchorType.BOTTOM,
+    "btn_switch_account": AnchorType.CENTER,
+    "input_username": AnchorType.CENTER,
+    "input_password": AnchorType.CENTER,
+    "btn_login": AnchorType.CENTER,
 }
 
 
@@ -134,7 +166,8 @@ def adapt_box_pixel(
     actual_height: int,
     baseline_width: int = 400,
     baseline_height: int = 652,
-    anchor: Optional[AnchorType] = None
+    anchor: Optional[AnchorType] = None,
+    rounded: bool = False,
 ) -> Tuple[Tuple[int, int], Tuple[int, int]]:
     """
     Quy đổi relative box ((x1, y1), (x2, y2)) sang absolute pixel [ (x1_px, y1_px), (x2_px, y2_px) ]
@@ -148,27 +181,29 @@ def adapt_box_pixel(
     bx2 = max(box[0][0], box[1][0])
     by2 = max(box[0][1], box[1][1])
 
+    quantize = round if rounded else int
+
     # Chiều ngang (X) tỷ lệ trực tiếp theo actual_width (thường là 400)
-    x1_px = int(bx1 * actual_width)
-    x2_px = int(bx2 * actual_width)
+    x1_px = quantize(bx1 * actual_width)
+    x2_px = quantize(bx2 * actual_width)
 
     if anchor == AnchorType.BOTTOM:
         # Khoảng cách từ đáy màn hình chuẩn
-        bottom_offset1 = baseline_height - int(by1 * baseline_height)
-        bottom_offset2 = baseline_height - int(by2 * baseline_height)
+        bottom_offset1 = baseline_height - quantize(by1 * baseline_height)
+        bottom_offset2 = baseline_height - quantize(by2 * baseline_height)
         y1_px = actual_height - bottom_offset1
         y2_px = actual_height - bottom_offset2
     elif anchor == AnchorType.CENTER:
         # Neo ở giữa màn hình
         mid_actual = actual_height / 2.0
         mid_baseline = baseline_height / 2.0
-        diff_from_mid1 = int(by1 * baseline_height) - mid_baseline
-        diff_from_mid2 = int(by2 * baseline_height) - mid_baseline
+        diff_from_mid1 = quantize(by1 * baseline_height) - mid_baseline
+        diff_from_mid2 = quantize(by2 * baseline_height) - mid_baseline
         y1_px = int(mid_actual + diff_from_mid1)
         y2_px = int(mid_actual + diff_from_mid2)
     else:  # AnchorType.TOP
-        y1_px = int(by1 * baseline_height)
-        y2_px = int(by2 * baseline_height)
+        y1_px = quantize(by1 * baseline_height)
+        y2_px = quantize(by2 * baseline_height)
 
     # Đảm bảo y1_px <= y2_px và nằm trong khung hình
     ry1 = max(0, min(min(y1_px, y2_px), actual_height - 1))
@@ -192,3 +227,39 @@ def adapt_box_center(
         box, actual_width, actual_height, baseline_width, baseline_height, anchor
     )
     return (rx1 + rx2) // 2, (ry1 + ry2) // 2
+
+
+def adapt_point_pixel(
+    point: Tuple[int, int],
+    actual_width: int,
+    actual_height: int,
+    baseline_width: int = 400,
+    baseline_height: int = 652,
+    anchor: Optional[AnchorType] = None,
+) -> Tuple[int, int]:
+    """Quy d?i di?m baseline pixel sang actual pixel theo AnchorType."""
+    x, y = point
+    if anchor == AnchorType.BOTTOM:
+        shift = actual_height - baseline_height
+    elif anchor == AnchorType.CENTER:
+        shift = int((actual_height - baseline_height) * 0.5)
+    else:  # TOP
+        shift = 0
+    x_px = int(round(x * actual_width / baseline_width)) if baseline_width != actual_width else x
+    y_px = y + shift
+    return (max(0, min(actual_width - 1, x_px)), max(0, min(actual_height - 1, y_px)))
+
+
+def pad_box_pixel(
+    box: Tuple[Tuple[int, int], Tuple[int, int]],
+    actual_width: int,
+    actual_height: int,
+    pad_x: int,
+    pad_y: int,
+) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+    """M? r?ng box pixel thêm pad_x, pad_y và clip vào gi?i h?n khung hình."""
+    (x1, y1), (x2, y2) = box
+    return (
+        (max(0, x1 - pad_x), max(0, y1 - pad_y)),
+        (min(actual_width, x2 + pad_x), min(actual_height, y2 + pad_y)),
+    )

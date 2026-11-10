@@ -15,6 +15,8 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from device_adapter import DeviceAdapter
+
 
 def calculate_fleet_ratio(
     fleet_count: Optional[int] = None,
@@ -98,6 +100,23 @@ class FormationLandmarks:
         * frame_formation_confirm_overwrite (confirm overwrite modal button)
     """
 
+    DEFAULT_BOXES = {
+        "formation_slider_plus": ((244, 611), (271, 638)),
+        "formation_percent_box": ((101, 588), (176, 611)),
+        "formation_save_floppy": ((135, 86), (398, 120)),
+        "formation_save_slots": ((72, 324), (327, 360)),
+        "formation_confirm_overwrite": ((206, 331), (344, 367)),
+    }
+
+    def _reference_box(self, name):
+        ref = self._landmarks.get(name, {}).get("box")
+        if ref is not None:
+            return ref
+        bw, bh = DeviceAdapter.UI_BASELINE_SIZE
+        return tuple((x / bw, y / bh)
+                     for x, y in self.DEFAULT_BOXES.get(name, ((0, 0), (0, 0))))
+
+
     def __init__(self, pattern_dir: Optional[str] = None):
         if pattern_dir is None:
             pattern_dir = os.path.join(os.path.dirname(__file__), "patterns", "Gather")
@@ -138,59 +157,90 @@ class FormationLandmarks:
         name: str,
         adapter=None,
         screenshot=None,
-        screen_size: tuple = (400, 652),
+        screen_size: tuple = DeviceAdapter.UI_BASELINE_SIZE,
+        threshold: Optional[float] = None,
     ) -> tuple:
         """
         Returns ((x1, y1), (x2, y2)) in pixel coordinates for the named landmark.
         Tries cv2.matchTemplate on screenshot if available; falls back to pickle ref_box.
         """
+        ui = adapter if adapter is not None else DeviceAdapter
         data = self._landmarks.get(name, {})
         tmpl = data.get("png")
         sc = screenshot
-        if sc is None and adapter is not None and hasattr(adapter, "capture_game_area"):
-            try:
-                sc = adapter.capture_game_area()
-            except Exception:
-                sc = None
+        ref_box = data.get("box")
+        if tmpl is not None:
+            if sc is None and adapter is not None and hasattr(adapter, "capture_game_area"):
+                try:
+                    sc = adapter.capture_game_area()
+                except Exception:
+                    sc = None
 
-        if sc is not None and tmpl is not None:
-            try:
-                res = cv2.matchTemplate(sc, tmpl, cv2.TM_SQDIFF_NORMED)
-                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
-                # Score <= 0.20 is considered a confident match
-                if min_val <= 0.20:
-                    x1, y1 = min_loc
-                    h, w = tmpl.shape[:2]
-                    return ((x1, y1), (x1 + w, y1 + h)), min_val
-            except Exception:
+            if sc is not None:
+                sh, sw = sc.shape[:2]
+                left, top, right, bottom = 0, 0, sw, sh
+                if ref_box is not None:
+                    (left, top), (right, bottom) = ui.ui_box(
+                        name, ref_box, (sw, sh), ref_padding=0.12, rounded=True
+                    )
+                roi = sc[top:bottom, left:right]
+                h, w = tmpl.shape[:2]
+                if roi.shape[0] >= h and roi.shape[1] >= w:
+                    if name == "formation_percent_box":
+                        # The reference contains a sample numeric value ("1"),
+                        # while live values vary (for example 50 or 100). Match
+                        # only the stable input border and trailing percent glyph.
+                        mask = np.zeros(tmpl.shape[:2], dtype=np.uint8)
+                        input_right = max(3, int(round(w * 0.80)))
+                        mask[:2, :input_right] = 255
+                        mask[-2:, :input_right] = 255
+                        mask[:, :2] = 255
+                        mask[:, max(0, input_right - 2):] = 255
+                        res = cv2.matchTemplate(
+                            roi, tmpl, cv2.TM_SQDIFF_NORMED, mask=mask
+                        )
+                        # Masked normalized matching can emit NaN for uniform
+                        # candidate windows; treat them as non-matches.
+                        res = np.nan_to_num(
+                            res, copy=False, nan=1.0, posinf=1.0, neginf=1.0
+                        )
+                    else:
+                        res = cv2.matchTemplate(roi, tmpl, cv2.TM_SQDIFF_NORMED)
+                    min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                    effective_threshold = threshold if threshold is not None else ui.ui_threshold("formation_landmark")
+                    if min_val <= effective_threshold:
+                        x1 = min_loc[0] + left
+                        y1 = min_loc[1] + top
+                        return ((x1, y1), (x1 + w, y1 + h)), min_val
                 pass
 
         # Fallback to pickle ref_box
-        ref_box = data.get("box")
         sw, sh = (sc.shape[1], sc.shape[0]) if sc is not None else screen_size
-        if ref_box is not None:
-            (rx1, ry1), (rx2, ry2) = ref_box
-            x1 = int(round(rx1 * sw))
-            y1 = int(round(ry1 * sh))
-            x2 = int(round(rx2 * sw))
-            y2 = int(round(ry2 * sh))
-            return ((x1, y1), (x2, y2)), None
+        if name not in self.DEFAULT_BOXES and data.get("box") is None:
+            return ((0, 0), (0, 0)), None
+        return ui.ui_box(name, self._reference_box(name), (sw, sh),
+                         rounded=True), None
 
-        # Ultimate fallback defaults if landmark files are absent
-        defaults = {
-            "formation_slider_plus": ((244, 611), (271, 638)),
-            "formation_percent_box": ((101, 588), (176, 611)),
-            "formation_save_floppy": ((135, 86), (398, 120)),
-            "formation_save_slots": ((72, 324), (327, 360)),
-            "formation_confirm_overwrite": ((206, 331), (344, 367)),
-        }
-        return defaults.get(name, ((0, 0), (0, 0))), None
+    def get_slider_plus_coord(self, adapter=None, screenshot=None) -> Optional[tuple]:
+        """Center of the bottom slider [+] button constrained to bottom control cluster."""
+        sc = (
+            screenshot
+            if screenshot is not None
+            else adapter.capture_game_area()
+            if adapter is not None and hasattr(adapter, "capture_game_area")
+            else None
+        )
+        if sc is not None or adapter is not None:
+            ui = adapter if adapter is not None else DeviceAdapter
+            return ui.find_slider_plus(
+                sc, self._landmarks.get("formation_slider_plus", {}).get("png"),
+                self._reference_box("formation_slider_plus"),
+                self._reference_box("formation_percent_box"),
+            )
 
-    def get_slider_plus_coord(self, adapter=None, screenshot=None) -> tuple:
-        """Center of the slider [+] button (frame_formation_slider_plus)."""
-        box, _ = self.get_bounding_box("formation_slider_plus", adapter, screenshot)
+        box, _ = self.get_bounding_box("formation_slider_plus")
         (x1, y1), (x2, y2) = box
-        return ((x1 + x2) // 2, (y1 + y2) // 2)
+        return (x1 + x2) // 2, (y1 + y2) // 2
 
     def get_percent_box_coord(self, adapter=None, screenshot=None) -> tuple:
         """Center of the ratio input box (frame_formation_percent_box)."""
@@ -203,13 +253,35 @@ class FormationLandmarks:
         Center of preset slot 1..7 from the top formation bar (frame_formation_save_floppy).
         Composite landmark width: 263, height: 34.
         """
-        box, _ = self.get_bounding_box("formation_save_floppy", adapter, screenshot)
+        if not 1 <= int(preset_index) <= 7:
+            raise ValueError(f"preset_index must be in [1, 7], got {preset_index}")
+
+        sc = screenshot
+        if sc is None and adapter is not None and hasattr(adapter, "capture_game_area"):
+            sc = adapter.capture_game_area()
+
+        box, _ = self.get_bounding_box(
+            "formation_save_floppy", adapter=adapter, screenshot=sc
+        )
         (x1, y1), (x2, y2) = box
         w = max(1, x2 - x1)
         h = max(1, y2 - y1)
         # Relative center X for preset i: 15.0 + (i - 1) * 36.0 (out of 263.0)
         cx = x1 + int(round(w * (15.0 + (preset_index - 1) * 36.0) / 263.0))
         cy = y1 + h // 2
+
+        ui = adapter
+        if ui is None:
+            if sc is not None and sc.shape[0] > DeviceAdapter.UI_BASELINE_SIZE[1]:
+                from phone_farm_adapter import PhoneFarmAdapter
+                ui = PhoneFarmAdapter
+            else:
+                ui = DeviceAdapter
+        _, cy = ui.ui_center(
+            "formation_preset_slot", box,
+            (sc.shape[1], sc.shape[0]) if sc is not None else None,
+            ref_box=self._landmarks.get("formation_save_floppy", {}).get("box"),
+        )
         return (cx, cy)
 
     def get_save_floppy_coord(self, adapter=None, screenshot=None) -> tuple:
@@ -239,35 +311,55 @@ class FormationLandmarks:
         cy = y1 + h // 2
         return (cx, cy)
 
-    def check_and_click_confirm_overwrite(self, adapter, sleep_fn=time.sleep) -> bool:
-        """
-        Checks if 'Thay thế trận hình đã có' overwrite confirmation modal appears.
-        If found (score <= 0.15), clicks 'Xác nhận' button.
-        If not found (slot was empty), returns True directly.
-        """
-        if not hasattr(adapter, "capture_game_area"):
-            return True
-        try:
-            sc = adapter.capture_game_area()
-            if sc is None:
-                return True
-            data = self._landmarks.get("formation_confirm_overwrite", {})
-            tmpl = data.get("png")
-            if tmpl is not None:
-                res = cv2.matchTemplate(sc, tmpl, cv2.TM_SQDIFF_NORMED)
+    def get_confirm_overwrite_coord(self, adapter=None, screenshot=None) -> Optional[tuple]:
+        """Center of the Confirm button in the Overwrite Preset modal."""
+        tmpl = self._landmarks.get("formation_confirm_overwrite", {}).get("png")
+        ref_box = self._landmarks.get("formation_confirm_overwrite", {}).get("box")
+        sc = (
+            screenshot
+            if screenshot is not None
+            else adapter.capture_game_area()
+            if adapter is not None and hasattr(adapter, "capture_game_area")
+            else None
+        )
+        if tmpl is not None and sc is not None:
+            try:
+                sh, sw = sc.shape[:2]
+                left, top, right, bottom = 0, 0, sw, sh
+                if ref_box is not None:
+                    ui = adapter if adapter is not None else DeviceAdapter
+                    (left, top), (right, bottom) = ui.ui_box(
+                        "formation_confirm_overwrite", ref_box, (sw, sh),
+                        ref_padding=0.12, rounded=True,
+                    )
+                roi = sc[top:bottom, left:right]
+                res = cv2.matchTemplate(roi, tmpl, cv2.TM_SQDIFF_NORMED)
                 min_val, _, min_loc, _ = cv2.minMaxLoc(res)
                 if min_val <= 0.15:
-                    cx = min_loc[0] + tmpl.shape[1] // 2
-                    cy = min_loc[1] + tmpl.shape[0] // 2
-                    print(f"[formation_ratio] Overwrite confirmation detected (score={min_val:.4f}). Clicking 'Xac nhan' at ({cx}, {cy})...")
-                    adapter.click(cx, cy)
-                    sleep_fn(0.5)
-                    return True
-                else:
-                    print(f"[formation_ratio] No overwrite confirmation popup (score={min_val:.4f}). Slot was empty or saved directly.")
-                    return True
-        except Exception as e:
-            print(f"[formation_ratio] check_and_click_confirm_overwrite exception: {e}")
+                    cx = left + min_loc[0] + tmpl.shape[1] // 2
+                    cy = top + min_loc[1] + tmpl.shape[0] // 2
+                    return (cx, cy)
+            except Exception:
+                pass
+
+        return None
+
+    def check_and_click_confirm_overwrite(self, adapter, sleep_fn=time.sleep) -> bool:
+        """Checks if overwrite modal appears and clicks 'Xác nhận' if detected."""
+        confirmation_started_at = time.perf_counter()
+        coord = self.get_confirm_overwrite_coord(adapter=adapter)
+        if coord is not None:
+            cx, cy = coord
+            print(f"[formation_ratio] Overwrite confirmation detected. Clicking 'Xac nhan' at ({cx}, {cy})...")
+            click_result = adapter.click(cx, cy)
+            if click_result is False:
+                print("[formation_ratio] FAIL-CLOSED: overwrite confirmation click was rejected.")
+                return False
+            sleep_fn(0.3)
+            print(
+                f"[TIMING] Preset Overwrite confirmed -> elapsed: "
+                f"{time.perf_counter() - confirmation_started_at:.2f}s"
+            )
         return True
 
 
@@ -281,7 +373,7 @@ SAVE_DIALOG_SLOT_COORDS = {i: default_landmarks.get_save_dialog_slot_coord(i) fo
 
 FORMATION_SLIDER_PLUS_COORD = default_landmarks.get_slider_plus_coord()
 FORMATION_PERCENT_BOX_COORD = default_landmarks.get_percent_box_coord()
-FORMATION_IME_OK_COORD = (365, 625)
+FORMATION_IME_OK_COORD = DeviceAdapter.RATIO_IME_OK_COORD
 CONFIRM_OVERWRITE_COORD = default_landmarks.get_bounding_box("formation_confirm_overwrite")[0]
 CONFIRM_OVERWRITE_COORD = (
     (CONFIRM_OVERWRITE_COORD[0][0] + CONFIRM_OVERWRITE_COORD[1][0]) // 2,
@@ -322,13 +414,30 @@ def apply_formation_ratio(
     try:
         # 1. Tap [+] button once to make % box appear above slider if hidden
         if click_increase_first:
-            plus_x, plus_y = lm.get_slider_plus_coord(adapter=adapter)
+            plus_coord = lm.get_slider_plus_coord(adapter=adapter)
+            if plus_coord is None:
+                print("[formation_ratio] FAIL-CLOSED: slider [+] verification failed. Halting formation before any click.")
+                return False
+            plus_x, plus_y = plus_coord
             print(f"[formation_ratio] Tapping [+] at ({plus_x}, {plus_y}) to reveal % box...")
             adapter.click(plus_x, plus_y)
             sleep_fn(0.4)
 
+        # Visual verification when running against screen-capable adapter
+        if hasattr(adapter, "capture_game_area"):
+            sc_after_plus = adapter.capture_game_area()
+            max_score = adapter.ui_threshold("percent_box_post_input", default=0.35)
+            box, score = lm.get_bounding_box(
+                "formation_percent_box", adapter=adapter, screenshot=sc_after_plus, threshold=max_score
+            )
+            if score is None or score > max_score:
+                print(f"[formation_ratio] FAIL-CLOSED: % box verification failed (score={score}). Halting formation before Set Out.")
+                return False
+            pct_x, pct_y = input_center if input_center is not None else ((box[0][0] + box[1][0]) // 2, (box[0][1] + box[1][1]) // 2)
+        else:
+            pct_x, pct_y = input_center if input_center is not None else lm.get_percent_box_coord(adapter=adapter)
+
         # 2. Tap % box to open text input bar
-        pct_x, pct_y = input_center if input_center is not None else lm.get_percent_box_coord(adapter=adapter)
         print(f"[formation_ratio] Tapping % box at ({pct_x}, {pct_y})...")
         adapter.click(pct_x, pct_y)
         sleep_fn(0.5)
@@ -346,12 +455,20 @@ def apply_formation_ratio(
                 adapter.android_keyevent(code)
                 sleep_fn(0.1)
 
-        # 5. Confirm and close input bar (click OK button and send ENTER)
-        ok_x, ok_y = FORMATION_IME_OK_COORD
-        adapter.click(ok_x, ok_y)
-        sleep_fn(0.2)
-        adapter.android_keyevent(66)
-        sleep_fn(0.5)
+        # 5. Confirm through the device profile, then retain visual verification.
+        adapter.confirm_ratio_input(sleep_fn=sleep_fn)
+        if hasattr(adapter, "capture_game_area"):
+            sc_verify = adapter.capture_game_area()
+            if sc_verify is None:
+                print("[formation_ratio] FAIL-CLOSED: post-input screenshot capture failed. Halting formation before Set Out.")
+                return False
+            max_verify_score = adapter.ui_threshold("percent_box_post_input", default=0.35)
+            _, verify_score = lm.get_bounding_box(
+                "formation_percent_box", adapter=adapter, screenshot=sc_verify, threshold=max_verify_score
+            )
+            if verify_score is None or verify_score > max_verify_score:
+                print(f"[formation_ratio] FAIL-CLOSED: post-input % box verification failed (score={verify_score}). Halting formation before Set Out.")
+                return False
 
         return True
     except Exception as e:  # pylint: disable=broad-except
@@ -381,17 +498,24 @@ def save_formation_preset(
         # 1. Tap top floppy disk icon
         floppy_pos = lm.get_save_floppy_coord(adapter=adapter)
         print(f"[formation_ratio] Tapping floppy disk icon at {floppy_pos}...")
-        adapter.click(floppy_pos[0], floppy_pos[1])
-        sleep_fn(0.8)
+        click_result = adapter.click(floppy_pos[0], floppy_pos[1])
+        if click_result is False:
+            print("[formation_ratio] FAIL-CLOSED: floppy disk click was rejected.")
+            return False
+        sleep_fn(0.3)
 
         # 2. Tap target slot in the Save Dialog
         slot_pos = lm.get_save_dialog_slot_coord(slot_index=slot_index, adapter=adapter)
         print(f"[formation_ratio] Tapping Slot {slot_index} at {slot_pos}...")
-        adapter.click(slot_pos[0], slot_pos[1])
-        sleep_fn(0.6)
+        click_result = adapter.click(slot_pos[0], slot_pos[1])
+        if click_result is False:
+            print(f"[formation_ratio] FAIL-CLOSED: Slot {slot_index} click was rejected.")
+            return False
+        sleep_fn(0.3)
 
         # 3. Handle Overwrite Confirmation modal ("Thay thế trận hình đã có")
-        lm.check_and_click_confirm_overwrite(adapter=adapter, sleep_fn=sleep_fn)
+        if not lm.check_and_click_confirm_overwrite(adapter=adapter, sleep_fn=sleep_fn):
+            return False
 
         return True
     except Exception as e:  # pylint: disable=broad-except
@@ -404,6 +528,7 @@ def select_formation_preset(
     preset_index: int = 1,
     sleep_fn=time.sleep,
     landmarks: Optional[FormationLandmarks] = None,
+    screenshot=None,
 ) -> bool:
     """
     Select preset formation (1..7) from the top preset bar.
@@ -412,9 +537,19 @@ def select_formation_preset(
     """
     lm = landmarks or default_landmarks
     try:
-        pos = lm.get_preset_slot_coord(preset_index=preset_index, adapter=adapter)
+        pos = lm.get_preset_slot_coord(
+            preset_index=preset_index,
+            adapter=adapter,
+            screenshot=screenshot,
+        )
+        if pos is None:
+            print(f"[formation_ratio] Preset [{preset_index}] coordinate resolution failed.")
+            return False
         print(f"[formation_ratio] Selecting preset [{preset_index}] at {pos}...")
-        adapter.click(pos[0], pos[1])
+        click_result = adapter.click(pos[0], pos[1])
+        if click_result is False:
+            print(f"[formation_ratio] Preset [{preset_index}] click was rejected by adapter.")
+            return False
         sleep_fn(0.6)
         return True
     except Exception as e:  # pylint: disable=broad-except

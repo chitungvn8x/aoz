@@ -98,6 +98,7 @@ class PhoneFarmAdapter(DeviceAdapter):
 
     def _run_adb_cmd(self, cmd_args: List[str], retry_on_disconnect: bool = True, timeout: int = 10) -> subprocess.CompletedProcess:
         """Thuc thi lenh adb voi co che rediscover port neu thiet bi bi ngat ket noi."""
+        self.check_cancelled()
         port = self._ensure_connected()
         full_cmd = [self.adb_path, "-P", str(port), "-s", self.serial] + cmd_args
 
@@ -210,7 +211,13 @@ class PhoneFarmAdapter(DeviceAdapter):
     def android_long_press(self, norm_x: int, norm_y: int, duration_ms: int = 1800) -> None:
         """Thuc hien long press tai toa do normalized (tu dong adapt BOTTOM neu o day man hinh)."""
         if self.norm_height != 652 and norm_y > 550:
-            norm_y = self.norm_height - (652 - norm_y)
+            if 600 <= norm_y <= 630 and norm_x <= 35:
+                # Android text input field bar on phone: sits above system nav bar at device y~1005
+                dev_x = 35
+                dev_y = int(1005 * (self.raw_height / 1110.0)) if self.raw_height else 1005
+                norm_x, norm_y = self.map_to_normalized(dev_x, dev_y)
+            else:
+                norm_y = self.norm_height - (652 - norm_y)
         dev_x, dev_y = self.map_to_device(norm_x, norm_y)
         print(f"[PhoneFarmAdapter] LONG_PRESS norm=({norm_x}, {norm_y}) -> device=({dev_x}, {dev_y}) [{duration_ms}ms]")
         self._run_adb_cmd(["shell", "input", "swipe", str(dev_x), str(dev_y), str(dev_x), str(dev_y), str(duration_ms)])
@@ -223,6 +230,82 @@ class PhoneFarmAdapter(DeviceAdapter):
 
     def get_device_dimensions(self) -> Tuple[int, int]:
         return (self.raw_width or 1080, self.raw_height or 2220)
+
+    @property
+    def device_type(self) -> str:
+        """Identify this adapter as physical PHONE."""
+        return "PHONE"
+
+    def confirm_ime(self) -> None:
+        """Gui phim ENTER (keycode 66) de confirm/commit du lieu dang go tren IME va giai phong IME."""
+        print(f"[PhoneFarmAdapter] confirm_ime: sending KEYCODE_ENTER (66)")
+        self.android_keyevent(66)
+        time.sleep(0.4)
+
+    def dismiss_ime(self) -> None:
+        """Dong soft keyboard an toan neu con hien thi de tranh che khuat button/landmarks."""
+        print(f"[PhoneFarmAdapter] dismiss_ime: checking IME visibility")
+        try:
+            res = self._run_adb_cmd(["shell", "dumpsys", "input_method"], timeout=4)
+            stdout_str = res.stdout.decode("utf-8", errors="ignore") if hasattr(res, "stdout") else ""
+            if "mIsInputViewShown=true" in stdout_str or "mCurMethod=" in stdout_str:
+                self.android_keyevent(66)
+                time.sleep(0.2)
+        except Exception as e:
+            print(f"[PhoneFarmAdapter] dismiss_ime warning: {e}")
+
+    def is_field_focused(self, field_type: str = "any") -> bool:
+        """
+        Kiem tra xem field dang co focus hop le qua dumpsys input_method.
+        - 'password': inputType 0x80081 hoac 524417 (TYPE_TEXT_VARIATION_PASSWORD).
+        - 'username' / 'text': inputType 0x80001 hoac 524289.
+        - 'any': mServedInputConnectionWrapper != null va inputType != 0x0.
+        """
+        try:
+            res = self._run_adb_cmd(["shell", "dumpsys", "input_method"], timeout=4)
+            out = res.stdout.decode("utf-8", errors="ignore") if hasattr(res, "stdout") else ""
+            if "mServedInputConnectionWrapper=null" in out:
+                return False
+            idx = out.find("mCurrentTextBoxAttribute:")
+            if idx != -1:
+                chunk = out[idx:idx + 350]
+                if field_type == "password":
+                    return "0x80081" in chunk or "524417" in chunk
+                elif field_type in ("username", "text"):
+                    return "0x80001" in chunk or "524289" in chunk
+                else:
+                    return "inputType=0x0" not in chunk
+            return False
+        except Exception as e:
+            print(f"[PhoneFarmAdapter] is_field_focused warning: {e}")
+            return False
+
+    def ensure_field_focused(self, norm_x: int, norm_y: int, field_type: str = "any", max_attempts: int = 3) -> bool:
+        """
+        Dam bao o input nhan duoc focus that su truoc khi go text.
+        Tap vao toa do va kiem tra dumpsys input_method.
+        """
+        for attempt in range(max_attempts):
+            if self.is_field_focused(field_type):
+                print(f"[PhoneFarmAdapter] Field '{field_type}' is ALREADY focused.")
+                return True
+            target_y = norm_y
+            if field_type == "password" and attempt > 0 and self.norm_height > 700:
+                target_y = norm_y + 10
+            print(f"[PhoneFarmAdapter] ensure_field_focused attempt {attempt + 1}/{max_attempts} at ({norm_x}, {target_y})...")
+            self.click(norm_x, target_y)
+            time.sleep(0.4)
+            if self.is_field_focused(field_type):
+                print(f"[PhoneFarmAdapter] Field '{field_type}' successfully focused.")
+                return True
+        return self.is_field_focused(field_type)
+
+    def clear_field(self) -> None:
+        """Xoa sach noi dung dang co trong input field bang batch keyevents."""
+        print(f"[PhoneFarmAdapter] clear_field: clearing text")
+        del_keys = ["67"] * 35
+        self._run_adb_cmd(["shell", "input", "keyevent", "123", *del_keys])
+        time.sleep(0.1)
 
     @property
     def supports_shake(self) -> bool:
