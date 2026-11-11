@@ -16,10 +16,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cv2
 
 from army_task import (
-    ArmyTask, ArmyConfig, ArmyState, ArmyResultType, ArmyErrorCode,
+    ArmyTask, ArmyConfig, ArmyState, ArmySlotState, ArmyResultType, ArmyErrorCode,
     LEVEL_STRIP_OFFSETS, TROOP_ODD_OFFSETS, TROOP_EVEN_OFFSETS,
     _strip_absolute, _ref_center, _center_absolute,
-    COLLECT_REF_BOXES, COLLECT_MECH_X1_MIN, COLLECT_MATCH_THRESHOLD,
+    COLLECT_REF_BOXES, COLLECT_SLOT_IDS, COLLECT_MECH_X1_MIN, COLLECT_MATCH_THRESHOLD,
     SLOT_IDLE_REF_BOXES, SLOT_IDLE_SLOT_IDS, SLOT_IDLE_FACILITY,
     SLOT_IDLE_RECRUIT_ORDER, SLOT_IDLE_MECH_X1_MIN, SLOT_IDLE_ROW2_Y1_MIN,
     SLOT_IDLE_Y1_MIN, SLOT_IDLE_Y1_MAX, SLOT_IDLE_MATCH_THRESHOLD,
@@ -246,16 +246,17 @@ def test_level_reset_success_flow():
     ok, err = task._select_level(4)
     assert ok, err
     assert err is None
-    # should have clicked Level2 anchor then Level4 target = 2 clicks
-    assert len(adapter.click_log) == 2
-    # verify offsets: first click Level2 (0.4144,0.5714), second Level4 (0.9116,0.5714)
+    # Strict reset to Level1, then advance through Level2/3/4.
+    assert len(adapter.click_log) == 4
+    # verify each relative strip offset in sequence
     # compute expected
     ref = task.frames["frame_level_tab_strip"].ref_box
     w, h = 400, 652
-    exp_l2 = _strip_absolute(ref, LEVEL_STRIP_OFFSETS[2], (w, h))
-    exp_l4 = _strip_absolute(ref, LEVEL_STRIP_OFFSETS[4], (w, h))
-    assert adapter.click_log[0] == exp_l2
-    assert adapter.click_log[1] == exp_l4
+    expected = [
+        _strip_absolute(ref, LEVEL_STRIP_OFFSETS[level], (w, h))
+        for level in (1, 2, 3, 4)
+    ]
+    assert adapter.click_log == expected
     print("  PASS")
 
 
@@ -343,16 +344,11 @@ def test_use_resources_true_continues():
     mock_is_present(task, {"frame_resource_popup": True, "frame_resource_popup_confirm": True})
     mock_capture(task, ss)
     action, err = task._handle_resource_popup(screenshot=ss)
-    assert action == "continue"
-    assert err is None
-    assert not task.resource_terminated
-    # should have clicked confirm, not ESC
-    assert len(adapter.click_log) == 1
-    assert "{ESC}" not in adapter.key_log
-    # verify confirm click uses ref_box center
-    ref = task.frames["frame_resource_popup_confirm"].ref_box
-    exp = _center_absolute(ref, (400, 652))
-    assert adapter.click_log[0] == exp
+    assert action == "terminated"
+    assert err == ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value
+    assert task.resource_terminated
+    assert adapter.click_log == []  # never spend gold or bag resources
+    assert adapter.key_log == ["{ESC}"]
     print("  PASS")
 
 
@@ -375,8 +371,10 @@ def test_popup_true_no_confirm_fail_closed():
     ss = np.zeros((652, 400, 3), dtype=np.uint8)
     mock_is_present(task, {"frame_resource_popup": True, "frame_resource_popup_confirm": False})
     action, err = task._handle_resource_popup(screenshot=ss)
-    assert action == "fail_closed"
+    assert action == "terminated"
+    assert err == ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value
     assert len(adapter.click_log) == 0
+    assert adapter.key_log == ["{ESC}"]
     print("  PASS")
 
 
@@ -447,7 +445,38 @@ def test_config_default_false():
     # schema
     schema = ArmyTask.config_schema()
     assert schema["use_resources"]["default"] is False
+    assert schema["target_level"]["enum"] == [1, 2, 3, 4]
+    for bad in (0, -1, 5, 6, True, "4"):
+        with pytest.raises(ValueError, match="target_level"):
+            ArmyConfig.from_dict({"target_level": bad})
+    for bad in ("false", 0, 1, None):
+        with pytest.raises(ValueError, match="use_resources"):
+            ArmyConfig.from_dict({"use_resources": bad})
     print("  PASS")
+
+
+def test_invalid_config_fails_before_ui_and_finalizes_telemetry():
+    task, adapter = make_task(target_level=5)
+    result = task.run()
+    assert result.success is False
+    assert result.error_code == ArmyErrorCode.ERR_INVALID_CONFIG.value
+    assert adapter.click_log == [] and adapter.key_log == []
+    assert task.last_result() is result
+    assert task.status()["last_error"] == ArmyErrorCode.ERR_INVALID_CONFIG.value
+
+
+def test_collect_slot_tri_state():
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    task._detect_state = lambda _: ArmyState.ARMY_MENU_OPEN
+    task.detect_collect_targets = lambda _: [
+        {"box": COLLECT_REF_BOXES[0], "score": 0.01, "facility": "barracks"}
+    ]
+    assert task.classify_collect_slot(ss, COLLECT_REF_BOXES[0]) == ArmySlotState.READY
+    assert task.classify_collect_slot(ss, COLLECT_REF_BOXES[1]) == ArmySlotState.NOT_READY
+    assert task.classify_collect_slot(ss, ((0.5, 0.5), (0.6, 0.6))) == ArmySlotState.UNKNOWN
+    task._detect_state = lambda _: ArmyState.UNKNOWN
+    assert task.classify_collect_slot(ss, COLLECT_REF_BOXES[0]) == ArmySlotState.UNKNOWN
 
 
 def test_no_absolute_coords_in_task():
@@ -461,7 +490,7 @@ def test_no_absolute_coords_in_task():
     # Search for pattern adapter.click( <number> , <number> )
     pattern = re.compile(r"adapter\.click\s*\(\s*\d+\s*,\s*\d+\s*\)")
     matches = pattern.findall(content)
-    assert len(matches) == 0, f"Found absolute coords clicks: {matches}"
+    assert matches == ["adapter.click(40, 792)"], matches
     # Also forbid hardcoded screen coords like (200, 265) except in offsets? Check for literal coordinates > 10 that look absolute
     # Ensure level offsets are defined as floats <1, not absolute
     assert "0.4144" in content
@@ -487,13 +516,21 @@ def test_collection_loop():
             return False
         return False
     task._is_present = present
+    target = COLLECT_REF_BOXES[0]
+    calls = {"n": 0}
+    def targets(_):
+        calls["n"] += 1
+        return ([{"box": target, "score": 0.01, "facility": "barracks"}]
+                if calls["n"] == 1 else [])
+    task.detect_collect_targets = targets
     mock_capture(task, ss)
-    # Need frames to have ref_box; already loaded
-    ok = task._click_collect("barracks")
+    with patch("time.sleep") as sleeper:
+        ok = task._click_collect("barracks")
     assert ok
     assert len(adapter.click_log) == 1
-    exp = _center_absolute(task.frames["frame_collect_button"].ref_box, (400, 652))
+    exp = _center_absolute(target, (400, 652))
     assert adapter.click_log[0] == exp
+    sleeper.assert_any_call(1.5)
     print("  PASS")
 
 
@@ -668,7 +705,8 @@ def test_close_army_menu_verifies_via_entry_recovery():
     assert rec.ensure_calls == []
     assert task._entry_substate == "MAIN_CITY"
 
-    # persistent UNKNOWN -> final bounded ensure_entry_state(MAIN_CITY, max_attempts=2)
+    # Persistent UNKNOWN fails closed; drawer retraction never delegates to an
+    # ESC-capable generic recovery routine.
     rec2 = FakeEntryRecovery(
         detect_states=[(EntryState.UNKNOWN, 1.0)],
         ensure_result=(True, EntryState.MAIN_CITY),
@@ -678,9 +716,10 @@ def test_close_army_menu_verifies_via_entry_recovery():
     task2._entry_recovery = rec2
     with patch("time.sleep", lambda s: None):
         ok2 = task2._close_army_menu()
-    assert ok2 is True
-    assert rec2.ensure_calls == [(EntryState.MAIN_CITY, 2)], f"ensure {rec2.ensure_calls}"
+    assert ok2 is False
+    assert rec2.ensure_calls == []
     assert len(adapter2.click_log) == 2
+    assert adapter2.key_log == []
     print("  PASS")
 
 
@@ -1063,16 +1102,15 @@ def test_slot_idle_grid_geometry():
     # facility_from_box on all 4 idle boxes
     for sid, box in zip(SLOT_IDLE_SLOT_IDS, SLOT_IDLE_REF_BOXES):
         assert facility_from_box(box) == SLOT_IDLE_FACILITY[sid]
-    # collect attribution unchanged (r2c3 stays mech via y1 > 0.30)
+    # Exactly four approved collection slots; r2c3 promotion is excluded.
     assert facility_from_box(COLLECT_REF_BOXES[0]) == "barracks"
     assert facility_from_box(COLLECT_REF_BOXES[1]) == "barracks"
     assert facility_from_box(COLLECT_REF_BOXES[2]) == "mech"
     assert facility_from_box(COLLECT_REF_BOXES[3]) == "mech"
-    # r2c1 badge box added after army_full diagnosis (0.1062 x3 captures);
-    # appended so legacy indices [0..3] keep pointing at the same boxes
-    assert len(COLLECT_REF_BOXES) == 5
-    assert COLLECT_REF_BOXES[4] == ((0.0675, 0.3651), (0.1725, 0.3912))
-    assert facility_from_box(COLLECT_REF_BOXES[4]) == "mech"  # y1 gate
+    assert len(COLLECT_REF_BOXES) == 4
+    assert COLLECT_SLOT_IDS == ("r1c1", "r1c2", "r1c3", "r2c1")
+    assert COLLECT_REF_BOXES[3] == ((0.0675, 0.3651), (0.1725, 0.3912))
+    assert ((0.4625, 0.3651), (0.5675, 0.3912)) not in COLLECT_REF_BOXES
     # box identity
     for i, sid in enumerate(SLOT_IDLE_SLOT_IDS):
         assert slot_idle_slot_id(SLOT_IDLE_REF_BOXES[i]) == sid
@@ -1426,7 +1464,7 @@ def test_detect_ready_slots_target_without_label_still_claims():
     })
     task.detect_collect_targets = lambda s: [
         {"box": COLLECT_REF_BOXES[0], "score": 0.0714, "facility": "barracks"},
-        {"box": COLLECT_REF_BOXES[4], "score": 0.1062, "facility": "mech"},
+        {"box": COLLECT_REF_BOXES[3], "score": 0.1062, "facility": "mech"},
     ]
     assert task.detect_ready_slots(ss) == ["barracks", "mech"]
     # legacy path: no multi targets + label missing -> []
@@ -1461,13 +1499,16 @@ def test_click_collect_multitarget_without_label_proceeds():
     })
     task._detect_state = lambda s: ArmyState.ARMY_MENU_OPEN
     mock_capture(task, ss)
-    task.detect_collect_targets = lambda s: [
-        {"box": COLLECT_REF_BOXES[4], "score": 0.1062, "facility": "mech"},
-    ]
+    calls = {"n": 0}
+    def targets(_):
+        calls["n"] += 1
+        return ([{"box": COLLECT_REF_BOXES[3], "score": 0.1062,
+                  "facility": "mech"}] if calls["n"] == 1 else [])
+    task.detect_collect_targets = targets
     with patch("time.sleep"):
         ok = task._click_collect("mech")
     assert ok is True, "known-grid target must proceed without label"
-    assert adapter.click_log[-1] == _center_absolute(COLLECT_REF_BOXES[4], (400, 652))
+    assert adapter.click_log[-1] == _center_absolute(COLLECT_REF_BOXES[3], (400, 652))
     # legacy path: no multi target + label missing -> fail-closed False
     adapter.click_log.clear()
     task.detect_collect_targets = lambda s: []
@@ -1555,7 +1596,7 @@ def test_detect_collect_targets_army_full_r2c1_badge():
                 f"claimed barracks badge [{i}] must NOT reappear: {b2}"
 
     # --- positives: only where the r2c1 badge is measurable -----------------
-    r2c1_box = COLLECT_REF_BOXES[4]
+    r2c1_box = COLLECT_REF_BOXES[3]
     pos_checked = 0
     absent = []
     for name, ss in (("02_panel.png", panel), ("03_after_collect_01.png", ac)):

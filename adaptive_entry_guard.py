@@ -66,6 +66,39 @@ class AdaptiveSimpleFrame(SimpleFrame):
     def _crop_region(self, screenshot) -> Optional[np.ndarray]:
         """Crop ref_box region and resize to pattern size (same logic as SimpleFrame.detect)."""
         h, w = screenshot.shape[:2]
+
+        # The physical-phone viewport is 400x844 rather than the 400x652
+        # calibration canvas.  The Main City island icon remains bottom-left,
+        # but Samsung's tall aspect layout places the 30x20 landmark a few
+        # pixels below the purely proportional ref_box.  Search only a tight
+        # +/-16 px vertical band at that governed landmark; this is detection
+        # evidence, never a click target.  Other frames and 400x652 captures
+        # retain the exact legacy crop behavior below.
+        if self.name == "main_city_map_menu" and h > 700:
+            ph, pw = self.pattern.shape[:2]
+            expected_y1 = int(self.ref_box[0][1] * h)
+            expected_y2 = int(self.ref_box[1][1] * h)
+            roi_x1 = max(0, int(self.ref_box[0][0] * w) - 2)
+            roi_x2 = min(w, int(self.ref_box[1][0] * w) + 2)
+            roi_y1 = max(0, expected_y1 - 16)
+            roi_y2 = min(h, expected_y2 + 16)
+            roi = screenshot[roi_y1:roi_y2, roi_x1:roi_x2]
+            if roi.shape[0] >= ph and roi.shape[1] >= pw:
+                candidates = [self.pattern]
+                if self._pattern_swapped is not None:
+                    candidates.append(self._pattern_swapped)
+                best_score = 1.0
+                best_loc = None
+                for candidate in candidates:
+                    result = cv2.matchTemplate(roi, candidate, cv2.TM_SQDIFF_NORMED)
+                    score, _, location, _ = cv2.minMaxLoc(result)
+                    if score < best_score:
+                        best_score = float(score)
+                        best_loc = location
+                if best_loc is not None:
+                    x, y = best_loc
+                    return roi[y:y + ph, x:x + pw]
+
         ref_x1 = max(0, min(int(self.ref_box[0][0] * w), w - 1))
         ref_y1 = max(0, min(int(self.ref_box[0][1] * h), h - 1))
         ref_x2 = max(ref_x1 + 1, min(int(self.ref_box[1][0] * w), w))

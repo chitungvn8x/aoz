@@ -1,0 +1,473 @@
+{
+  "device": "Phone 07",
+  "model": "Samsung Galaxy S10+ (SM-G975U1)",
+  "account": "Peach",
+  "serial": "R58M3717TZZ",
+  "status": "PASS",
+  "generated_at_utc": "2026-11-11T02:53:07.188665+00:00",
+  "events": [
+    {
+      "sequence": 1,
+      "timestamp_utc": "2026-11-11T02:50:43.661455+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        21,
+        373
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        57,
+        1007
+      ],
+      "callers": [
+        "_click_strip_offset",
+        "_open_army_menu",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 2,
+      "timestamp_utc": "2026-11-11T02:50:55.977556+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        51,
+        274
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        138,
+        740
+      ],
+      "callers": [
+        "_click_slot_idle",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 3,
+      "timestamp_utc": "2026-11-11T02:51:00.626401+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        73,
+        58
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        197,
+        157
+      ],
+      "callers": [
+        "_click_strip_offset",
+        "_select_level",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 4,
+      "timestamp_utc": "2026-11-11T02:51:05.142143+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        167,
+        656
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        451,
+        1771
+      ],
+      "callers": [
+        "_click_strip_offset",
+        "_select_troop_type",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 5,
+      "timestamp_utc": "2026-11-11T02:51:07.851746+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        299,
+        817
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        807,
+        2206
+      ],
+      "callers": [
+        "click_center",
+        "_click_frame_center",
+        "_click_recruit",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 6,
+      "timestamp_utc": "2026-11-11T02:51:12.695925+00:00",
+      "action": "back",
+      "permitted": true,
+      "source": "send_key",
+      "detected_state": "ARMY_DETAIL_OPEN"
+    },
+    {
+      "sequence": 7,
+      "timestamp_utc": "2026-11-11T02:51:24.513838+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        137,
+        274
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        370,
+        740
+      ],
+      "callers": [
+        "_click_slot_idle",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 8,
+      "timestamp_utc": "2026-11-11T02:51:30.077534+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        73,
+        58
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        197,
+        157
+      ],
+      "callers": [
+        "_click_strip_offset",
+        "_select_level",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 9,
+      "timestamp_utc": "2026-11-11T02:51:35.449148+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        167,
+        656
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        451,
+        1771
+      ],
+      "callers": [
+        "_click_strip_offset",
+        "_select_troop_type",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 10,
+      "timestamp_utc": "2026-11-11T02:51:38.222104+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        299,
+        817
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        807,
+        2206
+      ],
+      "callers": [
+        "click_center",
+        "_click_frame_center",
+        "_click_recruit",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 11,
+      "timestamp_utc": "2026-11-11T02:51:43.611127+00:00",
+      "action": "back",
+      "permitted": true,
+      "source": "send_key",
+      "detected_state": "ARMY_DETAIL_OPEN"
+    },
+    {
+      "sequence": 12,
+      "timestamp_utc": "2026-11-11T02:51:55.515916+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        221,
+        274
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        597,
+        740
+      ],
+      "callers": [
+        "_click_slot_idle",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 13,
+      "timestamp_utc": "2026-11-11T02:52:01.457501+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        73,
+        58
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        197,
+        157
+      ],
+      "callers": [
+        "_click_strip_offset",
+        "_select_level",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 14,
+      "timestamp_utc": "2026-11-11T02:52:06.109712+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        167,
+        656
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        451,
+        1771
+      ],
+      "callers": [
+        "_click_strip_offset",
+        "_select_troop_type",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 15,
+      "timestamp_utc": "2026-11-11T02:52:08.857009+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        299,
+        817
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        807,
+        2206
+      ],
+      "callers": [
+        "click_center",
+        "_click_frame_center",
+        "_click_recruit",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 16,
+      "timestamp_utc": "2026-11-11T02:52:14.615864+00:00",
+      "action": "back",
+      "permitted": true,
+      "source": "send_key",
+      "detected_state": "ARMY_DETAIL_OPEN"
+    },
+    {
+      "sequence": 17,
+      "timestamp_utc": "2026-11-11T02:52:22.307527+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        40,
+        792
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        108,
+        2138
+      ],
+      "callers": [
+        "_close_army_menu",
+        "run_recruitment",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 18,
+      "timestamp_utc": "2026-11-11T02:52:31.399903+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        21,
+        373
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        57,
+        1007
+      ],
+      "callers": [
+        "_click_strip_offset",
+        "_open_army_menu",
+        "run_collection",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 19,
+      "timestamp_utc": "2026-11-11T02:52:44.141759+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        52,
+        355
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        140,
+        958
+      ],
+      "callers": [
+        "_click_collect",
+        "run_collection",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 20,
+      "timestamp_utc": "2026-11-11T02:52:57.839379+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        40,
+        792
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        108,
+        2138
+      ],
+      "callers": [
+        "_close_army_menu",
+        "run_collection",
+        "run",
+        "main",
+        "<module>"
+      ]
+    }
+  ]
+}

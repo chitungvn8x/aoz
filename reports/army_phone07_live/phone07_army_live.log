@@ -1,0 +1,34 @@
+[2026-11-11T02:50:25.407097+00:00] ArmyTask Phone 07 acceptance started
+[PhoneFarmAdapter] Dang tim kiem thiet bi R58M3717TZZ tren cac port [5037, 5038]...
+[PhoneFarmAdapter] [OK] Tim thay R58M3717TZZ tren port 5037 (status: device).
+[PhoneFarmAdapter] Ket noi thanh cong R58M3717TZZ: raw=1080x2280, norm=400x844, scale=0.370370
+[Preflight] foreground verified: mResumedActivity: ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223} | mCurrentFocus=Window{c49d46a u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223}
+[Preflight] Army screen state=ENTRY
+[Evidence] BEFORE sha256=9346e88d5e98a4e22ea4aa5ff962db48dc9337ef5d392c87784c465125afab34
+[Preflight] initial state=MAIN_CITY score=0.126333
+[PhoneFarmAdapter] CLICK norm=(21, 373) -> device=(57, 1007) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(51, 274) -> device=(138, 740) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(73, 58) -> device=(197, 157) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(167, 656) -> device=(451, 1771) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(299, 817) -> device=(807, 2206) [scale=0.3704]
+[PhoneFarmAdapter] KEYEVENT keycode=4
+[PhoneFarmAdapter] CLICK norm=(137, 274) -> device=(370, 740) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(73, 58) -> device=(197, 157) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(167, 656) -> device=(451, 1771) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(299, 817) -> device=(807, 2206) [scale=0.3704]
+[PhoneFarmAdapter] KEYEVENT keycode=4
+[PhoneFarmAdapter] CLICK norm=(221, 274) -> device=(597, 740) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(73, 58) -> device=(197, 157) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(167, 656) -> device=(451, 1771) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(299, 817) -> device=(807, 2206) [scale=0.3704]
+[PhoneFarmAdapter] KEYEVENT keycode=4
+[PhoneFarmAdapter] CLICK norm=(40, 792) -> device=(108, 2138) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(21, 373) -> device=(57, 1007) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(52, 355) -> device=(140, 958) [scale=0.3704]
+[PhoneFarmAdapter] CLICK norm=(40, 792) -> device=(108, 2138) [scale=0.3704]
+[Result] {"success": true, "result_type": "SUCCESS", "recruited_count": 3, "collected_count": 1, "resource_terminated": false, "training_slots": [{"facility": "barracks", "level": 1, "slot": 1}, {"facility": "barracks", "level": 1, "slot": 1}, {"facility": "mech", "level": 1, "slot": 1}], "summary": "Recruited 3, Collected 1", "error_code": null}
+[Evidence] AFTER sha256=566c50b8b89f744d9db5d62da2902f5e002bccfa6882c798cb5135efa8874829
+[Postcondition] army_state=ENTRY entry_state=MAIN_CITY score=0.126328
+[Artifacts] trace=D:\Automation AI Tool\AOZ_MIMO_ARMY\reports\army_phone07_live\phone07_army_click_trace.json
+[Artifacts] report=D:\Automation AI Tool\AOZ_MIMO_ARMY\reports\army_phone07_live\phone07_army_acceptance.md
+[Complete] status=PASS exit_code=0
