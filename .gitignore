@@ -7,3 +7,12 @@ __pycache__/
 .idea/
 debug/
 
+# Local secrets, runtime storage, databases, and generated reports
+*.enc
+data/
+*.log
+.env
+*.sqlite3
+*.db
+reports/*/*.png
+
