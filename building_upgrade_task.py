@@ -137,6 +137,15 @@ BUILDING_KEY_ALIASES: Dict[str, str] = {
 }
 
 
+# Canonical keys; legacy names (including SCIENCE_CENTER) resolve via aliases.
+UNIQUE_BUILDING_KEYS = frozenset({
+    BuildingType.MAIN_HALL.value, BuildingType.CITY_WALL.value,
+    BuildingType.ACADEMY.value, BuildingType.DEPOT.value,
+    BuildingType.EMBASSY.value, BuildingType.GARAGE.value,
+    BuildingType.RECON_CENTER.value, BuildingType.DISPATCH_CENTER.value,
+})
+
+
 class BuildingUpgradeState(str, Enum):
     UNKNOWN = "UNKNOWN"
     MAIN_CITY_VERIFY = "MAIN_CITY_VERIFY"
@@ -168,13 +177,18 @@ class BuildingUpgradeResult(str, Enum):
     DEPENDENCY_LOOP_DETECTED = "DEPENDENCY_LOOP_DETECTED"
     ENTRY_STATE_INVALID = "ENTRY_STATE_INVALID"
     NAVIGATION_REFERENCE_LOST = "NAVIGATION_REFERENCE_LOST"
-    MAIN_ZONE_RESET_FAILED = "MAIN_ZONE_RESET_FAILED"
+    RESET_TO_MAIN_ZONE_FAILED = "RESET_TO_MAIN_ZONE_FAILED"
+    MAIN_ZONE_RESET_FAILED = "RESET_TO_MAIN_ZONE_FAILED"
     MAIN_ZONE_REFERENCE_NOT_FOUND = "MAIN_ZONE_REFERENCE_NOT_FOUND"
     POPUP_DISMISS_FAILED = "POPUP_DISMISS_FAILED"
     UNKNOWN_POPUP = "UNKNOWN_POPUP"
     SCREEN_TRANSITION_TIMEOUT = "SCREEN_TRANSITION_TIMEOUT"
-    QUEUE_VERIFICATION_FAILED = "QUEUE_VERIFICATION_FAILED"
+    UPGRADE_NOT_CONFIRMED = "UPGRADE_NOT_CONFIRMED"
+    QUEUE_VERIFICATION_FAILED = "UPGRADE_NOT_CONFIRMED"
+    UP_MENU_NOT_OPENED = "UP_MENU_NOT_OPENED"
+    PANEL_NOT_OPENED = "PANEL_NOT_OPENED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
+    DEPENDENCY_APPROVAL_REQUIRED = "DEPENDENCY_APPROVAL_REQUIRED"
     CANCELLED = "CANCELLED"
 
 
@@ -199,7 +213,17 @@ class BuildingUpgradeErrorCode(str, Enum):
     ERR_CANCELLED = "ERR_CANCELLED"
 
 
+class BuildingUpgradeEventType(str, Enum):
+    """Stable ADR-0005 event names exposed to application integrations."""
+
+    STATE_CHANGED = "STATE_CHANGED"
+    PROGRESS_UPDATED = "PROGRESS_UPDATED"
+    ERROR = "ERROR"
+    COMPLETED = "COMPLETED"
+
+
 _RESULT_TO_ERROR: Dict[BuildingUpgradeResult, Tuple[Optional[str], Optional[bool], Optional[str]]] = {
+    BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED: (None, False, "Await explicit dependency upgrade approval"),
     BuildingUpgradeResult.SUCCESS: (None, None, None),
     BuildingUpgradeResult.QUEUE_BUSY: (BuildingUpgradeErrorCode.ERR_QUEUE_BUSY.value, False, "Wait for active upgrade to complete"),
     BuildingUpgradeResult.NOT_FOUND: (BuildingUpgradeErrorCode.ERR_TARGET_NOT_FOUND.value, True, "Check city layout or adjust scan parameters"),
@@ -222,6 +246,46 @@ _RESULT_TO_ERROR: Dict[BuildingUpgradeResult, Tuple[Optional[str], Optional[bool
 }
 
 
+_CANONICAL_RESULT_CODES: Dict[BuildingUpgradeResult, Optional[str]] = {
+    BuildingUpgradeResult.SUCCESS: None,
+    BuildingUpgradeResult.QUEUE_BUSY: "ERR_QUEUE_BUSY",
+    BuildingUpgradeResult.BLOCKED_BY_CITY_HALL: "ERR_MAIN_HALL_REQUIRED",
+    BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED: "ERR_DEPENDENCY_APPROVAL_REQUIRED",
+    BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED: "ERR_DEPENDENCY_CYCLE",
+    BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED: "ERR_DEPENDENCY_CYCLE",
+    BuildingUpgradeResult.INSUFFICIENT_RESOURCES: "ERR_INSUFFICIENT_RESOURCES",
+    BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED: "ERR_GOLD_FORBIDDEN",
+    BuildingUpgradeResult.ENTRY_STATE_INVALID: "ERR_ENTRY_STATE_INVALID",
+    BuildingUpgradeResult.UNKNOWN_POPUP: "ERR_UNKNOWN_POPUP",
+    BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED: "ERR_ZONE00_RESET_FAILED",
+    BuildingUpgradeResult.MAIN_ZONE_REFERENCE_NOT_FOUND: "ERR_ZONE00_RESET_FAILED",
+    BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST: "ERR_NAVIGATION_REFERENCE_LOST",
+    BuildingUpgradeResult.NOT_FOUND: "ERR_BUILDING_NOT_FOUND",
+    BuildingUpgradeResult.UP_MENU_NOT_OPENED: "ERR_UP_MENU_NOT_OPENED",
+    BuildingUpgradeResult.PANEL_NOT_OPENED: "ERR_PANEL_NOT_OPENED",
+    BuildingUpgradeResult.UPGRADE_NOT_CONFIRMED: "ERR_UPGRADE_NOT_CONFIRMED",
+}
+
+
+def get_error_code_for_result(
+    result: BuildingUpgradeResult,
+    technical_error_code: Optional[str] = None,
+) -> Optional[str]:
+    """Return the stable public diagnostic code for a domain result."""
+    if result is BuildingUpgradeResult.TECHNICAL_FAILURE:
+        return technical_error_code or "ERR_TECHNICAL_FAILURE"
+    return _CANONICAL_RESULT_CODES.get(result, f"ERR_{result.name}")
+
+
+SAFE_STOP_RESULTS = frozenset({
+    BuildingUpgradeResult.QUEUE_BUSY,
+    BuildingUpgradeResult.BLOCKED_BY_CITY_HALL,
+    BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED,
+    BuildingUpgradeResult.INSUFFICIENT_RESOURCES,
+    BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED,
+})
+
+
 @dataclass
 class BuildingUpgradeConfig:
     target_building: str = BuildingType.MAIN_HALL.value
@@ -238,6 +302,11 @@ class BuildingUpgradeConfig:
     screenshot_dir: Optional[str] = None
     landmark_dir: str = os.path.join("screenshots", "building_upgrade")
     zones_config_path: str = os.path.join("config", "building_zones.json")
+    ClickDelay: float = 0.8
+    stabilize_delay: float = 0.8
+    enforce_zone00_reset_on_entry: bool = True
+    force_entry_zone00_reset: bool = False
+    dependency_policy: str = "STOP_AT_DEPENDENCY"
 
 
 @dataclass
@@ -270,8 +339,14 @@ class LandmarkStore:
     """Loads and caches (PNG, Pickle) pairs for building upgrade UI elements."""
 
     def __init__(self, base_dir: str = os.path.join("screenshots", "building_upgrade")):
+        if not os.path.isabs(base_dir) and not os.path.exists(base_dir):
+            module_relative = os.path.join(os.path.dirname(os.path.abspath(__file__)), base_dir)
+            if os.path.exists(module_relative):
+                base_dir = module_relative
         self.base_dir = base_dir
         self._cache: Dict[str, Tuple[Optional[np.ndarray], Optional[Dict[str, Any]]]] = {}
+        # Public injection point used by deterministic/offline tests.
+        self.ref_boxes: Dict[str, Tuple[Tuple[float, float], Tuple[float, float]]] = {}
 
     def get(self, name: str) -> Tuple[Optional[np.ndarray], Optional[Dict[str, Any]]]:
         stem = name.replace(".png", "").replace(".pickle", "")
@@ -319,6 +394,8 @@ class LandmarkStore:
         return img
 
     def get_ref_box(self, name: str) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+        if name in self.ref_boxes:
+            return self.ref_boxes[name]
         _, data = self.get(name)
         if isinstance(data, dict):
             if "ref_box" in data:
@@ -379,11 +456,16 @@ class ZoneNavigator:
     ):
         self.adapter = adapter
         self.store = landmark_store
+        if not os.path.isabs(zones_config_path) and not os.path.exists(zones_config_path):
+            module_relative = os.path.join(os.path.dirname(os.path.abspath(__file__)), zones_config_path)
+            if os.path.exists(module_relative):
+                zones_config_path = module_relative
         self.zones_config_path = zones_config_path
         self.sleep_fn = sleep_fn
         self.zones: Dict[str, ZoneInfo] = {}
         self.building_to_zones: Dict[str, List[str]] = {}
         self.current_zone_id: Optional[str] = None
+        self.camera_zone_state: str = "UNKNOWN_ZONE"
         self._load_zones_config()
 
     def _load_zones_config(self) -> None:
@@ -531,6 +613,9 @@ class ZoneNavigator:
         for step in zinfo.swipe_sequence:
             self.execute_swipe_step(step, viewport_w, viewport_h)
 
+        if zinfo.swipe_sequence:
+            self.camera_zone_state = "UNKNOWN_ZONE"
+
         self.current_zone_id = zone_id
         return True
 
@@ -617,6 +702,11 @@ class CityScanner:
     finding a valid target candidate.
     """
 
+    DEFAULT_BUILDING_THRESHOLDS: Dict[str, float] = {
+        "building_academy": 0.55,
+        "building_science_center": 0.55,
+    }
+
     DEFAULT_RESOURCE_THRESHOLDS: Dict[str, float] = {
         "building_medic_station": 0.52,
         "building_farm": 0.50,
@@ -679,6 +769,8 @@ class CityScanner:
         btype = building_type or self.target_building
         if self.type_thresholds and btype in self.type_thresholds:
             return self.type_thresholds[btype]
+        if btype in self.DEFAULT_BUILDING_THRESHOLDS:
+            return self.DEFAULT_BUILDING_THRESHOLDS[btype]
         if getattr(self, "use_resource_thresholds", False) and btype in self.DEFAULT_RESOURCE_THRESHOLDS:
             return self.DEFAULT_RESOURCE_THRESHOLDS[btype]
         return self.match_threshold
@@ -1175,6 +1267,7 @@ class BuildingUpgradeTask:
         self.on_event = on_event
 
         self.store = LandmarkStore(self.config.landmark_dir)
+        self.landmarks = self.store
         self.navigator = ZoneNavigator(
             adapter=self.adapter,
             landmark_store=self.store,
@@ -1227,6 +1320,7 @@ class BuildingUpgradeTask:
         self._progress_pct: float = 0.0
         self._last_result: Optional[BuildingUpgradeTaskResult] = None
         self._error_code: Optional[str] = None
+        self.last_error_code: Optional[str] = None
         self._recoverable: Optional[bool] = None
         self._recovery_action: Optional[str] = None
 
@@ -1234,12 +1328,14 @@ class BuildingUpgradeTask:
         self._upgraded_building: Optional[str] = None
         self._dependency_depth: int = 0
         self._dependency_chain: List[str] = []
+        self._zone00_verified: bool = False
         self._help_sent: Optional[bool] = None
         self._help_status: Optional[str] = None
         self._upgraded_building_norm: Optional[Tuple[float, float]] = None
         self._upgraded_zone_id: Optional[str] = None
         self._rejected_candidates: List[CandidateBuilding] = []
         self.upgrades_started_count: int = 0
+        self._resource_replenish_confirmed: bool = False
         self.max_upgrade_started: int = getattr(self.config, "max_upgrade_started", 1)
 
     # -- Configuration Schema Reflection --------------------------------------
@@ -1285,6 +1381,12 @@ class BuildingUpgradeTask:
 
     def is_running(self) -> bool:
         return self._is_running
+
+    def cancel(self) -> None:
+        """Request cooperative cancellation at the next guarded state boundary."""
+        self._cancelled = True
+        if self._is_running:
+            self._set_lifecycle("CANCELLED", "CMD_CANCEL", reason="Cancellation requested by caller")
 
     def last_result(self) -> Optional[BuildingUpgradeTaskResult]:
         return self._last_result
@@ -1359,11 +1461,12 @@ class BuildingUpgradeTask:
                 "reason": reason,
             }
         )
-        self._emit_event("STATE_CHANGED", scope="LIFECYCLE", from_state=old_state, to_state=new_state, trigger=trigger, reason=reason)
+        self._emit_event(BuildingUpgradeEventType.STATE_CHANGED, scope="LIFECYCLE", from_state=old_state, to_state=new_state, trigger=trigger, reason=reason)
         return True
 
-    def _emit_event(self, event_type: str, **payload: Any) -> None:
-        event = {"event_type": event_type, "timestamp": time.time()}
+    def _emit_event(self, event_type: Any, **payload: Any) -> None:
+        event_name = event_type.value if isinstance(event_type, BuildingUpgradeEventType) else str(event_type)
+        event = {"event_type": event_name, "timestamp": time.time()}
         event.update(payload)
         self.events.append(event)
         if len(self.events) > 200:
@@ -1378,7 +1481,7 @@ class BuildingUpgradeTask:
         old_state = self._state
         self._state = new_state
         if old_state != new_state:
-            self._emit_event("STATE_CHANGED", scope="DOMAIN", from_state=old_state.value, to_state=new_state.value)
+            self._emit_event(BuildingUpgradeEventType.STATE_CHANGED, scope="DOMAIN", from_state=old_state.value, to_state=new_state.value)
             if self.on_state_change is not None:
                 try:
                     self.on_state_change(old_state, new_state)
@@ -1393,7 +1496,7 @@ class BuildingUpgradeTask:
                 self.on_progress(step, message)
             except Exception as e:
                 logger.warning("on_progress callback error: %s", e)
-        self._emit_event("PROGRESS_UPDATED", percentage=self._progress_pct, operation=step, message=message)
+        self._emit_event(BuildingUpgradeEventType.PROGRESS_UPDATED, percentage=self._progress_pct, operation=step, message=message)
 
     def _check_cancellation(self, cancel_token=None) -> bool:
         if self._cancelled:
@@ -1423,6 +1526,29 @@ class BuildingUpgradeTask:
         if frame is not None:
             self._last_screen = frame
         return frame
+
+    def _mark_zone00_verified(self, verified: bool, state: Optional[str] = None) -> None:
+        """Synchronize task and navigator camera provenance."""
+        self._zone00_verified = bool(verified)
+        if verified:
+            self.navigator.camera_zone_state = "VERIFIED_ZONE_00"
+            self.navigator.current_zone_id = "ZONE_00_MAIN"
+        else:
+            self.navigator.camera_zone_state = state or "UNKNOWN_ZONE"
+
+    def get_error_code_for_result(self, result: BuildingUpgradeResult) -> Optional[str]:
+        return get_error_code_for_result(result, self.last_error_code)
+
+    @staticmethod
+    def _analyze_visual_context(screen: Optional[np.ndarray]) -> Tuple[str, float]:
+        if screen is None or screen.size == 0:
+            return "EMPTY", 0.0
+        h, w = screen.shape[:2]
+        edge = np.concatenate((screen[int(.25*h):int(.75*h), :min(20, w)].ravel(),
+                               screen[int(.25*h):int(.75*h), max(0, w-20):].ravel()))
+        edge_mean = float(edge.mean()) if edge.size else 0.0
+        zero_ratio = float(np.mean(np.all(screen == 0, axis=2)))
+        return ("SYNTHETIC_CANVAS" if edge_mean < 1.0 or zero_ratio >= .75 else "REAL_FRAME", edge_mean)
 
     def _match_landmark(
         self,
@@ -1515,6 +1641,14 @@ class BuildingUpgradeTask:
         py = int(norm_y * sh)
 
         try:
+            # ADB-capable adapters should remain headless and must not fall back
+            # to desktop-window coordinates.  The capability check is dynamic
+            # so legacy LDPlayer adapters keep their established click contract.
+            android_tap = getattr(self.adapter, "android_tap", None)
+            resolve_serial = getattr(self.adapter, "_resolve_serial", None)
+            if callable(android_tap) and callable(resolve_serial) and resolve_serial():
+                android_tap(px, py)
+                return True
             self.adapter.click(px, py)
             return True
         except Exception as e:
@@ -1524,6 +1658,27 @@ class BuildingUpgradeTask:
     def _press_esc(self) -> bool:
         if self.adapter is None:
             return False
+
+        # Drawer Retraction Rule: ESC is forbidden on a verified clean Main
+        # City frame because it can open the exit-game flow.  Only a
+        # template-confirmed panel/resource overlay authorizes retraction.
+        screen = getattr(self, "_last_screen", None)
+        if screen is not None and self._is_main_city_screen(screen):
+            retractable = any(
+                self._match_landmark(screen, landmark, threshold=.45) is not None
+                for landmark in (
+                    "building_action_upgrade",
+                    "building_upgrade_panel",
+                    "building_resource_chest_panel",
+                    "building_resource_more",
+                    "building_resource_gold",
+                )
+            )
+            modal_active, _ = self._is_modal_active(screen)
+            if not retractable and not modal_active:
+                logger.warning("ESC blocked by Drawer Retraction Rule on clean Main City")
+                return False
+
         if hasattr(self.adapter, "press_key") and callable(self.adapter.press_key):
             try:
                 self.adapter.press_key("escape")
@@ -1659,6 +1814,16 @@ class BuildingUpgradeTask:
 
                 is_conf, reason = self.entry_recovery.is_modal_container_confirmed(screen)
                 if is_conf:
+                    if reason == "ACCOUNT_REGISTRATION_MODAL":
+                        clean_city = (
+                            self._match_landmark(screen, "building_queue_idle", threshold=0.70) is not None
+                            or self._match_landmark(screen, "building_queue_busy", threshold=0.70) is not None
+                        )
+                        skip = self._match_external_template(
+                            screen, os.path.join("patterns", "Shared", "btn_skip_account_registration.png"), .85
+                        )
+                        if clean_city and skip is None:
+                            return False, "ACCOUNT_REGISTRATION_FALSE_POSITIVE"
                     return True, reason
             except Exception:
                 pass
@@ -1703,6 +1868,18 @@ class BuildingUpgradeTask:
             self.sleep_fn(1.0)
             return True, None
 
+        # Fullscreen views use a verified back-arrow landmark instead of a modal X.
+        if not self._has_queue_landmarks(screen):
+            for rel_path in (
+                os.path.join("patterns", "Shared", "top_left_back_arrow.png"),
+                os.path.join("patterns", "Army", "frame_detail_back_button.png"),
+            ):
+                back = self._match_external_template(screen, rel_path, .78)
+                if back is not None:
+                    self._click_norm(back[0], back[1])
+                    self.sleep_fn(getattr(self.config, "ClickDelay", .8))
+                    return True, None
+
         # 4. Check if a modal container is confirmed, but neither reward nor close X was identifiable
         is_modal, modal_reason = self._is_modal_active(screen)
         if is_modal:
@@ -1712,14 +1889,33 @@ class BuildingUpgradeTask:
 
         return False, None
 
+    def _match_external_template(
+        self, screen: Optional[np.ndarray], relative_path: str, threshold: float
+    ) -> Optional[Tuple[float, float, float]]:
+        if screen is None or screen.size == 0:
+            return None
+        path = relative_path
+        if not os.path.isabs(path):
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+        template = cv2.imread(path, cv2.IMREAD_COLOR) if os.path.exists(path) else None
+        if template is None or screen.shape[0] < template.shape[0] or screen.shape[1] < template.shape[1]:
+            return None
+        result = cv2.matchTemplate(screen, template, cv2.TM_CCOEFF_NORMED)
+        _, score, _, loc = cv2.minMaxLoc(result)
+        if score < threshold:
+            return None
+        th, tw = template.shape[:2]
+        return ((loc[0] + tw / 2) / screen.shape[1], (loc[1] + th / 2) / screen.shape[0], float(score))
+
     def _verify_screen_with_popup_handling(
         self,
         verify_fn: Callable[[np.ndarray], bool],
-        screen_name: str,
+        screen_name: str = "screen",
         initial_screen: Optional[np.ndarray] = None,
         max_popup_dismissals: int = 3,
         stabilize_delay: float = 0.8,
         timeout: float = 12.0,
+        max_popups: Optional[int] = None,
     ) -> Tuple[bool, Optional[BuildingUpgradeResult]]:
         """
         Verify target screen with bounded popup detection and dismissal.
@@ -1736,6 +1932,8 @@ class BuildingUpgradeTask:
            - If popup dismissals exhausted or cannot verify target -> return False, POPUP_DISMISS_FAILED.
         4. If no popup detected and screen still not verified within timeout -> return False, SCREEN_TRANSITION_TIMEOUT.
         """
+        if max_popups is not None:
+            max_popup_dismissals = max_popups
         start_time = time.time()
         popups_dismissed = 0
         first_pass = True
@@ -1802,11 +2000,25 @@ class BuildingUpgradeTask:
         12. Only when MAIN_ZONE is valid, allow Zone Navigator state to be set to ZONE_00_MAIN.
         """
         self._set_state(BuildingUpgradeState.RESET_TO_MAIN_ZONE)
+        self._mark_zone00_verified(False, "UNKNOWN_ZONE")
         self._report_progress("RESET_TO_MAIN_ZONE", "Initiating canonical camera reset to MAIN_ZONE with popup handling...")
 
         # Step 1: Close active panels until Main City is reached
         sc = self._capture_screen()
+        if sc is not None and self._is_modal_active(sc)[0]:
+            ok_entry, _ = self._verify_screen_with_popup_handling(
+                lambda frame: self._is_main_city_screen(frame) or self._is_world_map_screen(frame),
+                "Reset entry",
+                initial_screen=sc,
+                max_popup_dismissals=3,
+                timeout=timeout,
+            )
+            if ok_entry:
+                sc = self._last_screen
+        started_on_world_map = bool(sc is not None and self._is_world_map_screen(sc))
         for _ in range(3):
+            if started_on_world_map:
+                break
             if sc is None:
                 break
             if self._handle_exit_game_modal(sc):
@@ -1818,46 +2030,52 @@ class BuildingUpgradeTask:
             self.sleep_fn(0.8)
             sc = self._capture_screen()
 
-        # Step 2 & 3: Verify Main City with popup handling
-        ok_city, err_city = self._verify_screen_with_popup_handling(
-            self._is_main_city_screen,
-            "Main City (Pre-World Map)",
-            initial_screen=sc,
-            max_popup_dismissals=3,
-            timeout=timeout,
-        )
-        if not ok_city:
-            logger.warning("Could not reach clean Main City before World Map toggle: %s", err_city)
-            self._result = err_city or BuildingUpgradeResult.MAIN_ZONE_RESET_FAILED
-            self._error = f"Failed to reach Main City before World Map toggle: {self._result.value}"
-            return False
+        if not started_on_world_map:
+            # Step 2 & 3: Verify Main City with popup handling
+            ok_city, err_city = self._verify_screen_with_popup_handling(
+                self._is_main_city_screen,
+                "Main City (Pre-World Map)",
+                initial_screen=sc,
+                max_popup_dismissals=3,
+                timeout=timeout,
+            )
+            if not ok_city:
+                logger.warning("Could not reach clean Main City before World Map toggle: %s", err_city)
+                self._result = BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED
+                self.last_error_code = "ERR_ZONE00_RESET_FAILED"
+                self._error = f"Failed to reach Main City before World Map toggle: {err_city}"
+                return False
 
         # Step 4: From clean Main City, locate and click Map / Island toggle button
-        sc_city = self._last_screen if hasattr(self, "_last_screen") and self._last_screen is not None else self._capture_screen()
-        map_match = self._match_landmark(sc_city, "main_city_island", threshold=0.45) if sc_city is not None else None
-        if map_match is None and sc_city is not None:
-            map_match = self._match_landmark(sc_city, "main_city_map_menu", threshold=0.45)
-        if map_match is None:
-            island_ref = self.store.get_ref_box("main_city_island")
-            if island_ref is not None:
-                map_match = ((island_ref[0][0] + island_ref[1][0]) / 2.0, (island_ref[0][1] + island_ref[1][1]) / 2.0, 1.0)
-            else:
-                map_match = (0.10, 0.95, 1.0)
+        if not started_on_world_map:
+            sc_city = self._last_screen if hasattr(self, "_last_screen") and self._last_screen is not None else self._capture_screen()
+            map_match = self._match_landmark(sc_city, "main_city_island", threshold=0.45) if sc_city is not None else None
+            if map_match is None:
+                island_ref = self.store.get_ref_box("main_city_island")
+                if island_ref is not None:
+                    map_match = ((island_ref[0][0] + island_ref[1][0]) / 2.0, (island_ref[0][1] + island_ref[1][1]) / 2.0, 1.0)
+            if map_match is None:
+                self._result = BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED
+                self.last_error_code = "ERR_ZONE00_RESET_FAILED"
+                self._error = "main_city_island landmark/reference unavailable"
+                return False
 
-        self._report_progress("RESET_TO_MAIN_ZONE", f"Switching to World Map via ({map_match[0]:.3f}, {map_match[1]:.3f})...")
-        self._click_norm(map_match[0], map_match[1])
-        self.sleep_fn(2.5)
+            self._report_progress("RESET_TO_MAIN_ZONE", f"Switching to World Map via ({map_match[0]:.3f}, {map_match[1]:.3f})...")
+            self._click_norm(map_match[0], map_match[1])
+            self.sleep_fn(getattr(self.config, "ClickDelay", .8))
 
         # Step 5 & 6: Verify World Map with popup handling
         ok_wm, err_wm = self._verify_screen_with_popup_handling(
             self._is_world_map_screen,
             "World Map",
+            initial_screen=sc if started_on_world_map else None,
             max_popup_dismissals=3,
             timeout=timeout,
         )
         if not ok_wm:
             logger.warning("World Map state could not be verified: %s", err_wm)
-            self._result = err_wm or BuildingUpgradeResult.SCREEN_TRANSITION_TIMEOUT
+            self._result = BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED
+            self.last_error_code = "ERR_ZONE00_RESET_FAILED"
             self._error = f"World Map transition failed: {self._result.value}"
             return False
 
@@ -1868,13 +2086,16 @@ class BuildingUpgradeTask:
             castle_ref = self.store.get_ref_box("world_map_castle")
             if castle_ref is not None:
                 castle_match = ((castle_ref[0][0] + castle_ref[1][0]) / 2.0, (castle_ref[0][1] + castle_ref[1][1]) / 2.0, 1.0)
-            else:
-                castle_match = (0.0875, 0.961, 1.0)
+        if castle_match is None:
+            self._result = BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED
+            self.last_error_code = "ERR_ZONE00_RESET_FAILED"
+            self._error = "world_map_castle landmark/reference unavailable"
+            return False
 
         self._report_progress("RESET_TO_MAIN_ZONE", f"Returning to Main City via ({castle_match[0]:.3f}, {castle_match[1]:.3f})...")
         self._click_norm(castle_match[0], castle_match[1])
         # Step 8: Wait for game screen loading & camera stabilization
-        self.sleep_fn(3.0)
+        self.sleep_fn(getattr(self.config, "ClickDelay", .8) + getattr(self.config, "stabilize_delay", .8))
 
         # Step 9 & 10: Verify Main City with popup handling
         ok_city2, err_city2 = self._verify_screen_with_popup_handling(
@@ -1885,7 +2106,8 @@ class BuildingUpgradeTask:
         )
         if not ok_city2:
             logger.warning("Main City could not be verified after World Map toggle: %s", err_city2)
-            self._result = err_city2 or BuildingUpgradeResult.SCREEN_TRANSITION_TIMEOUT
+            self._result = BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED
+            self.last_error_code = "ERR_ZONE00_RESET_FAILED"
             self._error = f"Return to Main City failed: {self._result.value}"
             return False
 
@@ -1915,14 +2137,15 @@ class BuildingUpgradeTask:
 
         if not main_zone_confirmed:
             logger.warning("City Hall could not be verified at calibrated MAIN_ZONE after reset")
-            self._result = BuildingUpgradeResult.MAIN_ZONE_REFERENCE_NOT_FOUND
+            self._result = BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED
+            self.last_error_code = "ERR_ZONE00_RESET_FAILED"
             self._error = "City Hall reference not found at calibrated MAIN_ZONE after reset"
             return False
 
         # Step 12: Only when MAIN_ZONE is valid, allow Zone Navigator to set current_zone_id
-        if hasattr(self, "navigator") and self.navigator is not None:
-            self.navigator.current_zone_id = "ZONE_00_MAIN"
+        self._mark_zone00_verified(True)
 
+        logger.info("[ZONE00_RESET] VERIFIED_ZONE_00 confirmed via WORLD_MAP -> MAIN_CITY")
         self._report_progress("RESET_TO_MAIN_ZONE", "Successfully reset camera to calibrated MAIN_ZONE.")
         return True
 
@@ -2107,6 +2330,10 @@ class BuildingUpgradeTask:
         is_modal, _ = self._is_modal_active(screen)
         if is_modal:
             return False
+        # Queue HUD is authoritative Main City evidence and suppresses weak
+        # castle correlations against textured city buildings.
+        if self._has_queue_landmarks(screen):
+            return False
         if self._match_landmark(screen, "world_map_castle", threshold=0.45) is not None:
             return True
         if self._match_landmark(screen, "world_map_ready", threshold=0.45) is not None:
@@ -2125,7 +2352,12 @@ class BuildingUpgradeTask:
         hall_match = self._match_landmark(screen, "building_main_hall", threshold=0.45)
         if hall_match is None:
             hall_match = self._match_landmark(screen, "building_alliance_city", threshold=0.45)
-        return hall_match is not None
+        if hall_match is None:
+            return False
+        if self.landmarks.get_ref_box("building_main_hall") is not None:
+            mx, my = hall_match[:2]
+            return 0.20 <= mx <= 0.85 and 0.20 <= my <= 0.78
+        return True
 
     def check_and_send_alliance_help(
         self,
@@ -2243,21 +2475,185 @@ class BuildingUpgradeTask:
 
     # -- Domain Execution Sequence -------------------------------------------
 
+    def _is_quick_drawer_open(self, screen: np.ndarray) -> bool:
+        checks = (
+            (os.path.join("patterns", "Army", "frame_recruit_panel_header.png"), .80),
+            (os.path.join("patterns", "Army", "frame_barracks_label.png"), .80),
+            (os.path.join("patterns", "Army", "frame_mech_workshop_label.png"), .80),
+            (os.path.join("patterns", "AllianceTech", "slot_alliance_donation.png"), .80),
+            (os.path.join("patterns", "WoundedHealing", "slot_logistics_center.png"), .80),
+            (os.path.join("patterns", "OfficerRecruit", "slot_officer_recruit_center.png"), .80),
+        )
+        return any(self._match_external_template(screen, path, threshold) is not None for path, threshold in checks)
+
+    def _close_quick_drawer_if_open(self, screen: np.ndarray) -> bool:
+        if not self._is_quick_drawer_open(screen):
+            return True
+        logger.info("[ENTRY_RECOVERY] Quick Drawer open at entry; collapsing drawer.")
+        collapse = self._match_landmark(screen, "frame_quick_menu_arrow", threshold=.78)
+        if collapse is not None:
+            self._click_norm(collapse[0], collapse[1])
+        else:
+            dismissed, _ = self._dismiss_active_popup(screen)
+            if not dismissed:
+                self._press_esc()
+        self.sleep_fn(getattr(self.config, "ClickDelay", .8))
+        after = self._capture_screen()
+        if after is not None and self._is_exit_modal_present(after):
+            self._handle_exit_game_modal(after)
+            after = self._capture_screen()
+        self._last_screen = after
+        return after is not None and not self._is_quick_drawer_open(after)
+
+    def _normalize_entry_state(
+        self,
+    ) -> Tuple[bool, Optional[BuildingUpgradeResult], Optional[np.ndarray]]:
+        """Normalize the supported entry matrix without blind UI interaction."""
+        guard = getattr(self, "device_identity_guard", None) or getattr(self.adapter, "device_identity_guard", None)
+        if guard is not None:
+            try:
+                validator = next((getattr(guard, name) for name in ("validate", "validate_identity", "check")
+                                  if callable(getattr(guard, name, None))), guard if callable(guard) else None)
+                verdict = validator() if validator is not None else False
+                valid = verdict[0] if isinstance(verdict, tuple) else bool(verdict)
+            except Exception:
+                valid = False
+            if not valid:
+                self.last_error_code = "ERR_ENTRY_STATE_INVALID"
+                return False, BuildingUpgradeResult.ENTRY_STATE_INVALID, None
+
+        sc = self._capture_screen()
+        for _ in range(3):
+            loading = sc is None
+            has_entry_landmark = bool(sc is not None and (
+                self._has_queue_landmarks(sc)
+                or self._match_landmark(sc, "main_city_island", threshold=.45) is not None
+                or self._match_landmark(sc, "world_map_castle", threshold=.45) is not None
+                or self._match_landmark(sc, "building_resource_gold", threshold=.78) is not None
+                or self._match_landmark(sc, "building_upgrade_panel", threshold=.65) is not None
+            ))
+            modal_present = bool(sc is not None and self._is_modal_active(sc)[0])
+            if (not loading and not has_entry_landmark and not modal_present and self.entry_recovery is not None
+                    and hasattr(self.entry_recovery, "is_loading_or_splash")):
+                try:
+                    loading = bool(self.entry_recovery.is_loading_or_splash(sc))
+                except Exception:
+                    loading = False
+            if not loading and sc is not None and sc.max() == 0:
+                loading = True
+            if not loading:
+                break
+            self.sleep_fn(getattr(self.config, "stabilize_delay", .8))
+            sc = self._capture_screen()
+        if sc is None or (sc.size and sc.max() == 0):
+            self.last_error_code = "ERR_ENTRY_STATE_INVALID"
+            return False, BuildingUpgradeResult.ENTRY_STATE_INVALID, sc
+
+        if self._match_landmark(sc, "building_resource_gold", threshold=.78) is not None:
+            # Gold is never clicked. A verified close/back action is the only cleanup.
+            self._error = "Gold confirmation was already active at task entry"
+            self.last_error_code = "ERR_GOLD_FORBIDDEN"
+            self._dismiss_active_popup(sc)
+            return False, BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED, sc
+
+        if self._match_landmark(sc, "building_upgrade_panel", threshold=.65) is not None:
+            logger.info("[ENTRY_RECOVERY] Pre-opened building_upgrade_panel detected at entry; closing panel to normalize state.")
+            self._mark_zone00_verified(False, "UNKNOWN_ZONE")
+            dismissed, _ = self._dismiss_active_popup(sc)
+            if not dismissed:
+                self._press_esc()
+            self.sleep_fn(getattr(self.config, "ClickDelay", .8))
+            sc = self._capture_screen()
+            if sc is not None and self._is_exit_modal_present(sc):
+                self._handle_exit_game_modal(sc)
+                sc = self._capture_screen()
+
+        if sc is not None and self._is_quick_drawer_open(sc):
+            if not self._close_quick_drawer_if_open(sc):
+                self.last_error_code = "ERR_ENTRY_STATE_INVALID"
+                return False, BuildingUpgradeResult.ENTRY_STATE_INVALID, self._last_screen
+            sc = self._last_screen
+
+        if sc is not None and self._match_up_menu(sc) is not None:
+            logger.info("[ENTRY_RECOVERY] Residual radial UP menu detected at entry; dismissing before scan.")
+            self._mark_zone00_verified(False, "UNKNOWN_ZONE")
+            self._press_esc()
+            self.sleep_fn(getattr(self.config, "ClickDelay", .8))
+            sc = self._capture_screen()
+            if sc is not None and self._is_exit_modal_present(sc):
+                self._handle_exit_game_modal(sc)
+                sc = self._capture_screen()
+
+        if sc is not None and not self._is_main_city_screen(sc) and not self._is_world_map_screen(sc):
+            self._mark_zone00_verified(False, "UNKNOWN_ZONE")
+        ok, err = self._verify_screen_with_popup_handling(
+            lambda frame: self._is_main_city_screen(frame) or self._is_world_map_screen(frame),
+            "Entry Main City or World Map",
+            initial_screen=sc,
+            max_popup_dismissals=3,
+            timeout=8.0,
+        )
+        if not ok:
+            self.last_error_code = "ERR_ENTRY_STATE_INVALID"
+            return False, BuildingUpgradeResult.ENTRY_STATE_INVALID, sc
+        last_entry_screen = getattr(self, "_last_screen", None)
+        sc = last_entry_screen if last_entry_screen is not None else sc
+
+        if self._is_world_map_screen(sc):
+            logger.info("[ENTRY_RECOVERY] Starting from WORLD_MAP; transitioning to MAIN_CITY via world_map_castle.")
+            castle = self._match_landmark(sc, "world_map_castle", threshold=.45)
+            if castle is None:
+                ref = self.store.get_ref_box("world_map_castle")
+                if ref is not None:
+                    castle = ((ref[0][0] + ref[1][0]) / 2, (ref[0][1] + ref[1][1]) / 2, 1.0)
+            if castle is None:
+                self.last_error_code = "ERR_ZONE00_RESET_FAILED"
+                return False, BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED, sc
+            self._click_norm(castle[0], castle[1])
+            self.sleep_fn(getattr(self.config, "ClickDelay", .8) + getattr(self.config, "stabilize_delay", .8))
+            city_ok, _ = self._verify_screen_with_popup_handling(
+                self._is_main_city_screen, "Main City from World Map", max_popup_dismissals=3
+            )
+            sc = self._last_screen
+            if not city_ok or not self._is_main_zone_confirmed(sc):
+                self.last_error_code = "ERR_ZONE00_RESET_FAILED"
+                return False, BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED, sc
+            self._mark_zone00_verified(True)
+            return True, None, sc
+
+        visual_state, _ = self._analyze_visual_context(sc)
+        island_visible = self._match_landmark(sc, "main_city_island", threshold=.65) is not None
+        displaced = self.navigator.current_zone_id not in (None, "ZONE_00_MAIN")
+        force_reset = bool(getattr(self.config, "force_entry_zone00_reset", False))
+        if not self._zone00_verified:
+            if visual_state == "SYNTHETIC_CANVAS" and self._is_main_zone_confirmed(sc):
+                self._mark_zone00_verified(True)
+            elif (visual_state != "SYNTHETIC_CANVAS" or force_reset or displaced
+                  or (island_visible and getattr(self.config, "enforce_zone00_reset_on_entry", True))):
+                if not self.reset_to_main_zone():
+                    self.last_error_code = "ERR_ZONE00_RESET_FAILED"
+                    return False, BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED, sc
+                sc = self._last_screen
+            else:
+                self._mark_zone00_verified(False, "ASSUMED_ZONE_00")
+        return True, None, sc
+
     def run(self, cancel_token=None) -> BuildingUpgradeResult:
         self._start_time = time.time()
         self._is_running = True
         self._cancelled = False
         self._error = None
+        self._resource_replenish_confirmed = False
         self._set_lifecycle("RUNNING", "CMD_START")
 
         try:
             # 1. Main City Entry Check
             self._set_state(BuildingUpgradeState.MAIN_CITY_VERIFY)
             self._report_progress("MAIN_CITY_VERIFY", "Verifying Main City entry state...")
-            screen = self._capture_screen()
-            if screen is None:
-                self._error = "Unable to capture device screenshot"
-                self._result = BuildingUpgradeResult.ENTRY_STATE_INVALID
+            normalized, entry_result, screen = self._normalize_entry_state()
+            if not normalized:
+                self._error = self._error or "Unable to normalize building-upgrade entry state"
+                self._result = entry_result or BuildingUpgradeResult.ENTRY_STATE_INVALID
                 return self._finalize_run()
 
             # Verify queue landmark presence as proof of Main City
@@ -2313,6 +2709,7 @@ class BuildingUpgradeTask:
             candidate_found = False
             chosen_candidate: Optional[CandidateBuilding] = None
             blocked_by_city_hall_encountered = False
+            evaluated_results: List[BuildingUpgradeResult] = []
 
             # Primary Path: Zone Navigator
             if target_zones:
@@ -2322,7 +2719,10 @@ class BuildingUpgradeTask:
                         return self._finalize_run()
 
                     # Zone Navigation Safety: If camera moved from MAIN_ZONE, reset to MAIN_ZONE first
-                    if self.navigator.current_zone_id is not None and self.navigator.current_zone_id != "ZONE_00_MAIN":
+                    if (self.navigator.current_zone_id is not None and self.navigator.current_zone_id != "ZONE_00_MAIN") or (
+                        self.navigator.current_zone_id == "ZONE_00_MAIN" and not self._zone00_verified
+                        and self.navigator.camera_zone_state != "ASSUMED_ZONE_00"
+                    ):
                         self._report_progress("RESET_TO_MAIN_ZONE", f"Resetting to MAIN_ZONE before navigating to {zid}...")
                         reset_ok = self.reset_to_main_zone()
                         if not reset_ok:
@@ -2337,6 +2737,7 @@ class BuildingUpgradeTask:
                     # Execute navigation sequence to zone
                     self._report_progress("CITY_SCANNING", f"Navigating to {zid}...")
                     nav_ok = self.navigator.navigate_to_zone(zid, viewport_w=sw_c, viewport_h=sh_c)
+                    self._zone00_verified = self.navigator.camera_zone_state == "VERIFIED_ZONE_00"
                     if not nav_ok:
                         self._result = BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST
                         self._error = f"Navigation to zone {zid} failed"
@@ -2362,10 +2763,17 @@ class BuildingUpgradeTask:
                                 continue
 
                             viable, cand_res = self._evaluate_candidate(cand, zone_id=zid, cancel_token=cancel_token)
+                            evaluated_results.append(cand_res)
                             if cand_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
                                 blocked_by_city_hall_encountered = True
+                                if target_key in UNIQUE_BUILDING_KEYS:
+                                    self._result = cand_res
+                                    self._error_code = BuildingUpgradeErrorCode.ERR_BLOCKED_BY_CITY_HALL.value
+                                    self._error = "Unique building is blocked by City Hall requirement"
+                                    return self._finalize_run()
                                 continue
-                            elif cand_res in (BuildingUpgradeResult.CANCELLED,
+                            elif self._dependency_depth > 0 or cand_res in (BuildingUpgradeResult.CANCELLED,
+                                              BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST,
                                               BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED,
                                               BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED):
                                 self._result = cand_res
@@ -2389,6 +2797,7 @@ class BuildingUpgradeTask:
                             cy = sh_c // 2
                             try:
                                 self.adapter.swipe(cx, cy, cx - pan_dx, cy - pan_dy, duration_ms=400)
+                                self._mark_zone00_verified(False, "UNKNOWN_ZONE")
                                 self.sleep_fn(0.5)
                             except Exception as pe:
                                 logger.warning("Local pan swipe failed: %s", pe)
@@ -2415,10 +2824,17 @@ class BuildingUpgradeTask:
                                 continue
 
                             viable, cand_res = self._evaluate_candidate(cand, zone_id=None, cancel_token=cancel_token)
+                            evaluated_results.append(cand_res)
                             if cand_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
                                 blocked_by_city_hall_encountered = True
+                                if target_key in UNIQUE_BUILDING_KEYS:
+                                    self._result = cand_res
+                                    self._error_code = BuildingUpgradeErrorCode.ERR_BLOCKED_BY_CITY_HALL.value
+                                    self._error = "Unique building is blocked by City Hall requirement"
+                                    return self._finalize_run()
                                 continue
-                            elif cand_res in (BuildingUpgradeResult.CANCELLED,
+                            elif self._dependency_depth > 0 or cand_res in (BuildingUpgradeResult.CANCELLED,
+                                              BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST,
                                               BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED,
                                               BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED):
                                 self._result = cand_res
@@ -2433,10 +2849,14 @@ class BuildingUpgradeTask:
                             break
 
                     if pass_idx < self.config.max_scan_passes - 1:
-                        self.scanner.patrol_swipe(pass_idx)
+                        if self.scanner.patrol_swipe(pass_idx):
+                            self._mark_zone00_verified(False, "UNKNOWN_ZONE")
 
             if not candidate_found or chosen_candidate is None:
-                if blocked_by_city_hall_encountered:
+                if evaluated_results and all(
+                    result == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
+                    for result in evaluated_results
+                ):
                     self._result = BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
                     self._error_code = BuildingUpgradeErrorCode.ERR_BLOCKED_BY_CITY_HALL.value
                     self._error = "All candidates are blocked by City Hall requirement"
@@ -2471,6 +2891,8 @@ class BuildingUpgradeTask:
             up_confirm_match = self._match_landmark(screen_confirm, "building_upgrade_confirm", roi_norm=up_confirm_ref)
             if up_confirm_match is None:
                 up_confirm_match = self._match_landmark(screen_confirm, "building_upgrade_confirm")
+            if up_confirm_match is None:
+                up_confirm_match = self._match_landmark(screen_confirm, "building_upgrade_free", threshold=.65)
 
             if up_confirm_match is not None:
                 self._click_norm(up_confirm_match[0], up_confirm_match[1])
@@ -2485,12 +2907,17 @@ class BuildingUpgradeTask:
 
             screen_final = self._capture_screen()
             q_status_post, _, _ = self._detect_queue_status(screen_final)
-            if q_status_post != "BUSY":
+            panel_closed_cleanly = bool(
+                q_status_post == "IDLE"
+                and self._match_landmark(screen_final, "building_upgrade_panel", threshold=.45) is None
+                and self._is_main_city_screen(screen_final)
+            )
+            if q_status_post != "BUSY" and not panel_closed_cleanly:
                 busy_final = self._match_landmark(screen_final, "building_queue_busy", roi_norm=self.store.get_ref_box("building_queue_busy")) or self._match_landmark(screen_final, "building_queue_busy")
                 if busy_final is not None:
                     q_status_post = "BUSY"
 
-            if q_status_post != "BUSY":
+            if q_status_post != "BUSY" and not panel_closed_cleanly:
                 # Check if a late-appearing popup obscured the queue area
                 self._verify_screen_with_popup_handling(
                     lambda sc: self._detect_queue_status(sc)[0] == "BUSY" or self._match_landmark(sc, "building_queue_busy") is not None,
@@ -2515,8 +2942,8 @@ class BuildingUpgradeTask:
                 if q_status_post != "BUSY" and self._match_landmark(screen_final, "building_queue_busy") is not None:
                     q_status_post = "BUSY"
 
-            if q_status_post != "BUSY":
-                self._result = BuildingUpgradeResult.QUEUE_VERIFICATION_FAILED
+            if q_status_post != "BUSY" and not panel_closed_cleanly:
+                self._result = BuildingUpgradeResult.UPGRADE_NOT_CONFIRMED
                 self._error = "Queue did not transition to busy (1/1)"
                 return self._finalize_run()
 
@@ -2752,7 +3179,9 @@ class BuildingUpgradeTask:
         # 8. Dependency Resolver Loop
         self._set_state(BuildingUpgradeState.RESOLVING_DEPENDENCY)
         dep_res = self._resolve_dependencies(cancel_token)
-        if dep_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
+        if dep_res == BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED:
+            return False, dep_res
+        elif dep_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
             cand.rejection_reason = CandidateRejectionReason.BLOCKED_BY_CITY_HALL.value
             self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y, zone_id=zone_id)
             self._rejected_candidates.append(cand)
@@ -2767,34 +3196,278 @@ class BuildingUpgradeTask:
         return True, BuildingUpgradeResult.SUCCESS
 
 
-    def _resolve_dependencies(self, cancel_token=None) -> BuildingUpgradeResult:
+    def _dependency_target(self, screen):
+        """Locate the Forward destination; never return an unverified fixed point.
+
+        Cyan contours are limited to the city viewport and must form a substantial
+        ring. Garage matching covers the scale missed by the normal matcher.
         """
-        Check for requirement forward landmarks and recursively resolve them.
-        Detects cycles and blocks when requirement is City Hall (unless target is City Hall).
+        if screen is None or screen.size == 0:
+            return None
+        h, w = screen.shape[:2]
+        x0, y0, x1, y1 = int(.20*w), int(.20*h), int(.80*w), int(.65*h)
+        area = screen[y0:y1, x0:x1]
+        hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, (85, 101, 151), (115, 255, 255))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        rings = []
+        for contour in contours:
+            x, y, cw, ch = cv2.boundingRect(contour)
+            a = cv2.contourArea(contour)
+            hull = cv2.convexHull(contour)
+            perimeter = cv2.arcLength(hull, True)
+            if (.12*w < cw < .55*w and .035*h < ch < .25*h
+                    and .6 < cw/float(ch) < 4.5 and a > .002*w*h
+                    and perimeter > 0 and 4*np.pi*cv2.contourArea(hull)/(perimeter*perimeter) > .65):
+                rings.append(((x0+x+cw/2)/w, (y0+y+ch/2)/h, a))
+        # Multiple highlights are ambiguous; do not guess between them.
+        if len(rings) == 1:
+            return (*rings[0][:2], "CYAN_RING")
+        template = self.store.get_template("building_garage")
+        best = None
+        if template is not None:
+            for scale in np.arange(.90, 1.251, .05):
+                ts = cv2.resize(template, None, fx=float(scale), fy=float(scale))
+                th, tw = ts.shape[:2]
+                if area.shape[0] < th or area.shape[1] < tw:
+                    continue
+                _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(area, ts, cv2.TM_CCOEFF_NORMED))
+                if score >= .60 and (best is None or score > best[2]):
+                    best = ((x0+loc[0]+tw/2)/w, (y0+loc[1]+th/2)/h, score)
+        return (*best[:2], "GARAGE_TEMPLATE") if best else None
+
+    def _identify_dependency_target(
+        self, screen: np.ndarray
+    ) -> Tuple[Optional[Tuple[float, float, str]], Optional[str]]:
+        """Locate a Forward destination and, where possible, identify its building."""
+        target = self._dependency_target(screen)
+        if target is None:
+            return None, None
+        tx, ty = target[:2]
+        known = (
+            "building_garage", "building_main_hall", "building_city_wall", "building_wall",
+            "building_barracks", "building_hospital", "building_academy", "building_Gold_Mine",
+            "building_farm", "building_depot", "building_embassy",
+        )
+        best_key = None
+        best_score = 0.0
+        for key in known:
+            match = self._match_landmark(screen, key, threshold=.55 if key == "building_garage" else .65)
+            if match is None:
+                continue
+            distance = ((match[0] - tx) ** 2 + (match[1] - ty) ** 2) ** .5
+            if distance <= .20 and match[2] > best_score:
+                best_key, best_score = BUILDING_KEY_ALIASES.get(key, key), match[2]
+        if best_key is None and len(target) >= 3 and target[2] == "GARAGE_TEMPLATE":
+            best_key = "building_garage"
+        if best_key is None:
+            best_key = f"dep_hop_{self._dependency_depth + 1}"
+        return target, best_key
+
+    def _wait_dependency_camera(self, cancel_token=None):
+        """Poll central terrain for two stable frame pairs, over at least 1.5s.
+
+        Stop after ten 250ms intervals. No target from a moving frame is reused.
+        HUD animations are excluded; cyan blinking pixels are masked from motion.
         """
+        self._mark_zone00_verified(False, "UNKNOWN_ZONE")
+        previous = None
+        stable_pairs = 0
+        self._dependency_navigation = {"camera_samples": []}
+        for index in range(11):
+            if self._check_cancellation(cancel_token):
+                return None
+            screen = self._capture_screen()
+            if screen is None or screen.size == 0:
+                return None
+            h, w = screen.shape[:2]
+            crop = screen[int(.20*h):int(.65*h), int(.20*w):int(.80*w)]
+            small = cv2.resize(crop, (120, 100))
+            diff = None
+            if previous is not None:
+                changed = cv2.absdiff(small, previous).mean(axis=2)
+                cyan = cv2.inRange(cv2.cvtColor(small, cv2.COLOR_BGR2HSV), (85,101,151), (115,255,255))
+                old_cyan = cv2.inRange(cv2.cvtColor(previous, cv2.COLOR_BGR2HSV), (85,101,151), (115,255,255))
+                valid = (cyan == 0) & (old_cyan == 0)
+                diff = float(changed[valid].mean()) if np.any(valid) else 255.
+                moving = float((changed[valid] > 15).mean()) if np.any(valid) else 1.
+                stable_pairs = stable_pairs+1 if diff < 5.0 and moving < .08 else 0
+            self._dependency_navigation["camera_samples"].append({"sample": index, "diff": diff})
+            if index >= 6 and stable_pairs >= 2:
+                # A panel that never closed is not a completed camera transition.
+                if self._match_landmark(screen, "building_upgrade_panel") is None:
+                    return screen
+
+            previous = small
+            if index < 10:
+                self.sleep_fn(.25)
+        return None
+
+    def _verify_garage_dependency_panel(self, screen):
+        """Independent title AND level evidence from the audited Vietnamese panel.
+
+        Match only top header and level strip; no resource or upgrade buttons are
+        included in these reference crops. Unknown locale/level fails closed.
+        """
+        if screen is None:
+            return False
+        h, w = screen.shape[:2]
+        for name, bounds, threshold in (
+            ("building_garage_panel_title", (0, 0, w, int(.065*h)), .80),
+            ("building_garage_panel_lv12_13", (int(.25*w), int(.30*h), int(.75*w), int(.43*h)), .80),
+            # Match each numeral tightly as well: the whole level strip alone
+            # can correlate with a different level because its background/arrow
+            # stays the same. Never infer 12->13 from that broad score alone.
+            ("building_garage_level_current_12", (int(.39*w), int(.36*h), int(.46*w), int(.40*h)), .95),
+            ("building_garage_level_next_13", (int(.58*w), int(.36*h), int(.65*w), int(.40*h)), .95),
+        ):
+            template = self.store.get_template(name)
+            if template is None:
+                return False
+            x0,y0,x1,y1 = bounds
+            area = screen[y0:y1,x0:x1]
+            best = -1.
+            for scale in (.95, 1., 1.05, 1.10):
+                ts = cv2.resize(template, None, fx=scale*w/400., fy=scale*w/400.)
+                if area.shape[0] >= ts.shape[0] and area.shape[1] >= ts.shape[1]:
+                    best = max(best, cv2.minMaxLoc(cv2.matchTemplate(area, ts, cv2.TM_CCOEFF_NORMED))[1])
+            if best < threshold:
+                return False
+        return True
+
+    def _verify_dependency_panel(self, screen: np.ndarray, dep_building_key: Optional[str] = None) -> bool:
+        if self._match_landmark(screen, "building_upgrade_panel", threshold=.45) is None:
+            return False
+        garage_title = self._match_landmark(screen, "building_garage_panel_title", threshold=.80)
+        if dep_building_key == "building_garage" or garage_title is not None or self._verify_garage_dependency_panel(screen):
+            return self._verify_garage_dependency_panel(screen)
+        return any(self._match_landmark(screen, name, threshold=threshold) is not None for name, threshold in (
+            ("building_upgrade_confirm", .45), ("building_upgrade_free", .65),
+            ("building_requirement_forward", .45), ("building_requirement_city", .45),
+        ))
+
+    def _has_unmet_red_requirement(self, screen: np.ndarray) -> bool:
+        if screen is None or self._match_landmark(screen, "building_upgrade_panel", threshold=.45) is None:
+            return False
+        h, w = screen.shape[:2]
+        roi = screen[int(.52*h):int(.72*h), int(.25*w):int(.68*w)]
+        if roi.size == 0:
+            return False
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        red = cv2.inRange(hsv, (0, 120, 120), (10, 255, 255)) | cv2.inRange(hsv, (170, 120, 120), (180, 255, 255))
+        return int(cv2.countNonZero(red)) >= 120
+
+    def _open_forward_dependency_panel(self, cancel_token=None):
+        """Navigation only. Leaves a verified Garage 12->13 panel open for evidence.
+
+        This method has no path to resource guards, upgrade confirmation or Gold.
+        Caller must capture evidence and use Android BACK for cleanup.
+        """
+        def fail(message):
+            self._error = message
+            return BuildingUpgradeResult.TECHNICAL_FAILURE
+
+        screen = self._wait_dependency_camera(cancel_token)
+        if self._check_cancellation(cancel_token):
+            return BuildingUpgradeResult.CANCELLED
+        if screen is None:
+            return fail("Forward camera did not settle")
+        target, dep_key = self._identify_dependency_target(screen)
+        if target is None:
+            return fail("No verified highlighted building or Garage template")
+        self._last_dependency_key = dep_key
+        self._dependency_navigation["target"] = target
+        up = None
+        for attempt in range(2):
+            if self._check_cancellation(cancel_token):
+                return BuildingUpgradeResult.CANCELLED
+            if attempt:
+                # Re-localize on the current frame, never retry stale coordinates.
+                if self._match_landmark(screen, "building_upgrade_panel") is not None:
+                    return fail("Unexpected panel before dependency selection retry")
+                target, dep_key = self._identify_dependency_target(screen)
+                if target is None:
+                    return fail("Dependency target lost before retry")
+                self._last_dependency_key = dep_key
+            if not self._click_norm(target[0], target[1]):
+                return fail("Dependency building click failed")
+            self.sleep_fn(.8)
+            screen = self._capture_screen()
+            up = self._match_up_menu(screen)
+            if up is not None:
+                break
+        if up is None:
+            return fail("Dependency radial UP menu not confirmed after two attempts")
+        if self._check_cancellation(cancel_token):
+            return BuildingUpgradeResult.CANCELLED
+        self._dependency_navigation["up"] = up
+        if not self._click_norm(up[0], up[1]):
+            return fail("Dependency radial UP click failed")
+        self.sleep_fn(1.0)
+        panel = self._capture_screen()
+        if self._match_landmark(panel, "building_upgrade_panel") is None:
+            return fail("Dependency upgrade panel did not open")
+        if not self._verify_dependency_panel(panel, dep_key):
+            return fail("Dependency panel identity/conditions could not be verified")
+        self._dependency_navigation["panel_verified"] = (
+            "Garage Lv.12 -> Lv.13" if self._verify_garage_dependency_panel(panel) else dep_key
+        )
+        self._error = "Dependency panel verified; waiting for user upgrade approval"
+        if str(getattr(self.config, "dependency_policy", "STOP_AT_DEPENDENCY")).upper() == "AUTO_UPGRADE_DEPENDENCY":
+            return BuildingUpgradeResult.SUCCESS
+        return BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED
+
+    def _resolve_dependencies(self, cancel_token=None, target_key: Optional[str] = None) -> BuildingUpgradeResult:
+        """
+        Navigate a requirement and stop at the verified dependency panel.
+        Garage Lv.12 -> Lv.13 is the currently validated panel identity. Other
+        identities/levels fail closed pending their own visual references.
+        Never authorize a dependency upgrade implicitly through SUCCESS.
+        """
+        if isinstance(cancel_token, str) and target_key is None:
+            target_key, cancel_token = cancel_token, None
+        target_key = BUILDING_KEY_ALIASES.get(target_key or self.config.target_building, target_key or self.config.target_building)
+        if not self._dependency_chain or self._dependency_chain[0] != target_key:
+            self._dependency_chain = [target_key]
         current_depth = 0
-        visited_reqs: Set[str] = set()
+        visited_reqs: Set[str] = {target_key}
 
         while current_depth < self.config.max_dependency_depth:
             if self._check_cancellation(cancel_token):
                 return BuildingUpgradeResult.CANCELLED
 
             screen = self._capture_screen()
+            # City Hall requirement is authoritative even when the Forward button is absent.
+            city_req_ref = self.store.get_ref_box("building_requirement_city")
+            city_req_match = self._match_landmark(screen, "building_requirement_city", threshold=0.85, roi_norm=city_req_ref)
+            if city_req_match is None:
+                city_req_match = self._match_landmark(screen, "building_requirement_city", threshold=0.85)
+
             req_fwd_ref = self.store.get_ref_box("building_requirement_forward")
             fwd_match = self._match_landmark(screen, "building_requirement_forward", roi_norm=req_fwd_ref)
             if fwd_match is None:
                 fwd_match = self._match_landmark(screen, "building_requirement_forward")
 
             if fwd_match is None:
-                # No unsatisfied requirements! Ready to upgrade
+                if city_req_match is not None and target_key != BuildingType.MAIN_HALL.value:
+                    self._error = "Candidate requires City Hall upgrade first"
+                    self.last_error_code = "ERR_MAIN_HALL_REQUIRED"
+                    self._press_esc()
+                    return BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
+                if city_req_match is not None and target_key == BuildingType.MAIN_HALL.value:
+                    # The Main Hall panel may describe its own level requirement in
+                    # red.  It is not a prerequisite cycle and must remain directly
+                    # upgradeable when no Forward dependency is present.
+                    return BuildingUpgradeResult.SUCCESS
+                if self._has_unmet_red_requirement(screen):
+                    logger.warning("[DEPENDENCY] Unmet red requirement detected without Forward button; failing closed.")
+                    self.last_error_code = "ERR_UNMET_REQUIREMENT_NO_FORWARD"
+                    self._press_esc()
+                    return BuildingUpgradeResult.TECHNICAL_FAILURE
                 return BuildingUpgradeResult.SUCCESS
 
             # Check if requirement is City Hall
-            city_req_ref = self.store.get_ref_box("building_requirement_city")
-            city_req_match = self._match_landmark(screen, "building_requirement_city", threshold=0.85, roi_norm=city_req_ref)
-            if city_req_match is None:
-                city_req_match = self._match_landmark(screen, "building_requirement_city", threshold=0.85)
-
             # Prefix check for real game UI where level numbers differ (e.g. Lv.13/Lv.14 vs Lv.8/Lv.9)
             if city_req_match is None:
                 city_tmpl = self.store.get_template("building_requirement_city")
@@ -2810,9 +3483,10 @@ class BuildingUpgradeTask:
                         if mv_p >= 0.55:
                             city_req_match = (0.5, 0.5, mv_p)
 
-            if city_req_match is not None and self.config.target_building not in (BuildingType.ALLIANCE_CITY.value, BuildingType.MAIN_HALL.value):
+            if city_req_match is not None and target_key != BuildingType.MAIN_HALL.value:
                 # Blocked by City Hall requirement
                 self._error = "Candidate requires City Hall upgrade first"
+                self.last_error_code = "ERR_MAIN_HALL_REQUIRED"
                 self._press_esc()
                 return BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
 
@@ -2820,29 +3494,34 @@ class BuildingUpgradeTask:
             current_depth += 1
             self._dependency_depth = current_depth
             self._report_progress("RESOLVING_DEPENDENCY", f"Navigating to prerequisite building (depth {current_depth})...")
-            self._click_norm(fwd_match[0], fwd_match[1])
-            self.sleep_fn(1.5)
-
-            # Camera jumped to child building in Main City, click center building and UP
-            screen_child = self._capture_screen()
-            sh, sw = screen_child.shape[:2]
-            # Center of screen click to select child building
-            self._click_norm(0.50, 0.50)
-            self.sleep_fn(0.8)
-
-            screen_up = self._capture_screen()
-            up_match = self._match_landmark(screen_up, "building_action_upgrade")
-            if up_match is not None:
-                self._click_norm(up_match[0], up_match[1])
-                self.sleep_fn(1.0)
-            else:
-                self._error = "Failed to open UP menu for prerequisite building"
+            if not self._click_norm(fwd_match[0], fwd_match[1]):
+                self._error = "Dependency Forward click failed"
                 return BuildingUpgradeResult.TECHNICAL_FAILURE
+            dep_result = self._open_forward_dependency_panel(cancel_token)
+            dep_key = getattr(self, "_last_dependency_key", f"dep_hop_{current_depth}")
+            if dep_key in visited_reqs or dep_key in self._dependency_chain:
+                logger.error("[DEPENDENCY_CYCLE] Cycle detected: chain=%s -> %s", self._dependency_chain, dep_key)
+                self.last_error_code = "ERR_DEPENDENCY_CYCLE"
+                self._press_esc()
+                return BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED
+            visited_reqs.add(dep_key)
+            self._dependency_chain.append(dep_key)
+            if (dep_result is BuildingUpgradeResult.SUCCESS
+                    and str(getattr(self.config, "dependency_policy", "STOP_AT_DEPENDENCY")).upper() == "AUTO_UPGRADE_DEPENDENCY"):
+                continue
+            return dep_result
 
         # Exceeded max dependency depth
         self._error = f"Exceeded maximum dependency depth ({self.config.max_dependency_depth})"
         self._press_esc()
-        return BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED
+        self.last_error_code = "ERR_DEPENDENCY_CYCLE"
+        return BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED
+
+    def _upgrade_single_building(self, target_key: str) -> BuildingUpgradeResult:
+        """Initialize canonical dependency provenance for a single selected building."""
+        canonical = BUILDING_KEY_ALIASES.get(target_key, target_key)
+        self._dependency_chain = [canonical]
+        return self._resolve_dependencies(target_key=canonical)
 
     def _handle_resource_guard(self) -> BuildingUpgradeResult:
         """
@@ -2879,19 +3558,48 @@ class BuildingUpgradeTask:
 
         screen_dialog = self._capture_screen()
 
-        # Check for Gold prompt
+        # Gold, diamond instant-build, and VIP speed-up prompts are all
+        # forbidden. Optional landmarks make new prompt templates fail closed
+        # without introducing fixed UI coordinates.
         gold_ref = self.store.get_ref_box("building_resource_gold")
         gold_match = self._match_landmark(screen_dialog, "building_resource_gold", roi_norm=gold_ref)
         if gold_match is None:
             gold_match = self._match_landmark(screen_dialog, "building_resource_gold")
 
-        if gold_match is not None:
-            # Gold prompt detected! Do NOT spend gold
-            self._error = "Insufficient chest resources: Gold expenditure required. Aborting safely."
+        premium_prompt = next(
+            (
+                landmark
+                for landmark in (
+                    "building_resource_diamond",
+                    "building_instant_build_diamond",
+                    "building_vip_speedup",
+                )
+                if self._match_landmark(screen_dialog, landmark, threshold=.78) is not None
+            ),
+            None,
+        )
+
+        if gold_match is not None or premium_prompt is not None:
+            forbidden = "gold" if gold_match is not None else premium_prompt
+            self._error = f"Forbidden {forbidden} expenditure prompt detected. Aborting safely."
+            self.last_error_code = "ERR_GOLD_FORBIDDEN"
             self._press_esc()
             self.sleep_fn(0.5)
             self._press_esc()
             return BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED
+
+        # Some resource dialogs require an explicit template-verified Use step
+        # before the green confirmation becomes available.
+        use_match = self._match_landmark(screen_dialog, "building_resource_use", threshold=.45)
+        used_resource_item = use_match is not None
+        if use_match is not None:
+            self._click_norm(use_match[0], use_match[1])
+            self.sleep_fn(getattr(self.config, "ClickDelay", .8))
+            screen_dialog = self._capture_screen()
+            if self._match_landmark(screen_dialog, "building_resource_gold", threshold=.78) is not None:
+                self.last_error_code = "ERR_GOLD_FORBIDDEN"
+                self._press_esc()
+                return BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED
 
         # Check for Green Resource Chest Confirm
         confirm_ref = self.store.get_ref_box("building_resource_confirm")
@@ -2902,6 +3610,17 @@ class BuildingUpgradeTask:
         if confirm_match is not None:
             self._click_norm(confirm_match[0], confirm_match[1])
             self.sleep_fn(1.0)
+            if used_resource_item:
+                after_use = self._capture_screen()
+                if self._match_landmark(after_use, "building_resource_gold", threshold=.78) is not None:
+                    self.last_error_code = "ERR_GOLD_FORBIDDEN"
+                    self._press_esc()
+                    return BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED
+                if self._match_landmark(after_use, "building_resource_more", threshold=.45) is not None:
+                    self.last_error_code = "ERR_INSUFFICIENT_RESOURCES"
+                    self._press_esc()
+                    return BuildingUpgradeResult.INSUFFICIENT_RESOURCES
+            self._resource_replenish_confirmed = True
             return BuildingUpgradeResult.SUCCESS
 
         # Dialog not recognized or failed
@@ -2919,8 +3638,11 @@ class BuildingUpgradeTask:
                 self._error = "Execution finished without explicit result"
 
         success = self._result is BuildingUpgradeResult.SUCCESS
-        error_code, recoverable, recovery_action = _RESULT_TO_ERROR.get(self._result, (None, None, None))
-        self._error_code = error_code
+        legacy_error_code, recoverable, recovery_action = _RESULT_TO_ERROR.get(self._result, (None, None, None))
+        error_code = get_error_code_for_result(self._result, self.last_error_code)
+        self.last_error_code = error_code
+        # Keep the historical status() facet stable; public adapters use last_error_code.
+        self._error_code = legacy_error_code or error_code
         self._recoverable = recoverable
         self._recovery_action = recovery_action
 
@@ -2930,6 +3652,8 @@ class BuildingUpgradeTask:
             "upgraded_building": self._upgraded_building,
             "dependency_depth": self._dependency_depth,
             "dependency_chain": list(self._dependency_chain),
+            "camera_zone_state": self.navigator.camera_zone_state,
+            "error_code": error_code,
             "help_sent": self._help_sent,
             "elapsed_time": round((self._end_time - self._start_time), 3),
         }
@@ -2947,7 +3671,7 @@ class BuildingUpgradeTask:
             recovery_action=recovery_action,
         )
 
-        if success:
+        if success or self._result is BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
             terminal = "COMPLETED"
             self._set_state(BuildingUpgradeState.COMPLETED)
         elif self._result is BuildingUpgradeResult.CANCELLED:
@@ -2961,7 +3685,7 @@ class BuildingUpgradeTask:
 
         if not success and error_code:
             self._emit_event(
-                "ERROR",
+                BuildingUpgradeEventType.ERROR,
                 error_code=error_code,
                 message=self._error or error_code,
                 recoverable=bool(recoverable),
@@ -2969,7 +3693,7 @@ class BuildingUpgradeTask:
             )
 
         self._emit_event(
-            "COMPLETED",
+            BuildingUpgradeEventType.COMPLETED,
             success=success,
             summary=summary,
             result_type=self._result.value,

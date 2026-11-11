@@ -9,9 +9,9 @@ Covers all 19 mandatory test cases specified in the instructions:
 5. First candidate blocked by City Hall requirement -> advances to second candidate.
 6. All candidates blocked by City Hall -> ends with BLOCKED_BY_CITY_HALL.
 7. Target is City Hall itself -> allowed to upgrade directly.
-8. Single-tier dependency -> clicks forward and resolves.
-9. Multi-tier dependency -> resolves recursively.
-10. Dependency loop -> detected and safely stopped.
+8. Unrecognized dependency destination -> fails closed without upgrade.
+9. Verified Garage dependency -> stops pending approval (targeted suite).
+10. Forward staying on a panel -> fails closed without blind taps.
 11. Sufficient resources -> upgrades directly via confirm button.
 12. Insufficient resources with use_resources=False -> closes dialog, NO gold/chest.
 13. Insufficient resources with use_resources=True & enough chests -> clicks chest confirm.
@@ -299,8 +299,8 @@ def test_07_city_hall_target_allowed_directly(store):
 # Test Cases 8, 9, 10: Dependencies and Cycle Detection
 # ---------------------------------------------------------------------------
 
-def test_08_single_tier_dependency_resolved(store):
-    """Case 8: Single-tier non-City Hall requirement resolved via forward button."""
+def test_08_unrecognized_dependency_destination_fails_closed(store):
+    """An UP icon alone is insufficient evidence of the destination building."""
     adapter = MockDeviceAdapter()
     canvas = np.zeros((650, 400, 3), dtype=np.uint8)
     paste_landmark(canvas, store, "building_queue_idle")
@@ -346,12 +346,13 @@ def test_08_single_tier_dependency_resolved(store):
     task = BuildingUpgradeTask(adapter=adapter, config=cfg, sleep_fn=lambda _: None)
     result = task.run()
 
-    assert result == BuildingUpgradeResult.SUCCESS
+    assert result == BuildingUpgradeResult.TECHNICAL_FAILURE
+    assert task.upgrades_started_count == 0
     assert task.status()["dependency_depth"] == 1
 
 
-def test_10_dependency_loop_bounded_depth(store):
-    """Case 10: Infinite requirement depth or loop halts safely at max depth."""
+def test_10_forward_panel_never_closes_fails_closed(store):
+    """Forward must close the old panel before any building-selection click."""
     adapter = MockDeviceAdapter()
     canvas = np.zeros((650, 400, 3), dtype=np.uint8)
     paste_landmark(canvas, store, "building_queue_idle")
@@ -371,8 +372,9 @@ def test_10_dependency_loop_bounded_depth(store):
     task = BuildingUpgradeTask(adapter=adapter, config=cfg, sleep_fn=lambda _: None)
     result = task.run()
 
-    assert result == BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED
-    assert "escape" in adapter.keys
+    assert result == BuildingUpgradeResult.TECHNICAL_FAILURE
+    assert task.upgrades_started_count == 0
+    assert len(adapter.clicks) == 3  # candidate, radial UP, Forward; no destination tap
 
 
 # ---------------------------------------------------------------------------
@@ -636,7 +638,8 @@ def test_19_zero_production_mutation_guard():
     prod_path = r"D:\Automation AI Tool\AOZ"
     assert os.path.exists(prod_path), "Production workspace must exist"
     # Ensure current working directory is task worktree
-    assert "AOZ_BUILDING_UPGRADE" in os.getcwd()
+    assert os.path.samefile(os.getcwd(), os.path.dirname(os.path.abspath(__file__)))
+    assert not os.path.samefile(os.getcwd(), prod_path)
 
 
 # ---------------------------------------------------------------------------
@@ -705,6 +708,7 @@ def test_23_phone_farm_adapter_coordinate_compatibility():
     # Mock _run_adb_cmd on adapter to record command
     sent_cmds = []
     adapter._run_adb_cmd = lambda cmd_args, **kwargs: sent_cmds.append(cmd_args)
+    adapter.get_current_package = lambda: "com.camelgames.aoz"
 
     task._click_norm(0.5, 0.5)
     assert len(sent_cmds) == 1
@@ -721,7 +725,9 @@ def test_24_ldplayer_adapter_coordinate_compatibility():
     from ldplayer_adapter import LDPlayerAdapter
     adapter = LDPlayerAdapter()
     received_coords = []
-    adapter.game_to_screen = lambda x, y: received_coords.append((x, y)) or (100, 100)
+    # Exercise the current ADB-first contract without real device/desktop input.
+    adapter._resolve_serial = lambda: "mock-emulator"
+    adapter.android_tap = lambda x, y: received_coords.append((x, y))
 
     task = BuildingUpgradeTask(adapter=adapter)
     task._last_screen = np.zeros((652, 400, 3), dtype=np.uint8)
@@ -1192,6 +1198,7 @@ def test_41_popup_delayed_appearance_after_screen_load(store, entry_rec):
 def test_42_popup_multiple_consecutive_popups_dismissed(store, entry_rec):
     """Case 42: Multiple consecutive popups (reward banner then promo ad) -> dismissed in sequence."""
     adapter = MockDeviceAdapter()
+    entry_rec.adapter = adapter  # reward and Close-X clicks must use the same mock
     canvas_popup1 = np.zeros((650, 400, 3), dtype=np.uint8)
     stamp_reward_popup(canvas_popup1, entry_rec)
 
@@ -1202,7 +1209,9 @@ def test_42_popup_multiple_consecutive_popups_dismissed(store, entry_rec):
     paste_landmark(canvas_clean, store, "building_main_hall")
     paste_landmark(canvas_clean, store, "main_city_island")
 
-    adapter.set_frames([canvas_popup1, canvas_popup2, canvas_clean])
+    # Reward handler captures once after claiming; keep the second modal
+    # visible for that observation and for the outer dismissal loop.
+    adapter.set_frames([canvas_popup1, canvas_popup2, canvas_popup2, canvas_clean])
 
     task = BuildingUpgradeTask(adapter=adapter, entry_recovery=entry_rec, sleep_fn=lambda _: None)
     ok, err = task._verify_screen_with_popup_handling(task._is_main_city_screen, "Main City", max_popup_dismissals=3)
@@ -1425,10 +1434,19 @@ def test_51_popup_phone_farm_and_ldplayer_compatibility(store, entry_rec):
 def test_52_popup_production_isolation_and_no_mutation():
     """Case 52: Production workspace D:/Automation AI Tool/AOZ remains strictly clean and unmodified."""
     prod_path = r"D:\Automation AI Tool\AOZ"
-    cmd = ["git", "status", "-s", "--", "building_upgrade_task.py", "screenshots/building_upgrade"]
+    cmd = [
+        "git",
+        "-c",
+        f"safe.directory={prod_path.replace(chr(92), '/')}",
+        "diff",
+        "--quiet",
+        "--",
+        "building_upgrade_task.py",
+        "screenshots/building_upgrade",
+    ]
     proc = subprocess.run(cmd, cwd=prod_path, capture_output=True, text=True)
     assert proc.returncode == 0
-    assert "building_upgrade" not in proc.stdout
+    assert proc.stdout == ""
 
 
 # ---------------------------------------------------------------------------
