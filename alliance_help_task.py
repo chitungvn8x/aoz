@@ -30,6 +30,8 @@ from typing import Callable, List, Optional, Tuple, Dict, Any
 import cv2
 import numpy as np
 
+from roi_adapter import AnchorType, adapt_box_pixel
+
 try:
     from entry_recovery import EntryRecovery, EntryState
 except ImportError:
@@ -612,10 +614,18 @@ class AllianceHelpTask:
         h, w = screenshot.shape[:2]
         pat_h, pat_w = self._pattern_img.shape[:2]
 
-        ref_x1 = max(0, min(int(self._ref_box[0][0] * w), w - 1))
-        ref_y1 = max(0, min(int(self._ref_box[0][1] * h), h - 1))
-        ref_x2 = max(ref_x1 + 1, min(int(self._ref_box[1][0] * w), w))
-        ref_y2 = max(ref_y1 + 1, min(int(self._ref_box[1][1] * h), h))
+        if h > 652:
+            # The floating Help badge belongs to the bottom HUD.  Physical
+            # phones add height above that HUD, so proportional Y scaling
+            # would search the wrong area (notably on 400x822 Note10+).
+            (ref_x1, ref_y1), (ref_x2, ref_y2) = adapt_box_pixel(
+                self._ref_box, w, h, anchor=AnchorType.BOTTOM
+            )
+        else:
+            ref_x1 = max(0, min(int(self._ref_box[0][0] * w), w - 1))
+            ref_y1 = max(0, min(int(self._ref_box[0][1] * h), h - 1))
+            ref_x2 = max(ref_x1 + 1, min(int(self._ref_box[1][0] * w), w))
+            ref_y2 = max(ref_y1 + 1, min(int(self._ref_box[1][1] * h), h))
 
         # Pad search region by 15px to allow flexible template matching without resizing distortions
         pad = 15
@@ -790,8 +800,16 @@ class AllianceHelpTask:
                     stabilized = True
                     break
 
-                # Tap neutral area (avoid blind ESC at MAIN_CITY)
-                self.entry_recovery.click(350, 400)
+                # Bounded recovery is the only permitted fallback.  This task
+                # never opens a drawer, and must never send ESC in MAIN_CITY;
+                # any drawer owned by another flow must be retracted through
+                # its island landmark rather than by a blind task-level click.
+                ok_st, cur_st = self.entry_recovery.ensure_entry_state(
+                    EntryState.MAIN_CITY, max_attempts=1
+                )
+                if ok_st and cur_st == EntryState.MAIN_CITY:
+                    stabilized = True
+                    break
                 self.sleep_fn(0.8)
 
             if not stabilized:
