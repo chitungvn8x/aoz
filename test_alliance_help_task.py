@@ -16,6 +16,7 @@ and fail-closed behavior using mock adapters and mock entry recovery:
 import threading
 import time
 import unittest
+import re
 from unittest.mock import MagicMock, call
 import numpy as np
 
@@ -293,6 +294,83 @@ class TestAllianceHelpTask(unittest.TestCase):
         self.assertEqual(result, AllianceHelpResult.CANCELLED)
         self.assertEqual(task.status()["lifecycle"], "CANCELLED")
         self.assertEqual(task.status()["error_code"], AllianceHelpErrorCode.ERR_AH_CANCELLED.value)
+
+    def test_stabilization_uses_bounded_recovery_without_blind_click_or_esc(self):
+        """Unknown stabilization state uses one bounded recovery attempt only."""
+        self.mock_recovery.detect_state.return_value = (EntryState.UNKNOWN, 1.0)
+        self.mock_recovery.capture_screenshot.return_value = self.clean_screen
+
+        task = AllianceHelpTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        result = task.run()
+
+        self.assertEqual(result, AllianceHelpResult.NO_HELP_NEEDED)
+        self.mock_recovery.ensure_entry_state.assert_any_call(
+            EntryState.MAIN_CITY, max_attempts=1
+        )
+        self.mock_recovery.click.assert_not_called()
+        self.mock_recovery.press_esc.assert_not_called()
+        self.assertNotIn((350, 400), self.adapter.clicks)
+
+    def test_note10_badge_roi_is_bottom_anchored(self):
+        """A 400x822 phone searches the bottom-HUD badge at its shifted Y position."""
+        phone_height = 822
+        phone_clean = np.zeros((phone_height, self.screen_width, 3), dtype=np.uint8)
+        phone_with_badge = phone_clean.copy()
+        x1 = int(0.73 * self.screen_width)
+        baseline_y1 = int(0.8497 * 652)
+        y1 = phone_height - (652 - baseline_y1)
+        phone_with_badge[y1 : y1 + 31, x1 : x1 + 28] = self.badge_pattern
+        self.mock_recovery.capture_screenshot.side_effect = [
+            phone_clean,
+            phone_with_badge,
+            phone_clean,
+        ]
+
+        task = AllianceHelpTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        result = task.run()
+
+        self.assertEqual(result, AllianceHelpResult.ALL_HELPED)
+        self.assertEqual(len(self.adapter.clicks), 1)
+        click_x, click_y = self.adapter.clicks[0]
+        self.assertTrue(290 <= click_x <= 322)
+        self.assertTrue(724 <= click_y <= 754)
+
+    def test_zero_spending_and_adr0005_result_taxonomy(self):
+        """Only the detected free Help badge is clicked; telemetry uses ERR-AH-* codes."""
+        self.mock_recovery.capture_screenshot.side_effect = [
+            self.clean_screen,
+            self.screen_with_badge,
+            self.clean_screen,
+        ]
+        task = AllianceHelpTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        result = task.run()
+        structured = task.last_result()
+        status = task.status()
+
+        self.assertEqual(result, AllianceHelpResult.ALL_HELPED)
+        self.assertEqual(len(self.adapter.clicks), 1)
+        self.assertEqual(status["last_result"], structured.as_dict())
+        self.assertIsNone(status["error_code"])
+        for error_code in AllianceHelpErrorCode:
+            self.assertRegex(error_code.value, re.compile(r"^ERR-AH-[A-Z0-9_-]+$"))
 
 
 if __name__ == "__main__":

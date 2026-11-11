@@ -30,6 +30,8 @@ from typing import Callable, List, Optional, Tuple, Dict, Any
 import cv2
 import numpy as np
 
+from roi_adapter import AnchorType, adapt_box_pixel
+
 try:
     from entry_recovery import EntryRecovery, EntryState
 except ImportError:
@@ -802,7 +804,8 @@ class AllianceHelpTask:
                     stabilized = True
                     break
 
-                # If state is not clean MAIN_CITY, recover safely without blind clicks
+                # Bounded recovery is the only permitted fallback. This task
+                # never opens a drawer and must not issue blind task-level clicks.
                 if hasattr(self.entry_recovery, "ensure_entry_state"):
                     ok_st, cur_st = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY, max_attempts=1)
                     if ok_st and cur_st == EntryState.MAIN_CITY:
