@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "metadata": {
+    "serial": "R58M3717TZZ",
+    "account": "Peach",
+    "package": "com.camelgames.aoz.vn",
+    "foreground_evidence": "mFocusedWindow=com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity\nmTopActivityWindow=Window{9886825 u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity}\nmCurrentFocus=Window{9886825 u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity}\nmFocusedApp=ActivityRecord{df3ce94 u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t225}\nmFocusedWindow=Window{9886825 u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity}",
+    "normalized_viewport": [
+      400,
+      844
+    ],
+    "scale": 0.37037037037037035,
+    "terminal_result": "SKILL_ON_COOLDOWN",
+    "final_state": "MAIN_CITY",
+    "final_state_score": 0.3754245638847351,
+    "acceptance_status": "PASS"
+  },
+  "safety_violations": [],
+  "interactions": []
+}
