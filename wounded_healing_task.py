@@ -67,6 +67,9 @@ class WoundedHealingResult(Enum):
     RECOVERY_SCREEN_LOAD_FAILED = "RECOVERY_SCREEN_LOAD_FAILED"
     RECOVER_BUTTON_CLICK_FAILED = "RECOVER_BUTTON_CLICK_FAILED"
     EXIT_RECOVERY_FAILED = "EXIT_RECOVERY_FAILED"
+    PREMIUM_SPEND_BLOCKED = "PREMIUM_SPEND_BLOCKED"
+    RESOURCE_SPEND_BLOCKED = "RESOURCE_SPEND_BLOCKED"
+    INVALID_CONFIGURATION = "INVALID_CONFIGURATION"
     CANCELLED = "CANCELLED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
 
@@ -79,6 +82,9 @@ class WoundedHealingErrorCode(Enum):
     ERR_RECOVERY_SCREEN = "ERR-RECOVERY_SCREEN"
     ERR_RECOVER_CLICK = "ERR-RECOVER_CLICK"
     ERR_EXIT_FAILED = "ERR-EXIT_FAILED"
+    ERR_PREMIUM_SPEND_BLOCKED = "ERR-PREMIUM-SPEND-BLOCKED"
+    ERR_RESOURCE_SPEND_BLOCKED = "ERR-RESOURCE-SPEND-BLOCKED"
+    ERR_INVALID_CONFIGURATION = "ERR-INVALID-CONFIGURATION"
     ERR_CANCELLED = "ERR-CANCELLED"
     ERR_TECHNICAL = "ERR-TECHNICAL"
 
@@ -102,6 +108,8 @@ class WoundedHealingConfig:
     enable_collect: bool = True
     enable_heal: bool = True
     enable_alliance_help: bool = True
+    # Governance invariant: this task never opens or spends bag resources.
+    use_resources: bool = False
     floating_help_threshold: float = 0.85
     timeout_s: float = 40.0
     screenshot_dir: Optional[str] = None
@@ -112,6 +120,7 @@ class WoundedHealingConfig:
             enable_collect=bool(d.get("enable_collect", True)),
             enable_heal=bool(d.get("enable_heal", True)),
             enable_alliance_help=bool(d.get("enable_alliance_help", True)),
+            use_resources=bool(d.get("use_resources", False)),
             floating_help_threshold=float(d.get("floating_help_threshold", 0.85)),
             timeout_s=float(d.get("timeout_s", 40.0)),
             screenshot_dir=d.get("screenshot_dir"),
@@ -140,7 +149,7 @@ class WoundedHealingConfig:
                         k, v = line.split(":", 1)
                         k = k.strip()
                         v = v.strip().lower()
-                        if k in ("enable_collect", "enable_heal", "enable_alliance_help"):
+                        if k in ("enable_collect", "enable_heal", "enable_alliance_help", "use_resources"):
                             data[k] = v in ("true", "1", "yes")
                         elif k in ("floating_help_threshold", "timeout_s"):
                             try:
@@ -192,6 +201,20 @@ class WoundedHealingTaskResult:
             )
         return super().__eq__(other)
 
+    def as_dict(self) -> Dict[str, Any]:
+        """Return a JSON-serializable ADR-0005 result representation."""
+        return {
+            "success": self.success,
+            "result_type": self.result_type.value,
+            "collected_healed": self.collected_healed,
+            "started_healing": self.started_healing,
+            "requested_alliance_help": self.requested_alliance_help,
+            "elapsed_time": self.elapsed_time,
+            "summary": self.summary,
+            "error_code": self.error_code,
+            "payload": dict(self.payload),
+        }
+
 
 # ---------------------------------------------------------------------------
 # Coordinate and Landmark Helpers
@@ -202,13 +225,10 @@ def _center_absolute(ref_box: Tuple[Tuple[float, float], Tuple[float, float]],
                      anchor: Optional[AnchorType] = None) -> Tuple[int, int]:
     """Calculate center pixel from normalized ref_box ((x1, y1), (x2, y2))."""
     W, H = wh
-    if H == 652:
-        (x1, y1), (x2, y2) = ref_box
-        cx = (x1 + x2) / 2.0
-        cy = (y1 + y2) / 2.0
-        return int(cx * W), int(cy * H)
-    else:
+    if H != 652:
         return adapt_box_center(ref_box, W, H, anchor=anchor)
+    (x1, y1), (x2, y2) = ref_box
+    return int((x1 + x2) / 2.0 * W), int((y1 + y2) / 2.0 * H)
 
 
 def _strip_absolute(ref_box: Tuple[Tuple[float, float], Tuple[float, float]],
@@ -216,19 +236,13 @@ def _strip_absolute(ref_box: Tuple[Tuple[float, float], Tuple[float, float]],
                     wh: Tuple[int, int],
                     anchor: Optional[AnchorType] = None) -> Tuple[int, int]:
     """Calculate pixel coords from relative offset (ox, oy) inside ref_box."""
+    ox, oy = offset_frac
     W, H = wh
-    if H == 652:
-        (x1, y1), (x2, y2) = ref_box
-        ox, oy = offset_frac
-        ax = x1 + (x2 - x1) * ox
-        ay = y1 + (y2 - y1) * oy
-        return int(ax * W), int(ay * H)
-    else:
-        ((rx1, ry1), (rx2, ry2)) = adapt_box_pixel(ref_box, W, H, anchor=anchor)
-        ox, oy = offset_frac
-        x_px = int(rx1 + (rx2 - rx1) * ox)
-        y_px = int(ry1 + (ry2 - ry1) * oy)
-        return x_px, y_px
+    if H != 652:
+        (rx1, ry1), (rx2, ry2) = adapt_box_pixel(ref_box, W, H, anchor=anchor)
+        return int(rx1 + (rx2 - rx1) * ox), int(ry1 + (ry2 - ry1) * oy)
+    (x1, y1), (x2, y2) = ref_box
+    return int((x1 + (x2 - x1) * ox) * W), int((y1 + (y2 - y1) * oy) * H)
 
 
 # ---------------------------------------------------------------------------
@@ -239,14 +253,14 @@ class HospitalFrame:
     """Validated landmark frame loaded from patterns/Hospital or patterns/Shared."""
 
     DEFAULT_THRESHOLDS = {
-        "slot_logistics_center": 0.50,
-        "btn_logistics_collect_blue": 0.50,
-        "label_logistics_heal_wounded_red": 0.50,
-        "header_hospital_recovery": 0.50,
-        "btn_hospital_recover_green": 0.50,
+        "slot_logistics_center": 0.80,
+        "btn_logistics_collect_blue": 0.80,
+        "label_logistics_heal_wounded_red": 0.55,
+        "header_hospital_recovery": 0.80,
+        "btn_hospital_recover_green": 0.80,
         "icon_hospital_floating_help": 0.85,
         "frame_quick_menu_arrow": 0.75,
-        "frame_main_city_island": 0.70,
+        "frame_main_city_island": 0.75,
     }
 
     def __init__(self, name: str, base_dir: Optional[str] = None):
@@ -321,14 +335,16 @@ class HospitalFrame:
         thr = threshold if threshold is not None else self.threshold
 
         h, w = screenshot.shape[:2]
-        if h == 652:
+        if h != 652:
+            (rx1, ry1), (rx2, ry2) = adapt_box_pixel(
+                self.ref_box, w, h, anchor=self.anchor
+            )
+        else:
             (x1, y1), (x2, y2) = self.ref_box
             rx1 = max(0, min(int(x1 * w), w - 1))
             ry1 = max(0, min(int(y1 * h), h - 1))
             rx2 = max(rx1 + 1, min(int(x2 * w), w))
             ry2 = max(ry1 + 1, min(int(y2 * h), h))
-        else:
-            (rx1, ry1), (rx2, ry2) = adapt_box_pixel(self.ref_box, w, h, anchor=self.anchor)
 
         pat_h, pat_w = self.pattern.shape[:2]
 
@@ -364,31 +380,14 @@ class HospitalFrame:
                 self.last_detected_center = (sx1 + loc[0] + pat_w // 2, sy1 + loc[1] + pat_h // 2)
                 return True, score
 
-            # 2. Scoped ROI search fallback for slot and modal landmarks
-            if self.name in ("slot_logistics_center", "header_hospital_recovery", "btn_hospital_recover_green", "btn_logistics_collect_blue", "label_logistics_heal_wounded_red"):
-                if self.name in ("slot_logistics_center", "btn_logistics_collect_blue", "label_logistics_heal_wounded_red"):
-                    # Drawer Column 2 (Logistics slot)
-                    dx1 = int(0.18 * w)
-                    dx2 = int(0.45 * w)
-                    dy1 = int(0.45 * h)
-                    dy2 = int(0.65 * h)
-                elif self.name == "header_hospital_recovery":
-                    # Top modal header
-                    dx1 = int(0.20 * w)
-                    dx2 = int(0.80 * w)
-                    dy1 = 0
-                    dy2 = int(0.15 * h)
-                elif self.name == "btn_hospital_recover_green":
-                    # Bottom-right recovery button
-                    dx1 = int(0.50 * w)
-                    dx2 = w
-                    dy1 = int(0.80 * h)
-                    dy2 = h
-                else:
-                    dx1, dx2, dy1, dy2 = 0, w, 0, h
-
-                scoped_roi = screenshot[dy1:dy2, dx1:dx2]
-                score, loc = _match_region(scoped_roi)
+            # 2. Drawer-wide search fallback for slot and modal landmarks
+            if self.name in ("slot_logistics_center", "header_hospital_recovery", "btn_hospital_recover_green"):
+                dx1 = 0
+                dx2 = min(w, int(0.60 * w)) if self.name == "slot_logistics_center" else w
+                dy1 = int(0.15 * h) if self.name == "slot_logistics_center" else 0
+                dy2 = min(h, int(0.88 * h)) if self.name == "slot_logistics_center" else h
+                drawer_roi = screenshot[dy1:dy2, dx1:dx2]
+                score, loc = _match_region(drawer_roi)
                 if score >= thr:
                     self.last_detected_center = (dx1 + loc[0] + pat_w // 2, dy1 + loc[1] + pat_h // 2)
                     return True, score
@@ -446,7 +445,18 @@ class WoundedHealingTask:
         "icon_hospital_floating_help",
         "frame_quick_menu_arrow",
         "frame_main_city_island",
+        # Optional safety watchdog landmarks. Missing templates are safe: they
+        # remain unavailable and are never used as click targets.
+        "frame_hospital_diamond_heal_prompt",
+        "frame_hospital_instant_recovery_prompt",
+        "frame_hospital_resource_prompt",
     ]
+
+    SPEND_GUARD_LANDMARKS = {
+        "frame_hospital_diamond_heal_prompt": WoundedHealingResult.PREMIUM_SPEND_BLOCKED,
+        "frame_hospital_instant_recovery_prompt": WoundedHealingResult.PREMIUM_SPEND_BLOCKED,
+        "frame_hospital_resource_prompt": WoundedHealingResult.RESOURCE_SPEND_BLOCKED,
+    }
 
     def __init__(self, adapter, config: Optional[WoundedHealingConfig] = None,
                  config_path: str = "config/wounded_healing_config.yaml",
@@ -455,7 +465,9 @@ class WoundedHealingTask:
                  **kwargs):
         self.adapter = adapter
         self.on_progress = on_progress
-        if config is not None:
+        if isinstance(config, dict):
+            self.config = WoundedHealingConfig.from_dict(config)
+        elif config is not None:
             self.config = config
         else:
             self.config = WoundedHealingConfig.from_yaml(config_path)
@@ -479,6 +491,26 @@ class WoundedHealingTask:
         self.initialize()
 
     # -- Lifecycle Management (ADR-0005) -----------------------------------
+
+    @staticmethod
+    def config_schema() -> Dict[str, Any]:
+        """Expose the strongly typed configuration facet required by ADR-0005."""
+        return {
+            "enable_collect": {"type": "boolean", "default": True},
+            "enable_heal": {"type": "boolean", "default": True},
+            "enable_alliance_help": {"type": "boolean", "default": True},
+            "use_resources": {
+                "type": "boolean",
+                "default": False,
+                "const": False,
+                "description": "Bag resources are prohibited for wounded healing.",
+            },
+            "floating_help_threshold": {
+                "type": "number", "default": 0.85, "minimum": 0.0, "maximum": 1.0
+            },
+            "timeout_s": {"type": "number", "default": 40.0, "exclusiveMinimum": 0.0},
+            "screenshot_dir": {"type": ["string", "null"], "default": None},
+        }
 
     def initialize(self) -> None:
         """Initialize task, load landmark templates."""
@@ -533,10 +565,13 @@ class WoundedHealingTask:
         self._set_lifecycle("STOPPING")
 
     def cancel(self) -> None:
-        """Cancel task immediately and attempt safe screen recovery."""
+        """Request cooperative cancellation without issuing navigation input."""
         self._cancelled = True
         self._set_lifecycle("CANCELLED")
-        self._recover_to_main_city_best_effort()
+
+    def is_running(self) -> bool:
+        """Return whether the synchronous runner is currently active."""
+        return self.lifecycle_state in ("RUNNING", "STOPPING")
 
     def reset(self) -> None:
         """Reset internal state to READY."""
@@ -558,6 +593,9 @@ class WoundedHealingTask:
         """Return standardized status dictionary per ADR-0005."""
         return {
             "state": self.lifecycle_state,
+            "domain_state": self.domain_state.value,
+            "is_running": self.is_running(),
+            "cancelled": self._cancelled,
             "progress": {
                 "percentage": self._progress_pct,
                 "message": self._progress_msg,
@@ -565,6 +603,7 @@ class WoundedHealingTask:
             "current_operation": self._current_op,
             "started_at": self._started_at,
             "updated_at": self._updated_at,
+            "last_result": self._last_result.as_dict() if self._last_result else None,
         }
 
     # -- Internal Utilities & Navigation -----------------------------------
@@ -593,10 +632,13 @@ class WoundedHealingTask:
         return False
 
     def _recover_to_main_city_best_effort(self) -> None:
-        """Best effort recovery to MAIN_CITY using press_key/esc and entry_recovery."""
+        """Recover only through a verified world-map transition; never send ESC."""
         try:
             recovery = self._get_entry_recovery()
-            recovery.ensure_entry_state(EntryState.MAIN_CITY, max_attempts=2)
+            screenshot = self._capture()
+            state, _ = recovery.detect_state(screenshot)
+            if state == EntryState.WORLD_MAP_READY:
+                recovery.toggle_entry_state(EntryState.WORLD_MAP_READY, EntryState.MAIN_CITY)
         except Exception:
             pass
 
@@ -607,14 +649,6 @@ class WoundedHealingTask:
             return False
         det, _ = frame.detect(screenshot, threshold=threshold)
         return det
-
-    def _is_drawer_content_present(self, screenshot) -> bool:
-        """Check if drawer is open via slot_logistics_center or its badges."""
-        return (
-            self._is_landmark_present("slot_logistics_center", screenshot)
-            or self._is_landmark_present("label_logistics_heal_wounded_red", screenshot)
-            or self._is_landmark_present("btn_logistics_collect_blue", screenshot)
-        )
 
     def _click_landmark(self, name: str, screenshot, offset: Optional[Tuple[float, float]] = None) -> bool:
         """Click center or relative offset of landmark."""
@@ -627,6 +661,23 @@ class WoundedHealingTask:
 
     def run(self, execution_context: Optional[Dict[str, Any]] = None,
             cancellation_token: Any = None) -> WoundedHealingTaskResult:
+        """Run safely, converting unexpected adapter failures to a typed result."""
+        wrapper_start = time.time()
+        try:
+            return self._run_impl(execution_context, cancellation_token)
+        except Exception as exc:
+            self._set_domain_state(WoundedHealingState.FAILED)
+            self._set_lifecycle("FAILED")
+            return self._build_result(
+                False,
+                WoundedHealingResult.TECHNICAL_FAILURE,
+                wrapper_start,
+                summary=f"Unexpected wounded-healing failure: {type(exc).__name__}: {exc}",
+                error_code=WoundedHealingErrorCode.ERR_TECHNICAL.value,
+            )
+
+    def _run_impl(self, execution_context: Optional[Dict[str, Any]] = None,
+                  cancellation_token: Any = None) -> WoundedHealingTaskResult:
         """
         Synchronous execution entry point per ADR-0005.
         Executes the full Wounded Healing & Hospital Logistics cycle.
@@ -636,6 +687,19 @@ class WoundedHealingTask:
         self._set_lifecycle("RUNNING")
         self._set_domain_state(WoundedHealingState.ENTRY)
         self._update_progress(5, "Verifying entry state", "Entry Check")
+
+        if not isinstance(self.config, WoundedHealingConfig):
+            return self._build_result(
+                False, WoundedHealingResult.INVALID_CONFIGURATION, start_time,
+                summary="config must be a WoundedHealingConfig or mapping.",
+                error_code=WoundedHealingErrorCode.ERR_INVALID_CONFIGURATION.value,
+            )
+        if self.config.use_resources:
+            return self._build_result(
+                False, WoundedHealingResult.RESOURCE_SPEND_BLOCKED, start_time,
+                summary="use_resources=True is prohibited; no bag resource was opened or spent.",
+                error_code=WoundedHealingErrorCode.ERR_RESOURCE_SPEND_BLOCKED.value,
+            )
 
         # Step 1: Precondition check & Entry State Recovery
         if self._is_cancelled(cancellation_token):
@@ -676,21 +740,10 @@ class WoundedHealingTask:
                                        error_code=WoundedHealingErrorCode.ERR_CANCELLED.value)
 
         screenshot = self._capture()
-        slot_detected = self._is_drawer_content_present(screenshot)
+        slot_detected = self._is_landmark_present("slot_logistics_center", screenshot)
         if not slot_detected:
-            # 1. Dynamic template detection of quick menu arrow
-            arrow_frame = self.frames.get("frame_quick_menu_arrow")
-            arrow_clicked = False
-            if arrow_frame:
-                det_arrow, _ = arrow_frame.detect(screenshot, threshold=0.50)
-                if det_arrow and arrow_frame.last_detected_center:
-                    cx, cy = arrow_frame.last_detected_center
-                    self.adapter.click(max(20, cx), cy)
-                    arrow_clicked = True
-
-            # 2. Fallback to ref_box offset (0.90, 0.50)
-            if not arrow_clicked:
-                arrow_clicked = self._click_landmark("frame_quick_menu_arrow", screenshot, offset=(0.90, 0.50))
+            # Click quick menu arrow with offset (0.90, 0.50) to ensure registration
+            arrow_clicked = self._click_landmark("frame_quick_menu_arrow", screenshot, offset=(0.90, 0.50))
             if not arrow_clicked:
                 arrow_clicked = self._click_landmark("frame_quick_menu_arrow", screenshot)
 
@@ -701,25 +754,17 @@ class WoundedHealingTask:
                                            summary="frame_quick_menu_arrow not found or not clickable.",
                                            error_code=WoundedHealingErrorCode.ERR_PANEL_OPEN_FAILED.value)
 
-            time.sleep(1.8)  # Wait for slide open
+            time.sleep(1.2)  # Wait for slide open
             screenshot = self._capture()
 
-            # Verify drawer panel opened by checking slot_logistics_center or badges
-            slot_detected = self._is_drawer_content_present(screenshot)
+            # Verify drawer panel opened by checking slot_logistics_center
+            slot_detected = self._is_landmark_present("slot_logistics_center", screenshot)
             if not slot_detected:
                 # Retry click arrow once more
-                if arrow_frame:
-                    det_arrow, _ = arrow_frame.detect(screenshot, threshold=0.50)
-                    if det_arrow and arrow_frame.last_detected_center:
-                        cx, cy = arrow_frame.last_detected_center
-                        self.adapter.click(max(20, cx), cy)
-                    else:
-                        self._click_landmark("frame_quick_menu_arrow", screenshot, offset=(0.90, 0.50))
-                else:
-                    self._click_landmark("frame_quick_menu_arrow", screenshot, offset=(0.90, 0.50))
-                time.sleep(1.8)
+                self._click_landmark("frame_quick_menu_arrow", screenshot, offset=(0.90, 0.50))
+                time.sleep(1.2)
                 screenshot = self._capture()
-                slot_detected = self._is_drawer_content_present(screenshot)
+                slot_detected = self._is_landmark_present("slot_logistics_center", screenshot)
 
             if not slot_detected:
                 self._recover_to_main_city_best_effort()
@@ -742,7 +787,7 @@ class WoundedHealingTask:
                                        error_code=WoundedHealingErrorCode.ERR_CANCELLED.value)
 
         # Verify slot_logistics_center landmark presence
-        if not self._is_drawer_content_present(screenshot):
+        if not self._is_landmark_present("slot_logistics_center", screenshot):
             self._close_quick_menu()
             self._set_domain_state(WoundedHealingState.FAILED)
             self._set_lifecycle("FAILED")
@@ -768,11 +813,11 @@ class WoundedHealingTask:
                 screenshot = self._capture()
 
                 # Verify Hospital Recovery header with retry
-                header_detected = self._is_landmark_present("header_hospital_recovery", screenshot)
+                header_detected = self._is_landmark_present("header_hospital_recovery", screenshot, threshold=0.70)
                 if not header_detected:
                     time.sleep(0.8)
                     screenshot = self._capture()
-                    header_detected = self._is_landmark_present("header_hospital_recovery", screenshot)
+                    header_detected = self._is_landmark_present("header_hospital_recovery", screenshot, threshold=0.70)
 
                 if not header_detected:
                     self._recover_to_main_city_best_effort()
@@ -786,12 +831,16 @@ class WoundedHealingTask:
                 self._set_domain_state(WoundedHealingState.HOSPITAL_RECOVERY_SCREEN)
                 self._update_progress(70, "Hospital Recovery modal loaded. Triggering recover", "Trigger Recover")
 
+                blocked = self._detect_spend_prompt(screenshot)
+                if blocked is not None:
+                    return self._spend_blocked_result(blocked, start_time, collected_healed)
+
                 # Click btn_hospital_recover_green with retry
-                recover_detected = self._is_landmark_present("btn_hospital_recover_green", screenshot)
+                recover_detected = self._is_landmark_present("btn_hospital_recover_green", screenshot, threshold=0.70)
                 if not recover_detected:
                     time.sleep(0.6)
                     screenshot = self._capture()
-                    recover_detected = self._is_landmark_present("btn_hospital_recover_green", screenshot)
+                    recover_detected = self._is_landmark_present("btn_hospital_recover_green", screenshot, threshold=0.70)
 
                 if not recover_detected:
                     self._recover_to_main_city_best_effort()
@@ -802,10 +851,22 @@ class WoundedHealingTask:
                                                summary="btn_hospital_recover_green not found on recovery screen.",
                                                error_code=WoundedHealingErrorCode.ERR_RECOVER_CLICK.value)
 
-                self._click_landmark("btn_hospital_recover_green", screenshot)
+                if not self._click_landmark("btn_hospital_recover_green", screenshot):
+                    return self._build_result(
+                        False, WoundedHealingResult.RECOVER_BUTTON_CLICK_FAILED, start_time,
+                        collected_healed=collected_healed,
+                        summary="btn_hospital_recover_green could not be clicked.",
+                        error_code=WoundedHealingErrorCode.ERR_RECOVER_CLICK.value,
+                    )
+                # A normal heal starts directly. Premium/instant/resource paths
+                # open a prompt; never click anything inside such a prompt.
+                time.sleep(1.2)
+                screenshot = self._capture()
+                blocked = self._detect_spend_prompt(screenshot)
+                if blocked is not None:
+                    return self._spend_blocked_result(blocked, start_time, collected_healed)
                 started_healing = True
                 self._set_domain_state(WoundedHealingState.HEALING_STARTED)
-                time.sleep(1.2)  # Modal closes automatically upon recover click
 
         # Step 4: Close Quick Menu via frame_main_city_island
         self._set_domain_state(WoundedHealingState.EXIT_RECOVERY)
@@ -883,36 +944,63 @@ class WoundedHealingTask:
         }
 
     def _close_quick_menu(self) -> bool:
-        """Close drawer panel by clicking frame_main_city_island (or bottom-left map/island button)."""
+        """Retract the drawer using landmarks only; never send ESC in MAIN_CITY."""
         screenshot = self._capture()
+        if not self._is_landmark_present("frame_main_city_island", screenshot):
+            return False
         clicked = self._click_landmark("frame_main_city_island", screenshot)
-        map_menu_box = ((0.0125, 0.9387), (0.0875, 0.9693))
         if not clicked:
-            # Fallback to normalized map_menu island alias ((0.0125, 0.9387), (0.0875, 0.9693))
-            h, w = screenshot.shape[:2]
-            cx, cy = _center_absolute(map_menu_box, (w, h), anchor=AnchorType.BOTTOM)
-            self.adapter.click(cx, cy)
+            return False
 
-        time.sleep(1.8)  # Wait for panel retraction
+        time.sleep(1.5)  # Wait for panel retraction
         screenshot = self._capture()
         recovery = self._get_entry_recovery()
         st, _ = recovery.detect_state(screenshot)
         if st == EntryState.MAIN_CITY:
             return True
 
-        # Second fallback click
-        h, w = screenshot.shape[:2]
-        cx, cy = _center_absolute(map_menu_box, (w, h), anchor=AnchorType.BOTTOM)
-        self.adapter.click(cx, cy)
-        time.sleep(1.2)
+        # One bounded retry is allowed only after reacquiring the landmark.
+        if not self._is_landmark_present("frame_main_city_island", screenshot):
+            return False
+        if not self._click_landmark("frame_main_city_island", screenshot):
+            return False
+        time.sleep(1.0)
         screenshot = self._capture()
         st, _ = recovery.detect_state(screenshot)
         if st == EntryState.MAIN_CITY:
             return True
 
-        # Ensure entry state bounded check
-        success, final_st = recovery.ensure_entry_state(EntryState.MAIN_CITY, max_attempts=2)
-        return bool(success) and final_st == EntryState.MAIN_CITY
+        return False
+
+    def _detect_spend_prompt(self, screenshot) -> Optional[WoundedHealingResult]:
+        """Return the prohibited spend category visible in the current frame."""
+        for landmark, result_type in self.SPEND_GUARD_LANDMARKS.items():
+            if self._is_landmark_present(landmark, screenshot):
+                return result_type
+        return None
+
+    def _spend_blocked_result(
+        self,
+        result_type: WoundedHealingResult,
+        start_time: float,
+        collected_healed: bool,
+    ) -> WoundedHealingTaskResult:
+        premium = result_type == WoundedHealingResult.PREMIUM_SPEND_BLOCKED
+        error_code = (
+            WoundedHealingErrorCode.ERR_PREMIUM_SPEND_BLOCKED.value
+            if premium else WoundedHealingErrorCode.ERR_RESOURCE_SPEND_BLOCKED.value
+        )
+        subject = "premium currency/instant recovery" if premium else "bag resource"
+        self._emit_event(WoundedHealingEventType.WARNING, {
+            "message": f"Blocked {subject} prompt; no confirmation input was sent.",
+            "operation": "Spend Guard",
+        })
+        return self._build_result(
+            False, result_type, start_time,
+            collected_healed=collected_healed,
+            summary=f"Detected {subject} prompt and failed closed without spending.",
+            error_code=error_code,
+        )
 
     def _build_result(self, success: bool, result_type: WoundedHealingResult,
                       start_time: float,
@@ -941,6 +1029,13 @@ class WoundedHealingTask:
                 "error_code": error_code
             }
         )
+        if success:
+            self._set_lifecycle("COMPLETED")
+        elif result_type == WoundedHealingResult.CANCELLED:
+            self._set_lifecycle("CANCELLED")
+        else:
+            self._set_domain_state(WoundedHealingState.FAILED)
+            self._set_lifecycle("FAILED")
         self._last_result = res
         return res
 
