@@ -520,6 +520,65 @@ class TestBioExplorationTask(unittest.TestCase):
         self.assertEqual(refresh_clicks[0], 3)
         self.assertTrue(task.last_result().success)
 
+    def test_premium_spend_prompt_aborts_without_prompt_interaction(self):
+        """A diamond prompt is terminal and is never confirmed or dismissed."""
+        task = BioExplorationTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        def mock_detect_pattern(name, screen, threshold=None):
+            visible = {
+                "icon_bio_radar_floating",
+                "title_bio_exploration",
+                "title_bio_mining",
+                "prompt_bio_diamond_spend",
+            }
+            return (name in visible, 0.05 if name in visible else 1.0)
+
+        task._detect_pattern = MagicMock(side_effect=mock_detect_pattern)
+        task._is_slot_explorable = MagicMock(return_value=True)
+        task._detect_slot_tier = MagicMock(
+            return_value=(BioExplorationTask.TIER_PURPLE, 0.02)
+        )
+
+        result = task.run()
+
+        self.assertEqual(result, BioExplorationResult.PREMIUM_SPEND_BLOCKED)
+        self.assertEqual(
+            task.last_result().error_code,
+            BioExplorationErrorCode.ERR_PREMIUM_SPEND_BLOCKED.value,
+        )
+        # Only the radar and selected free exploration action were clicked.
+        self.assertEqual(len(self.adapter.clicks), 2)
+        self.mock_recovery.press_esc.assert_not_called()
+
+    def test_panel_retraction_uses_close_landmark_without_esc(self):
+        """Drawer retraction uses the detected Close-X and never a blind coordinate/ESC."""
+        task = BioExplorationTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+        self.mock_recovery.find_close_x_button.return_value = (351, 77)
+
+        self.assertTrue(task._close_exploration_panel())
+
+        self.mock_recovery.find_close_x_button.assert_called_once_with(self.dummy_screen)
+        self.mock_recovery.click.assert_called_once_with(351, 77)
+        self.mock_recovery.press_esc.assert_not_called()
+        self.assertEqual(self.adapter.clicks, [])
+
+    def test_config_rejects_unsafe_values(self):
+        """Strong configuration validation rejects negative limits and invalid thresholds."""
+        with self.assertRaises(ValueError):
+            BioExplorationConfig(max_refresh_attempts=-1)
+        with self.assertRaises(ValueError):
+            BioExplorationConfig(threshold=1.01)
+
 
 if __name__ == "__main__":
     unittest.main()

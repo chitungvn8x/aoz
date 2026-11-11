@@ -13,8 +13,8 @@ Automates the daily biochemical exploration and rewards collection in Age of Ori
    - STRICT SAFETY GUARD: NEVER clicks refresh if 'Miễn phí' is absent (no gold/diamond spending).
      When free refreshes run out, selects the highest available tier (Blue > Green).
    - Dispatches exploration (btn_bio_explore) -> waits 2.0s for mining animation (title_bio_mining)
-     -> clicks btn_bio_claim_reward -> dismisses congrats popup (header_congrats_vi) with ESC.
-6. Closes panel with ESC and verifies safe recovery to MAIN_CITY.
+     -> clicks btn_bio_claim_reward -> dismisses congrats popup (header_congrats_vi).
+6. Closes the panel through a detected Close-X landmark and verifies safe recovery to MAIN_CITY.
 7. Preserves True-color BGR without color channel swapping.
 
 Adheres strictly to ADR-0005 Programmatic Application Integration Contract:
@@ -71,6 +71,7 @@ class BioExplorationResult(Enum):
     EXPLORE_CLICK_FAILED = "EXPLORE_CLICK_FAILED"
     ENTRY_RECOVERY_FAILED = "ENTRY_RECOVERY_FAILED"
     SCREEN_STABILIZATION_FAILED = "SCREEN_STABILIZATION_FAILED"
+    PREMIUM_SPEND_BLOCKED = "PREMIUM_SPEND_BLOCKED"
     CANCELLED = "CANCELLED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
 
@@ -94,6 +95,7 @@ class BioExplorationErrorCode(Enum):
     ERR_MINING_POPUP_FAILED = "ERR-BE-MINING_POPUP_FAILED"
     ERR_CLAIM_REWARD_FAILED = "ERR-BE-CLAIM_REWARD_FAILED"
     ERR_CLOSE_FAILED = "ERR-BE-CLOSE_FAILED"
+    ERR_PREMIUM_SPEND_BLOCKED = "ERR-BE-PREMIUM-SPEND-BLOCKED"
     ERR_CANCELLED = "ERR-BE-CANCELLED"
     ERR_TECHNICAL_FAILURE = "ERR-BE-TECHNICAL_FAILURE"
 
@@ -127,6 +129,11 @@ _RESULT_ERROR_INFO: Dict[BioExplorationResult, Tuple[Optional[str], Optional[boo
         BioExplorationErrorCode.ERR_SCREEN_STABILIZATION_FAILED.value,
         True,
         "MANUAL_MODAL_DISMISS_AND_RETRY",
+    ),
+    BioExplorationResult.PREMIUM_SPEND_BLOCKED: (
+        BioExplorationErrorCode.ERR_PREMIUM_SPEND_BLOCKED.value,
+        False,
+        "ABORT_WITHOUT_CONFIRMING_SPEND",
     ),
     BioExplorationResult.CANCELLED: (
         BioExplorationErrorCode.ERR_CANCELLED.value,
@@ -181,6 +188,24 @@ class BioExplorationConfig:
     def __post_init__(self):
         if self.max_rounds is not None:
             self.max_exploration_rounds = self.max_rounds
+        integer_limits = {
+            "max_stabilize_attempts": self.max_stabilize_attempts,
+            "max_exploration_rounds": self.max_exploration_rounds,
+            "max_refresh_attempts": self.max_refresh_attempts,
+        }
+        for name, value in integer_limits.items():
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        for name in ("mining_animation_delay_s", "post_click_delay_s", "timeout_s"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                raise ValueError(f"{name} must be a non-negative number")
+        for name in ("threshold", "tier_threshold"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} must be a number between 0 and 1")
+        if not isinstance(self.pattern_dir, str) or not self.pattern_dir.strip():
+            raise ValueError("pattern_dir must be a non-empty string")
 
 
 @dataclass
@@ -204,7 +229,7 @@ class BioExplorationTask:
       6. EVALUATING_TIERS: inspect 3 mission slots (Purple > Blue > Green).
       7. REFRESHING_FREE: refresh missions strictly when free ('Miễn phí').
       8. DISPATCHING_EXPLORE: click explore button, wait animation, claim, dismiss popup.
-      9. CLOSING_PANEL: send ESC and verify clean return to MAIN_CITY.
+      9. CLOSING_PANEL: click a detected Close-X landmark and verify MAIN_CITY.
       10. COMPLETE: terminal outcome.
     """
 
@@ -398,6 +423,10 @@ class BioExplorationTask:
             "tier_item_blue",
             "tier_item_green",
             "header_congrats_vi",
+            # Optional safety landmarks. A deployment may add either template;
+            # if detected, execution aborts without clicking the prompt.
+            "prompt_bio_diamond_spend",
+            "prompt_bio_gold_spend",
         ]
 
         for name in pattern_names:
@@ -672,16 +701,16 @@ class BioExplorationTask:
         cy = int(((y1 + y2) / 2.0) * h)
         return cx, cy
 
-    def _click_box(self, box: Tuple[Tuple[float, float], Tuple[float, float]], screenshot: Optional[np.ndarray]) -> None:
-        """Click the center of a normalized box."""
-        if self.adapter is None:
-            return
-        w, h = 400, 652
-        if screenshot is not None and len(screenshot.shape) >= 2:
-            h, w = screenshot.shape[:2]
+    def _click_box(self, box: Tuple[Tuple[float, float], Tuple[float, float]], screenshot: Optional[np.ndarray]) -> bool:
+        """Click a pattern-defined box only when a current screenshot establishes scale."""
+        if self.adapter is None or screenshot is None or len(screenshot.shape) < 2:
+            return False
+        h, w = screenshot.shape[:2]
         cx, cy = self._box_to_pixel(box, w, h)
         if hasattr(self.adapter, "click"):
             self.adapter.click(cx, cy)
+            return True
+        return False
 
     def _click(self, x: int, y: int) -> None:
         """Click at specific coordinates via adapter."""
@@ -707,30 +736,45 @@ class BioExplorationTask:
             elif hasattr(self.adapter, "send_key"):
                 self.adapter.send_key("{ESC}")
 
-    def _close_exploration_panel(self) -> None:
-        """Close exploration panel using top-right close 'X' button with ESC fallback."""
-        w, h = 400, 652
-        screenshot = self._capture()
-        if screenshot is not None and len(screenshot.shape) >= 2:
-            h, w = screenshot.shape[:2]
+    def _close_exploration_panel(self) -> bool:
+        """Retract the panel only through a visually detected Close-X landmark.
 
-        # 1. Tap close 'X' at top-right of panel (x~87.5%, y~11.7%)
-        self._click(int(0.875 * w), int(0.1165 * h))
+        ESC is deliberately prohibited here: after a panel transition the game may
+        already be at MAIN_CITY, where an ESC would violate the drawer retraction
+        rule. If the landmark cannot be proven, the caller fails closed.
+        """
+        screenshot = self._capture()
+        if screenshot is None or self.entry_recovery is None:
+            return False
+        if not hasattr(self.entry_recovery, "find_close_x_button"):
+            return False
+        close_btn = self.entry_recovery.find_close_x_button(screenshot)
+        if not close_btn:
+            return False
+        self.entry_recovery.click(close_btn[0], close_btn[1])
         self.sleep_fn(0.8)
+        return True
 
-        # 2. Check if panel is still open; if so, send ESC
-        screenshot = self._capture()
-        has_title, _ = self._detect_pattern("title_bio_exploration", screenshot)
-        if has_title:
-            self._press_esc()
-            self.sleep_fn(0.8)
+    def _premium_spend_prompt_visible(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Return True for any configured gold/diamond confirmation landmark."""
+        return any(
+            self._detect_pattern(name, screenshot)[0]
+            for name in ("prompt_bio_diamond_spend", "prompt_bio_gold_spend")
+        )
 
-        # 3. Dismiss any modal/dialog close 'X' if found
-        if self.entry_recovery is not None:
-            close_btn = self.entry_recovery.find_close_x_button(screenshot)
-            if close_btn:
-                self.entry_recovery.click(close_btn[0], close_btn[1])
-                self.sleep_fn(0.8)
+    def _abort_for_premium_spend(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Fail closed without interacting when a premium-spend prompt appears."""
+        if not self._premium_spend_prompt_visible(screenshot):
+            return False
+        self._error = "Premium currency spend prompt detected; aborted without interaction"
+        self._result = BioExplorationResult.PREMIUM_SPEND_BLOCKED
+        self._set_state(BioExplorationState.FAILED)
+        self._emit_event(
+            BioExplorationEventType.WARNING.value,
+            message=self._error,
+            error_code=BioExplorationErrorCode.ERR_PREMIUM_SPEND_BLOCKED.value,
+        )
+        return True
 
     def _match_box(
         self,
@@ -1010,7 +1054,10 @@ class BioExplorationTask:
         self._set_state(BioExplorationState.STABILIZING_SCREEN)
         self._update_progress("STABILIZING_SCREEN", "Stabilizing screen and dismissing modal banners")
 
-        ok, entry_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+        ok, entry_state = self.entry_recovery.ensure_entry_state(
+            EntryState.MAIN_CITY,
+            allow_esc=False,
+        )
         if not ok or entry_state != EntryState.MAIN_CITY:
             self._error = f"Failed to ensure MAIN_CITY entry state (current: {entry_state})"
             self._result = BioExplorationResult.ENTRY_RECOVERY_FAILED
@@ -1183,6 +1230,9 @@ class BioExplorationTask:
                         refreshes_used += 1
                         # Wait for cards flip animation to finish
                         self.sleep_fn(1.8)
+                        screenshot = self._capture()
+                        if self._abort_for_premium_spend(screenshot):
+                            return self._result
                         self._set_state(BioExplorationState.EVALUATING_TIERS)
                         continue
                     else:
@@ -1232,6 +1282,8 @@ class BioExplorationTask:
 
             # Mining animation and reward claiming
             screenshot = self._capture()
+            if self._abort_for_premium_spend(screenshot):
+                return self._result
             has_mining, _ = self._detect_pattern("title_bio_mining", screenshot)
             if has_mining:
                 self.sleep_fn(self.config.mining_animation_delay_s)
@@ -1264,29 +1316,31 @@ class BioExplorationTask:
                 screenshot = self._capture()
                 has_title, _ = self._detect_pattern("title_bio_exploration", screenshot)
                 if not has_title:
-                    # Dismiss any residual overlay/modal to restore exploration panel
-                    self._press_esc()
-                    self.sleep_fn(0.8)
+                    # Do not send ESC from this ambiguous state: the panel may
+                    # already have returned to MAIN_CITY.
+                    break
 
         # 6. CLOSING PANEL & RECOVERING TO MAIN_CITY
         self._set_state(BioExplorationState.CLOSING_PANEL)
         self._update_progress("CLOSING_PANEL", "Closing exploration panel and restoring MAIN_CITY")
 
-        self._close_exploration_panel()
+        close_clicked = self._close_exploration_panel()
         self.sleep_fn(1.0)
 
-        ok, entry_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+        ok, entry_state = self.entry_recovery.ensure_entry_state(
+            EntryState.MAIN_CITY,
+            allow_esc=False,
+        )
         if not ok or entry_state != EntryState.MAIN_CITY:
-            # Fallback retry with Close X, ESC, and popup dismissal
-            self._close_exploration_panel()
-            self._press_esc()
-            self.sleep_fn(0.8)
-            if hasattr(self.entry_recovery, "dismiss_all_popups"):
-                self.entry_recovery.dismiss_all_popups(max_attempts=2)
-            ok, entry_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+            # A missing/failed Close-X landmark is terminal. Never send ESC from
+            # this ambiguous state because the panel may already have retracted.
+            self._error = (
+                "Close-X landmark was not actionable; MAIN_CITY could not be verified"
+                if not close_clicked
+                else "MAIN_CITY could not be verified after Close-X retraction"
+            )
 
         if not ok or entry_state != EntryState.MAIN_CITY:
-            self._error = "Failed to restore MAIN_CITY entry state after closing panel"
             self._result = BioExplorationResult.ENTRY_RECOVERY_FAILED
             self._set_state(BioExplorationState.FAILED)
             return self._result
