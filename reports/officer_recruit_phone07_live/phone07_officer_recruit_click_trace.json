@@ -1,0 +1,146 @@
+{
+  "metadata": {
+    "started_utc": "2026-11-11T03:44:51.677994+00:00",
+    "finished_utc": "2026-11-11T03:45:56.518873+00:00",
+    "foreground_verified": true,
+    "viewport": [
+      400,
+      844
+    ],
+    "scale": 0.37037037037037035,
+    "task_result": {
+      "success": true,
+      "result_type": "SUCCESS",
+      "normal_recruited": false,
+      "free_recruited": true,
+      "elite_recruited": false,
+      "elapsed_time": 50.2025146484375,
+      "summary": "Daily free recruitment completed",
+      "error_code": null
+    },
+    "final_state": "MAIN_CITY",
+    "final_state_score": 0.5535657405853271,
+    "before_sha256": "55c7c3c70becd197b41564fcf40731dc510b57c6e03535676b4ef77c5850e034",
+    "after_sha256": "129c9d0fd64dcb44a0d3a634f93fdd76bfc8ad24c9dad4d2eb91114b52ea53ac",
+    "exception": null,
+    "acceptance": "PASS",
+    "exit_code": 0,
+    "blocked_attempts": 0
+  },
+  "events": [
+    {
+      "timestamp_utc": "2026-11-11T03:45:06.341283+00:00",
+      "action": "click",
+      "normalized": {
+        "x": 13,
+        "y": 372
+      },
+      "authorization": {
+        "landmark": "frame_quick_menu_arrow",
+        "x": 13,
+        "y": 372
+      },
+      "status": "EXECUTED",
+      "foreground": "mCurrentFocus=Window{c49d46a u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223}",
+      "device": {
+        "x": 35,
+        "y": 1004
+      }
+    },
+    {
+      "timestamp_utc": "2026-11-11T03:45:15.079598+00:00",
+      "action": "click",
+      "normalized": {
+        "x": 221,
+        "y": 422
+      },
+      "authorization": {
+        "landmark": "slot_officer_recruit_center",
+        "x": 221,
+        "y": 422
+      },
+      "status": "EXECUTED",
+      "foreground": "mCurrentFocus=Window{c49d46a u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223}",
+      "device": {
+        "x": 597,
+        "y": 1139
+      }
+    },
+    {
+      "timestamp_utc": "2026-11-11T03:45:22.167628+00:00",
+      "action": "click",
+      "normalized": {
+        "x": 85,
+        "y": 729
+      },
+      "authorization": {
+        "landmark": "btn_officer_recruit_free",
+        "x": 85,
+        "y": 729
+      },
+      "status": "EXECUTED",
+      "foreground": "mCurrentFocus=Window{c49d46a u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223}",
+      "device": {
+        "x": 230,
+        "y": 1968
+      }
+    },
+    {
+      "timestamp_utc": "2026-11-11T03:45:31.469281+00:00",
+      "action": "click",
+      "normalized": {
+        "x": 295,
+        "y": 701
+      },
+      "authorization": {
+        "landmark": "btn_congrats_confirm_green",
+        "x": 295,
+        "y": 701
+      },
+      "status": "EXECUTED",
+      "foreground": "mCurrentFocus=Window{c49d46a u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223}",
+      "device": {
+        "x": 796,
+        "y": 1893
+      }
+    },
+    {
+      "timestamp_utc": "2026-11-11T03:45:38.796517+00:00",
+      "action": "click",
+      "normalized": {
+        "x": 28,
+        "y": 57
+      },
+      "authorization": {
+        "landmark": "frame_detail_back_button",
+        "x": 28,
+        "y": 57
+      },
+      "status": "EXECUTED",
+      "foreground": "mCurrentFocus=Window{c49d46a u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223}",
+      "device": {
+        "x": 76,
+        "y": 154
+      }
+    },
+    {
+      "timestamp_utc": "2026-11-11T03:45:43.844371+00:00",
+      "action": "click",
+      "normalized": {
+        "x": 45,
+        "y": 809
+      },
+      "authorization": {
+        "landmark": "frame_main_city_island",
+        "x": 45,
+        "y": 809
+      },
+      "status": "EXECUTED",
+      "foreground": "mCurrentFocus=Window{c49d46a u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223}",
+      "device": {
+        "x": 122,
+        "y": 2184
+      }
+    }
+  ]
+}

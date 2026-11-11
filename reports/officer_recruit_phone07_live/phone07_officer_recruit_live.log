@@ -1,0 +1,84 @@
+2026-11-11 10:44:51,678 INFO Starting Phone 07 live acceptance; serial=R58M3717TZZ account=Peach
+2026-11-11 10:44:55,419 INFO Foreground verified: mCurrentFocus=Window{c49d46a u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223}
+2026-11-11 10:44:55,419 INFO Viewport verified: (400, 844) scale=0.370370370
+2026-11-11 10:44:58,926 INFO BEFORE saved sha256=55c7c3c70becd197b41564fcf40731dc510b57c6e03535676b4ef77c5850e034
+2026-11-11 10:44:59,013 INFO MAIN_CITY composite: island=True/0.599940 arrow=True/0.555546
+2026-11-11 10:44:59,014 INFO Read-only state detection: state=MAIN_CITY score=0.555546
+2026-11-11 10:44:59,019 INFO TASK progress=0% message=Initiating officer recruitment task
+2026-11-11 10:44:59,019 INFO TASK event=PROGRESS_UPDATED payload={"message": "Initiating officer recruitment task", "operation": "OFFICER_RECRUIT", "percentage": 0}
+2026-11-11 10:44:59,019 INFO TASK progress=10% message=Verifying MAIN_CITY entry state
+2026-11-11 10:44:59,019 INFO TASK event=PROGRESS_UPDATED payload={"message": "Verifying MAIN_CITY entry state", "operation": "OFFICER_RECRUIT", "percentage": 10}
+2026-11-11 10:45:02,845 INFO MAIN_CITY composite: island=True/0.601364 arrow=True/0.552749
+2026-11-11 10:45:02,845 INFO Read-only state detection: state=MAIN_CITY score=0.552749
+2026-11-11 10:45:02,845 INFO TASK progress=MAIN_CITY message=State -> MAIN_CITY
+2026-11-11 10:45:02,845 INFO TASK event=STATE_CHANGED payload={"from_state": "ENTRY", "scope": "DOMAIN", "to_state": "MAIN_CITY"}
+2026-11-11 10:45:02,845 INFO TASK progress=20% message=Opening left drawer panel
+2026-11-11 10:45:02,845 INFO TASK event=PROGRESS_UPDATED payload={"message": "Opening left drawer panel", "operation": "OFFICER_RECRUIT", "percentage": 20}
+2026-11-11 10:45:06,341 INFO DETECT landmark=frame_quick_menu_arrow detected=True score=0.555129 threshold=0.5
+2026-11-11 10:45:06,571 INFO AUDIT click landmark=frame_quick_menu_arrow norm=(13,372) device=(35,1004)
+2026-11-11 10:45:11,335 INFO DETECT landmark=slot_officer_recruit_center detected=True score=0.470926 threshold=0.45
+2026-11-11 10:45:11,335 INFO TASK progress=QUICK_MENU_OPEN message=State -> QUICK_MENU_OPEN
+2026-11-11 10:45:11,335 INFO TASK event=STATE_CHANGED payload={"from_state": "MAIN_CITY", "scope": "DOMAIN", "to_state": "QUICK_MENU_OPEN"}
+2026-11-11 10:45:11,335 INFO TASK progress=30% message=Selecting Officer Recruitment Center slot
+2026-11-11 10:45:11,335 INFO TASK event=PROGRESS_UPDATED payload={"message": "Selecting Officer Recruitment Center slot", "operation": "OFFICER_RECRUIT", "percentage": 30}
+2026-11-11 10:45:15,079 INFO DETECT landmark=slot_officer_recruit_center detected=True score=0.470926 threshold=0.45
+2026-11-11 10:45:15,323 INFO AUDIT click landmark=slot_officer_recruit_center norm=(221,422) device=(597,1139)
+2026-11-11 10:45:19,263 INFO DETECT landmark=header_officer_recruit detected=True score=0.459552 threshold=0.45
+2026-11-11 10:45:19,263 INFO TASK progress=OFFICER_RECRUIT_SCREEN message=State -> OFFICER_RECRUIT_SCREEN
+2026-11-11 10:45:19,263 INFO TASK event=STATE_CHANGED payload={"from_state": "QUICK_MENU_OPEN", "scope": "DOMAIN", "to_state": "OFFICER_RECRUIT_SCREEN"}
+2026-11-11 10:45:22,164 INFO TASK progress=60% message=Inspecting free recruitment availability
+2026-11-11 10:45:22,164 INFO TASK event=PROGRESS_UPDATED payload={"message": "Inspecting free recruitment availability", "operation": "OFFICER_RECRUIT", "percentage": 60}
+2026-11-11 10:45:22,164 INFO DETECT landmark=prompt_recruit_diamond_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:22,164 INFO DETECT landmark=prompt_recruit_card_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:22,167 INFO DETECT landmark=btn_officer_recruit_free detected=True score=0.662354 threshold=0.6
+2026-11-11 10:45:22,167 INFO TASK progress=65% message=Executing free recruitment
+2026-11-11 10:45:22,167 INFO TASK event=PROGRESS_UPDATED payload={"message": "Executing free recruitment", "operation": "OFFICER_RECRUIT", "percentage": 65}
+2026-11-11 10:45:22,408 INFO AUDIT click landmark=btn_officer_recruit_free norm=(85,729) device=(230,1968)
+2026-11-11 10:45:22,408 INFO TASK progress=ANIMATION_PLAYING message=State -> ANIMATION_PLAYING
+2026-11-11 10:45:22,408 INFO TASK event=STATE_CHANGED payload={"from_state": "OFFICER_RECRUIT_SCREEN", "scope": "DOMAIN", "to_state": "ANIMATION_PLAYING"}
+2026-11-11 10:45:24,624 INFO DETECT landmark=prompt_recruit_diamond_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:24,624 INFO DETECT landmark=prompt_recruit_card_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:24,624 INFO TASK progress=REWARD_CONGRATS_POPUP message=State -> REWARD_CONGRATS_POPUP
+2026-11-11 10:45:24,624 INFO TASK event=STATE_CHANGED payload={"from_state": "ANIMATION_PLAYING", "scope": "DOMAIN", "to_state": "REWARD_CONGRATS_POPUP"}
+2026-11-11 10:45:26,705 INFO DETECT landmark=prompt_recruit_diamond_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:26,705 INFO DETECT landmark=prompt_recruit_card_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:26,711 INFO DETECT landmark=header_congrats_vi detected=False score=0.106288 threshold=0.25
+2026-11-11 10:45:26,716 INFO DETECT landmark=btn_congrats_confirm_green detected=False score=-0.313944 threshold=0.55
+2026-11-11 10:45:29,125 INFO DETECT landmark=prompt_recruit_diamond_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:29,125 INFO DETECT landmark=prompt_recruit_card_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:29,132 INFO DETECT landmark=header_congrats_vi detected=False score=-0.000560 threshold=0.25
+2026-11-11 10:45:29,135 INFO DETECT landmark=btn_congrats_confirm_green detected=False score=-0.229156 threshold=0.55
+2026-11-11 10:45:31,462 INFO DETECT landmark=prompt_recruit_diamond_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:31,462 INFO DETECT landmark=prompt_recruit_card_spend detected=False score=0.000000 threshold=0.8
+2026-11-11 10:45:31,466 INFO DETECT landmark=header_congrats_vi detected=True score=0.263195 threshold=0.25
+2026-11-11 10:45:31,469 INFO DETECT landmark=btn_congrats_confirm_green detected=True score=0.567578 threshold=0.55
+2026-11-11 10:45:31,469 INFO Reward confirmation proof passed on attempt=3
+2026-11-11 10:45:31,672 INFO AUDIT click landmark=btn_congrats_confirm_green norm=(295,701) device=(796,1893)
+2026-11-11 10:45:32,472 INFO TASK progress=OFFICER_RECRUIT_SCREEN message=State -> OFFICER_RECRUIT_SCREEN
+2026-11-11 10:45:32,473 INFO TASK event=STATE_CHANGED payload={"from_state": "REWARD_CONGRATS_POPUP", "scope": "DOMAIN", "to_state": "OFFICER_RECRUIT_SCREEN"}
+2026-11-11 10:45:35,851 INFO TASK progress=90% message=Exiting recruitment screen via detected landmarks
+2026-11-11 10:45:35,852 INFO TASK event=PROGRESS_UPDATED payload={"message": "Exiting recruitment screen via detected landmarks", "operation": "OFFICER_RECRUIT", "percentage": 90}
+2026-11-11 10:45:35,852 INFO TASK progress=EXIT_RECOVERY message=State -> EXIT_RECOVERY
+2026-11-11 10:45:35,852 INFO TASK event=STATE_CHANGED payload={"from_state": "OFFICER_RECRUIT_SCREEN", "scope": "DOMAIN", "to_state": "EXIT_RECOVERY"}
+2026-11-11 10:45:35,852 INFO TASK progress=95% message=Closing drawer menu via island landmark
+2026-11-11 10:45:35,852 INFO TASK event=PROGRESS_UPDATED payload={"message": "Closing drawer menu via island landmark", "operation": "OFFICER_RECRUIT", "percentage": 95}
+2026-11-11 10:45:38,794 INFO DETECT landmark=frame_detail_back_button via=recruitment_header detected=True score=0.459552 threshold=0.45
+2026-11-11 10:45:39,048 INFO AUDIT click landmark=frame_detail_back_button norm=(28,57) device=(76,154)
+2026-11-11 10:45:43,844 INFO DETECT landmark=frame_main_city_island detected=True score=0.600230 threshold=0.55
+2026-11-11 10:45:44,101 INFO AUDIT click landmark=frame_main_city_island norm=(45,809) device=(122,2184)
+2026-11-11 10:45:49,221 INFO MAIN_CITY composite: island=True/0.600290 arrow=True/0.557375
+2026-11-11 10:45:49,221 INFO Read-only state detection: state=MAIN_CITY score=0.557375
+2026-11-11 10:45:49,221 INFO TASK progress=COMPLETE message=State -> COMPLETE
+2026-11-11 10:45:49,221 INFO TASK event=STATE_CHANGED payload={"from_state": "EXIT_RECOVERY", "scope": "DOMAIN", "to_state": "COMPLETE"}
+2026-11-11 10:45:49,221 INFO TASK progress=100% message=Daily free recruitment completed
+2026-11-11 10:45:49,221 INFO TASK event=PROGRESS_UPDATED payload={"message": "Daily free recruitment completed", "operation": "OFFICER_RECRUIT", "percentage": 100}
+2026-11-11 10:45:49,221 INFO TASK event=COMPLETED payload={"result_type": "SUCCESS", "success": true, "summary": "Daily free recruitment completed"}
+2026-11-11 10:45:49,222 INFO Task result: {"elapsed_time": 50.2025146484375, "elite_recruited": false, "error_code": null, "free_recruited": true, "normal_recruited": false, "result_type": "SUCCESS", "success": true, "summary": "Daily free recruitment completed"}
+2026-11-11 10:45:52,854 INFO MAIN_CITY composite: island=True/0.601747 arrow=True/0.555451
+2026-11-11 10:45:52,855 INFO Read-only state detection: state=MAIN_CITY score=0.555451
+2026-11-11 10:45:56,463 INFO AFTER saved sha256=129c9d0fd64dcb44a0d3a634f93fdd76bfc8ad24c9dad4d2eb91114b52ea53ac
+2026-11-11 10:45:56,518 INFO MAIN_CITY composite: island=True/0.601285 arrow=True/0.553566
+2026-11-11 10:45:56,518 INFO Read-only state detection: state=MAIN_CITY score=0.553566
+2026-11-11 10:45:56,518 INFO LIVE ACCEPTANCE PASS
+2026-11-11 10:45:56,519 INFO Trace: D:\Automation AI Tool\AOZ_OFFICER_RECRUIT\reports\officer_recruit_phone07_live\phone07_officer_recruit_click_trace.json
+2026-11-11 10:45:56,519 INFO Report: D:\Automation AI Tool\AOZ_OFFICER_RECRUIT\reports\officer_recruit_phone07_live\phone07_officer_recruit_acceptance.md
