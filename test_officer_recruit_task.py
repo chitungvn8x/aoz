@@ -76,12 +76,11 @@ def recovery():
     return MockEntryRecovery(initial_state=EntryState.MAIN_CITY, can_recover=True)
 
 
-def test_happy_path_normal_x10_and_free_recruit(adapter, recovery):
+def test_happy_path_daily_free_recruit_only(adapter, recovery):
     """
     Main city clean -> open panel -> select officer center ->
-    normal tickets >= 9 -> recruit 10x -> skip -> confirm popup ->
-    free recruit present -> click -> skip -> confirm popup ->
-    ESC & close panel back to MAIN_CITY.
+    daily free recruit present -> click -> confirm congrats ->
+    landmark back navigation & drawer retraction to MAIN_CITY.
     """
     config = OfficerRecruitConfig(
         enable_normal_recruit=True,
@@ -101,7 +100,9 @@ def test_happy_path_normal_x10_and_free_recruit(adapter, recovery):
             "badge_officer_recruit_normal_order",
             "btn_officer_recruit_10_normal",
             "btn_officer_recruit_free",
+            "header_congrats_vi",
             "btn_congrats_confirm_green",
+            "frame_detail_back_button",
             "frame_main_city_island",
         ):
             return True, 0.95
@@ -113,15 +114,15 @@ def test_happy_path_normal_x10_and_free_recruit(adapter, recovery):
     assert result == OfficerRecruitResult.SUCCESS
     assert result.result_type == OfficerRecruitResult.SUCCESS
     assert result.success is True
-    assert result.normal_recruited is True
+    assert result.normal_recruited is False
     assert result.free_recruited is True
     assert result.elite_recruited is False
-    assert task.normal_recruit_called == 1
+    assert task.normal_recruit_called == 0
     assert task.free_recruit_called == 1
     assert task.elite_recruit_called == 0
-    assert task.skip_animation_called == 2
-    assert task.confirm_popup_called == 2
-    assert "esc" in adapter.keys
+    assert task.skip_animation_called == 0
+    assert task.confirm_popup_called == 1
+    assert adapter.keys == []
 
 
 def test_no_tickets_and_no_free_available(adapter, recovery):
@@ -144,6 +145,7 @@ def test_no_tickets_and_no_free_available(adapter, recovery):
             "frame_quick_menu_arrow",
             "slot_officer_recruit_center",
             "header_officer_recruit",
+            "frame_detail_back_button",
             "frame_main_city_island",
         ):
             return True, 0.95
@@ -160,13 +162,12 @@ def test_no_tickets_and_no_free_available(adapter, recovery):
     assert result.elite_recruited is False
     assert task.normal_recruit_called == 0
     assert task.free_recruit_called == 0
-    assert "esc" in adapter.keys
+    assert adapter.keys == []
 
 
-def test_elite_recruit_enabled_and_executed(adapter, recovery):
+def test_paid_and_elite_recruit_configuration_is_forced_off(adapter, recovery):
     """
-    Config recruit_advanced=True, elite orders >= 9, normal orders >= 9.
-    Executes both normal x10 and elite x10.
+    Legacy paid/card flags cannot enable normal or elite recruitment.
     """
     config = OfficerRecruitConfig(
         enable_normal_recruit=True,
@@ -188,6 +189,7 @@ def test_elite_recruit_enabled_and_executed(adapter, recovery):
             "badge_officer_recruit_elite_order",
             "btn_officer_recruit_10_elite",
             "btn_congrats_confirm_green",
+            "frame_detail_back_button",
             "frame_main_city_island",
         ):
             return True, 0.95
@@ -196,11 +198,14 @@ def test_elite_recruit_enabled_and_executed(adapter, recovery):
     with patch.object(task, "_detect_frame", side_effect=mock_detect):
         result = task.run()
 
-    assert result == OfficerRecruitResult.SUCCESS
-    assert result.normal_recruited is True
-    assert result.elite_recruited is True
-    assert task.normal_recruit_called == 1
-    assert task.elite_recruit_called == 1
+    assert config.enable_normal_recruit is False
+    assert config.enable_elite_recruit is False
+    assert config.recruit_advanced is False
+    assert result == OfficerRecruitResult.NO_RECRUIT_AVAILABLE
+    assert result.normal_recruited is False
+    assert result.elite_recruited is False
+    assert task.normal_recruit_called == 0
+    assert task.elite_recruit_called == 0
     assert task.free_recruit_called == 0
 
 
@@ -249,7 +254,7 @@ def test_guard_zero_tickets(adapter, recovery):
     task.set_mock_tickets(normal=0, elite=0)
 
     def mock_detect(name, ss, threshold=None):
-        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "frame_main_city_island"):
+        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "frame_detail_back_button", "frame_main_city_island"):
             return True, 0.90
         return False, 0.10
 
@@ -270,7 +275,7 @@ def test_guard_eight_tickets_threshold(adapter, recovery):
     task.set_mock_tickets(normal=8, elite=0)
 
     def mock_detect(name, ss, threshold=None):
-        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "frame_main_city_island"):
+        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "frame_detail_back_button", "frame_main_city_island"):
             return True, 0.90
         return False, 0.10
 
@@ -290,7 +295,7 @@ def test_guard_free_recruit_absent(adapter, recovery):
     task.initialize()
 
     def mock_detect(name, ss, threshold=None):
-        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "frame_main_city_island"):
+        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "frame_detail_back_button", "frame_main_city_island"):
             return True, 0.90
         return False, 0.10
 
@@ -313,7 +318,7 @@ def test_elite_recruit_disabled_by_default(adapter, recovery):
     task.set_mock_tickets(normal=0, elite=15)
 
     def mock_detect(name, ss, threshold=None):
-        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "frame_main_city_island"):
+        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "frame_detail_back_button", "frame_main_city_island"):
             return True, 0.90
         return False, 0.10
 
@@ -386,13 +391,13 @@ def test_popup_dismiss_failure(adapter, recovery):
     """
     Congrats popup confirmation fails -> Task returns POPUP_DISMISS_FAILED.
     """
-    config = OfficerRecruitConfig(enable_normal_recruit=True)
+    config = OfficerRecruitConfig(enable_free_recruit=True)
     task = OfficerRecruitTask(adapter, config=config, entry_recovery=recovery)
     task.initialize()
     task.set_mock_tickets(normal=10)
 
     def mock_detect(name, ss, threshold=None):
-        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "btn_officer_recruit_10_normal"):
+        if name in ("frame_quick_menu_arrow", "slot_officer_recruit_center", "header_officer_recruit", "btn_officer_recruit_free"):
             return True, 0.90
         return False, 0.10
 
@@ -438,10 +443,12 @@ def test_adr_0005_contract_compliance(adapter, recovery):
     assert task.initialize() is True
     assert task.lifecycle_state == "READY"
 
-    # Status property
-    status = task.status
+    # ADR-0005 status method
+    status = task.status()
     assert "lifecycle_state" in status
     assert "domain_state" in status
+    assert task.is_running() is False
+    assert task.last_result() is None
     assert status["normal_recruited"] is False
 
     # Reset
@@ -479,3 +486,42 @@ def test_adr_0005_contract_compliance(adapter, recovery):
     assert OfficerRecruitEventType.PROGRESS_UPDATED in event_types
     assert OfficerRecruitEventType.STATE_CHANGED in event_types
     assert OfficerRecruitEventType.COMPLETED in event_types
+
+
+def test_spend_prompt_aborts_without_confirmation_or_esc(adapter, recovery):
+    """A diamond/card prompt causes an immediate fail-closed safety result."""
+    task = OfficerRecruitTask(adapter, entry_recovery=recovery)
+    task.initialize()
+
+    def mock_detect(name, ss, threshold=None):
+        if name in (
+            "frame_quick_menu_arrow",
+            "slot_officer_recruit_center",
+            "header_officer_recruit",
+            "prompt_recruit_diamond_spend",
+            "frame_detail_back_button",
+            "frame_main_city_island",
+        ):
+            return True, 0.95
+        return False, 0.10
+
+    with patch.object(task, "_detect_frame", side_effect=mock_detect):
+        result = task.run()
+
+    assert result == OfficerRecruitResult.SPEND_PROMPT_DETECTED
+    assert result.error_code == OfficerRecruitErrorCode.ERR_SPEND_PROMPT
+    assert task.free_recruit_called == 0
+    assert task.confirm_popup_called == 0
+    assert adapter.keys == []
+
+
+def test_only_landmark_centers_are_clicked(adapter, recovery):
+    """No fallback click occurs when a required UI landmark is absent."""
+    task = OfficerRecruitTask(adapter, entry_recovery=recovery)
+    task.initialize()
+    with patch.object(task, "_detect_frame", return_value=(False, 0.0)):
+        result = task.run()
+
+    assert result == OfficerRecruitResult.PANEL_OPEN_FAILED
+    assert adapter.clicks == []
+    assert adapter.keys == []

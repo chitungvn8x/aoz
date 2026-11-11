@@ -5,13 +5,10 @@ Implements production automation covering:
   (1) Entry check & recovery to MAIN_CITY
   (2) Drawer panel opening via frame_quick_menu_arrow
   (3) Selection of Officer Recruitment Center via slot_officer_recruit_center
-  (4) Normal 10x recruit when normal orders >= ticket_threshold (default 9)
-  (5) Free 1x recruit when cooldown is complete (btn_officer_recruit_free present)
-  (6) Elite 10x recruit when enabled (recruit_advanced=True) and elite orders >= 9
-  (7) Skip animation via single safe center click (0.5, 0.5)
-  (8) Confirmation of reward popup via btn_congrats_confirm_green
-  (9) Safe exit recovery: ESC to leave recruitment screen, click island landmark to close panel,
-      stabilizing back to MAIN_CITY.
+  (4) Daily free 1x recruit when btn_officer_recruit_free is present
+  (5) Fail-closed spend-prompt guard (no gold, diamonds, or recruitment cards)
+  (6) Reward confirmation only when the congrats and confirm landmarks agree
+  (7) Landmark-only back navigation and drawer retraction to MAIN_CITY.
 
 Zero coordinate hardcoding: all positions derived from template ref_box / matched bounding boxes.
 Adheres to ADR-0003 (Fail-Closed Safety) and ADR-0005 (Programmatic Application Contract).
@@ -46,7 +43,9 @@ except ImportError:
 @dataclass
 class OfficerRecruitConfig:
     """Strongly-typed configuration schema for OfficerRecruitTask."""
-    enable_normal_recruit: bool = True
+    # Paid/card recruitment switches remain in the schema for compatibility, but
+    # the daily-free task never executes them.
+    enable_normal_recruit: bool = False
     enable_free_recruit: bool = True
     enable_elite_recruit: bool = False
     recruit_advanced: bool = False
@@ -55,16 +54,17 @@ class OfficerRecruitConfig:
     screenshot_dir: Optional[str] = None
 
     def __post_init__(self):
-        if self.recruit_advanced:
-            self.enable_elite_recruit = True
+        self.enable_normal_recruit = False
+        self.enable_elite_recruit = False
+        self.recruit_advanced = False
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "OfficerRecruitConfig":
         return cls(
-            enable_normal_recruit=bool(d.get("enable_normal_recruit", True)),
+            enable_normal_recruit=False,
             enable_free_recruit=bool(d.get("enable_free_recruit", True)),
-            enable_elite_recruit=bool(d.get("enable_elite_recruit", False) or d.get("recruit_advanced", False)),
-            recruit_advanced=bool(d.get("recruit_advanced", False)),
+            enable_elite_recruit=False,
+            recruit_advanced=False,
             ticket_threshold=int(d.get("ticket_threshold", 9)),
             timeout_s=float(d.get("timeout_s", 45.0)),
             screenshot_dir=d.get("screenshot_dir"),
@@ -107,6 +107,7 @@ class OfficerRecruitResult(str, Enum):
     RECRUIT_CENTER_NOT_FOUND = "RECRUIT_CENTER_NOT_FOUND"
     RECRUIT_SCREEN_LOAD_FAILED = "RECRUIT_SCREEN_LOAD_FAILED"
     POPUP_DISMISS_FAILED = "POPUP_DISMISS_FAILED"
+    SPEND_PROMPT_DETECTED = "SPEND_PROMPT_DETECTED"
     EXIT_RECOVERY_FAILED = "EXIT_RECOVERY_FAILED"
     CANCELLED = "CANCELLED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
@@ -119,6 +120,7 @@ class OfficerRecruitErrorCode(str, Enum):
     ERR_RECRUIT_CENTER_NOT_FOUND = "ERR-RECRUIT_NOT_FOUND"
     ERR_RECRUIT_SCREEN_LOAD_FAILED = "ERR-RECRUIT_SCREEN_LOAD_FAILED"
     ERR_POPUP_DISMISS = "ERR-POPUP_DISMISS"
+    ERR_SPEND_PROMPT = "ERR-SPEND_PROMPT"
     ERR_EXIT_FAILED = "ERR-EXIT_FAILED"
     ERR_CANCELLED = "ERR-CANCELLED"
     ERR_TECHNICAL = "ERR-TECHNICAL"
@@ -130,6 +132,7 @@ class OfficerRecruitEventType(str, Enum):
     STATE_CHANGED = "STATE_CHANGED"
     WARNING = "WARNING"
     ERROR = "ERROR"
+    SAFETY_ABORT = "SAFETY_ABORT"
     COMPLETED = "COMPLETED"
 
 
@@ -200,10 +203,12 @@ class OfficerRecruitFrame:
             os.path.join(base_dir, "patterns", "Shared"),
             os.path.join(base_dir, "patterns", "Army"),
             os.path.join(base_dir, "patterns", "Gather"),
+            os.path.join(base_dir, "patterns", "NewTasks"),
             "patterns/OfficerRecruit",
             "patterns/Shared",
             "patterns/Army",
             "patterns/Gather",
+            "patterns/NewTasks",
         ]
 
         pattern_path = None
@@ -256,12 +261,25 @@ class OfficerRecruitFrame:
         if region.size == 0:
             return False, 0.0
 
+        def _match_region(reg):
+            res = cv2.matchTemplate(reg, self.pattern, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            best_s = float(max_val)
+            best_l = max_loc
+            if reg.ndim == 3 and reg.shape[2] == 3 and best_s < threshold:
+                conv = cv2.cvtColor(reg, cv2.COLOR_RGB2BGR)
+                res_c = cv2.matchTemplate(conv, self.pattern, cv2.TM_CCOEFF_NORMED)
+                _, max_c, _, max_lc = cv2.minMaxLoc(res_c)
+                if float(max_c) > best_s:
+                    best_s = float(max_c)
+                    best_l = max_lc
+            return best_s, best_l
+
         try:
             reg_resized = region
             if reg_resized.shape[:2] != self.pattern.shape[:2]:
                 reg_resized = cv2.resize(region, (self.pattern.shape[1], self.pattern.shape[0]))
-            res = cv2.matchTemplate(reg_resized, self.pattern, cv2.TM_CCOEFF_NORMED)
-            score = float(res.max())
+            score, _ = _match_region(reg_resized)
             if score >= threshold:
                 self.matched_box = self.ref_box
                 return True, score
@@ -274,15 +292,14 @@ class OfficerRecruitFrame:
             ery2 = min(h, ry2 + margin_y)
             expanded = screenshot[ery1:ery2, erx1:erx2]
             if expanded.shape[0] >= self.pattern.shape[0] and expanded.shape[1] >= self.pattern.shape[1]:
-                res_exp = cv2.matchTemplate(expanded, self.pattern, cv2.TM_CCOEFF_NORMED)
-                _, max_val, _, max_loc = cv2.minMaxLoc(res_exp)
-                if max_val >= threshold:
-                    mx1 = (erx1 + max_loc[0]) / float(w)
-                    my1 = (ery1 + max_loc[1]) / float(h)
-                    mx2 = (erx1 + max_loc[0] + self.pattern.shape[1]) / float(w)
-                    my2 = (ery1 + max_loc[1] + self.pattern.shape[0]) / float(h)
+                score_exp, loc_exp = _match_region(expanded)
+                if score_exp >= threshold:
+                    mx1 = (erx1 + loc_exp[0]) / float(w)
+                    my1 = (ery1 + loc_exp[1]) / float(h)
+                    mx2 = (erx1 + loc_exp[0] + self.pattern.shape[1]) / float(w)
+                    my2 = (ery1 + loc_exp[1] + self.pattern.shape[0]) / float(h)
                     self.matched_box = ((mx1, my1), (mx2, my2))
-                    return True, float(max_val)
+                    return True, score_exp
 
             return False, score
         except Exception:
@@ -299,7 +316,6 @@ class OfficerRecruitFrame:
         cy = int((y1 + y2) / 2.0 * h)
         adapter.click(cx, cy)
         return True
-
 
 # ---------------------------------------------------------------------------
 # OfficerRecruitTask Implementation
@@ -324,8 +340,11 @@ class OfficerRecruitTask:
         config: Optional[OfficerRecruitConfig] = None,
         config_path: str = "config/officer_recruit_config.yaml",
         entry_recovery=None,
+        on_progress: Optional[Callable[[str, str], None]] = None,
+        **kwargs,
     ):
         self.adapter = adapter
+        self.on_progress = on_progress
         if config is not None:
             self.config = config
         else:
@@ -341,6 +360,9 @@ class OfficerRecruitTask:
         self.state = OfficerRecruitState.ENTRY
         self._cancelled = False
         self._stopped = False
+        self._is_running = False
+        self._drawer_open = False
+        self._recruit_screen_open = False
         self.screenshot_count = 0
 
         self.open_menu_called = 0
@@ -356,31 +378,35 @@ class OfficerRecruitTask:
 
         self._mock_normal_tickets: Optional[int] = None
         self._mock_elite_tickets: Optional[int] = None
+        self._last_result: Optional[OfficerRecruitTaskResult] = None
 
         self._event_listeners: List[Callable[[OfficerRecruitEvent], None]] = []
         self._entry_recovery = entry_recovery
 
         self.frames: Dict[str, Optional[OfficerRecruitFrame]] = {}
-        landmark_names = [
+        required_landmarks = [
             "slot_officer_recruit_center",
             "header_officer_recruit",
-            "badge_officer_recruit_normal_order",
-            "btn_officer_recruit_10_normal",
             "btn_officer_recruit_free",
             "btn_congrats_confirm_green",
-            "badge_officer_recruit_elite_order",
-            "btn_officer_recruit_10_elite",
+            "header_congrats_vi",
             "frame_quick_menu_arrow",
             "frame_main_city_island",
+            "frame_detail_back_button",
         ]
-        for name in landmark_names:
+        optional_safety_landmarks = [
+            "prompt_recruit_diamond_spend",
+            "prompt_recruit_card_spend",
+        ]
+        self._required_landmarks = set(required_landmarks)
+        for name in required_landmarks + optional_safety_landmarks:
             try:
                 self.frames[name] = OfficerRecruitFrame(name)
             except Exception:
                 self.frames[name] = None
 
     def initialize(self) -> bool:
-        missing = [k for k, v in self.frames.items() if v is None]
+        missing = [k for k in self._required_landmarks if self.frames.get(k) is None]
         if missing:
             self.lifecycle_state = "FAILED"
             self._emit_event(
@@ -418,13 +444,15 @@ class OfficerRecruitTask:
         self.elite_recruited = False
         self._cancelled = False
         self._stopped = False
+        self._is_running = False
+        self._drawer_open = False
+        self._recruit_screen_open = False
         self.state = OfficerRecruitState.ENTRY
         self.lifecycle_state = "READY"
 
     def shutdown(self):
         self.lifecycle_state = "STOPPED"
 
-    @property
     def status(self) -> Dict[str, Any]:
         return {
             "lifecycle_state": self.lifecycle_state,
@@ -433,7 +461,16 @@ class OfficerRecruitTask:
             "free_recruited": self.free_recruited,
             "elite_recruited": self.elite_recruited,
             "screenshot_count": self.screenshot_count,
+            "is_running": self._is_running,
+            "cancelled": self._cancelled,
+            "last_result": self._last_result.result_type.value if self._last_result else None,
         }
+
+    def is_running(self) -> bool:
+        return self._is_running
+
+    def last_result(self) -> Optional[OfficerRecruitTaskResult]:
+        return self._last_result
 
     def add_event_listener(self, listener: Callable[[OfficerRecruitEvent], None]):
         self._event_listeners.append(listener)
@@ -447,6 +484,11 @@ class OfficerRecruitTask:
                 pass
 
     def _emit_progress(self, percentage: int, message: str, operation: str = "OFFICER_RECRUIT"):
+        if self.on_progress:
+            try:
+                self.on_progress(f"{percentage}%", message)
+            except Exception:
+                pass
         self._emit_event(
             OfficerRecruitEventType.PROGRESS_UPDATED,
             percentage=percentage,
@@ -457,6 +499,11 @@ class OfficerRecruitTask:
     def _transition_state(self, to_state: OfficerRecruitState):
         from_state = self.state
         self.state = to_state
+        if self.on_progress:
+            try:
+                self.on_progress(to_state.name if hasattr(to_state, 'name') else str(to_state), f"State -> {to_state.value if hasattr(to_state, 'value') else str(to_state)}")
+            except Exception:
+                pass
         self._emit_event(
             OfficerRecruitEventType.STATE_CHANGED,
             from_state=from_state.value,
@@ -483,17 +530,6 @@ class OfficerRecruitTask:
             except Exception:
                 pass
         return raw
-
-    def _press_esc(self):
-        if hasattr(self.adapter, "press_key"):
-            self.adapter.press_key("esc")
-        elif hasattr(self.adapter, "press_esc"):
-            self.adapter.press_esc()
-        else:
-            try:
-                self.adapter.adb_shell("input keyevent 4")
-            except Exception:
-                pass
 
     def _get_entry_recovery(self):
         if self._entry_recovery is None:
@@ -533,12 +569,13 @@ class OfficerRecruitTask:
         if screenshot is not None and hasattr(screenshot, "normal_tickets"):
             return int(screenshot.normal_tickets)
 
-        det_badge, _ = self._detect_frame("badge_officer_recruit_normal_order", screenshot, threshold=0.80)
-        if not det_badge:
-            return 0
-
-        det_btn, _ = self._detect_frame("btn_officer_recruit_10_normal", screenshot, threshold=0.80)
+        # In live game, presence of the x10 recruit button indicates >= 9 orders
+        det_btn, _ = self._detect_frame("btn_officer_recruit_10_normal", screenshot, threshold=0.68)
         if det_btn:
+            return 10
+
+        det_badge, _ = self._detect_frame("badge_officer_recruit_normal_order", screenshot, threshold=0.65)
+        if det_badge:
             return 10
         return 0
 
@@ -549,12 +586,12 @@ class OfficerRecruitTask:
         if screenshot is not None and hasattr(screenshot, "elite_tickets"):
             return int(screenshot.elite_tickets)
 
-        det_badge, _ = self._detect_frame("badge_officer_recruit_elite_order", screenshot, threshold=0.80)
-        if not det_badge:
-            return 0
-
-        det_btn, _ = self._detect_frame("btn_officer_recruit_10_elite", screenshot, threshold=0.80)
+        det_btn, _ = self._detect_frame("btn_officer_recruit_10_elite", screenshot, threshold=0.68)
         if det_btn:
+            return 10
+
+        det_badge, _ = self._detect_frame("badge_officer_recruit_elite_order", screenshot, threshold=0.65)
+        if det_badge:
             return 10
         return 0
 
@@ -591,23 +628,30 @@ class OfficerRecruitTask:
     def _open_quick_menu(self) -> bool:
         self.open_menu_called += 1
         ss = self._capture()
-        det, _ = self._detect_frame("frame_quick_menu_arrow", ss, threshold=0.75)
-        if not det:
+        det, _ = self._detect_frame("frame_quick_menu_arrow", ss, threshold=0.70)
+        if not det or not self._click_frame("frame_quick_menu_arrow", ss):
             return False
 
-        self._click_frame("frame_quick_menu_arrow", ss)
-        time.sleep(1.0)
+        time.sleep(1.2)
 
         ss_after = self._capture()
-        det_slot, _ = self._detect_frame("slot_officer_recruit_center", ss_after, threshold=0.80)
+        det_slot, _ = self._detect_frame("slot_officer_recruit_center", ss_after, threshold=0.70)
         if det_slot:
+            self._drawer_open = True
             self._transition_state(OfficerRecruitState.QUICK_MENU_OPEN)
             return True
 
+        # A retry is allowed only after re-detecting the arrow landmark.
         time.sleep(0.5)
         ss_retry = self._capture()
-        det_slot2, _ = self._detect_frame("slot_officer_recruit_center", ss_retry, threshold=0.80)
+        det_arrow, _ = self._detect_frame("frame_quick_menu_arrow", ss_retry, threshold=0.70)
+        if not det_arrow or not self._click_frame("frame_quick_menu_arrow", ss_retry):
+            return False
+        time.sleep(1.2)
+        ss_after2 = self._capture()
+        det_slot2, _ = self._detect_frame("slot_officer_recruit_center", ss_after2, threshold=0.70)
         if det_slot2:
+            self._drawer_open = True
             self._transition_state(OfficerRecruitState.QUICK_MENU_OPEN)
             return True
         return False
@@ -624,6 +668,7 @@ class OfficerRecruitTask:
         ss_after = self._capture()
         det_header, _ = self._detect_frame("header_officer_recruit", ss_after, threshold=0.80)
         if det_header:
+            self._recruit_screen_open = True
             self._transition_state(OfficerRecruitState.OFFICER_RECRUIT_SCREEN)
             return True
 
@@ -631,26 +676,20 @@ class OfficerRecruitTask:
         ss_retry = self._capture()
         det_header2, _ = self._detect_frame("header_officer_recruit", ss_retry, threshold=0.80)
         if det_header2:
+            self._recruit_screen_open = True
             self._transition_state(OfficerRecruitState.OFFICER_RECRUIT_SCREEN)
             return True
         return False
-
-    def _skip_animation(self, screenshot=None) -> bool:
-        self.skip_animation_called += 1
-        if screenshot is not None and hasattr(screenshot, "shape"):
-            h, w = screenshot.shape[:2]
-            cx, cy = w // 2, h // 2
-        else:
-            cx, cy = 200, 326
-        self.adapter.click(cx, cy)
-        return True
 
     def _confirm_congrats_popup(self) -> bool:
         self.confirm_popup_called += 1
         for attempt in range(3):
             ss = self._capture()
-            det, _ = self._detect_frame("btn_congrats_confirm_green", ss, threshold=0.80)
-            if det:
+            if self._spend_prompt_detected(ss):
+                return False
+            det_header, _ = self._detect_frame("header_congrats_vi", ss, threshold=0.80)
+            det_button, _ = self._detect_frame("btn_congrats_confirm_green", ss, threshold=0.80)
+            if det_header and det_button:
                 self._click_frame("btn_congrats_confirm_green", ss)
                 time.sleep(0.6)
                 return True
@@ -658,18 +697,21 @@ class OfficerRecruitTask:
         return False
 
     def _close_quick_menu(self) -> bool:
+        if self._recruit_screen_open:
+            ss_recruit = self._capture()
+            det_back, _ = self._detect_frame("frame_detail_back_button", ss_recruit, threshold=0.75)
+            if not det_back or not self._click_frame("frame_detail_back_button", ss_recruit):
+                return False
+            self._recruit_screen_open = False
+            time.sleep(1.0)
+
+        if not self._drawer_open:
+            return True
+
         ss = self._capture()
         det, _ = self._detect_frame("frame_main_city_island", ss, threshold=0.75)
-        if det:
-            self._click_frame("frame_main_city_island", ss)
-        else:
-            if ss is not None and hasattr(ss, "shape"):
-                h, w = ss.shape[:2]
-                cx = int(0.10375 * w)
-                cy = int(0.95095 * h)
-                self.adapter.click(cx, cy)
-            else:
-                self.adapter.click(41, 620)
+        if not det or not self._click_frame("frame_main_city_island", ss):
+            return False
 
         time.sleep(1.5)
         recovery = self._get_entry_recovery()
@@ -680,17 +722,29 @@ class OfficerRecruitTask:
                 res = recovery.detect_state(ss_verify)
                 st = res[0] if isinstance(res, tuple) else res
             if st == EntryState.MAIN_CITY:
+                self._drawer_open = False
                 return True
-            if hasattr(recovery, "ensure_entry_state"):
-                ok, final_st = recovery.ensure_entry_state(EntryState.MAIN_CITY, max_attempts=2)
-                return bool(ok) and final_st == EntryState.MAIN_CITY
-        return True
+            return False
+        return False
+
+    def _spend_prompt_detected(self, screenshot) -> bool:
+        """Recognize a paid/card confirmation and force an immediate safety abort."""
+        for name in ("prompt_recruit_diamond_spend", "prompt_recruit_card_spend"):
+            detected, _ = self._detect_frame(name, screenshot, threshold=0.80)
+            if detected:
+                self._emit_event(
+                    OfficerRecruitEventType.SAFETY_ABORT,
+                    error_code=OfficerRecruitErrorCode.ERR_SPEND_PROMPT.value,
+                    landmark=name,
+                    message="Spend prompt detected; no confirmation was clicked",
+                )
+                return True
+        return False
 
     def _cancel_and_exit(self, start_time: float) -> OfficerRecruitTaskResult:
         self.lifecycle_state = "CANCELLED"
         self._emit_event(OfficerRecruitEventType.WARNING, message="Task cancelled cooperatively")
         try:
-            self._press_esc()
             self._close_quick_menu()
         except Exception:
             pass
@@ -720,7 +774,6 @@ class OfficerRecruitTask:
             message=summary,
         )
         try:
-            self._press_esc()
             self._close_quick_menu()
         except Exception:
             pass
@@ -735,7 +788,7 @@ class OfficerRecruitTask:
             error_code=error_code,
         )
 
-    def run(self, cancellation_token: Optional[Any] = None) -> OfficerRecruitTaskResult:
+    def _run_internal(self, cancellation_token: Optional[Any] = None) -> OfficerRecruitTaskResult:
         start_time = time.time()
         self.lifecycle_state = "RUNNING"
         self._emit_progress(0, "Initiating officer recruitment task")
@@ -791,42 +844,18 @@ class OfficerRecruitTask:
         if self._check_cancel(cancellation_token):
             return self._cancel_and_exit(start_time)
 
-        # 4. Normal Recruit Check
+        # 4. Daily-free recruit only. Normal/elite/card recruitment is
+        # deliberately outside this task's authority.
         ss_recruit = self._capture()
-        if self.config.enable_normal_recruit:
-            self._emit_progress(45, "Inspecting normal recruitment orders")
-            normal_tickets = self._check_normal_tickets(ss_recruit)
-            if normal_tickets >= self.config.ticket_threshold:
-                self._emit_progress(50, "Executing normal x10 recruitment")
-                det_btn, _ = self._detect_frame("btn_officer_recruit_10_normal", ss_recruit, threshold=0.80)
-                if det_btn:
-                    self.normal_recruit_called += 1
-                    self._click_frame("btn_officer_recruit_10_normal", ss_recruit)
-                    self._transition_state(OfficerRecruitState.ANIMATION_PLAYING)
-                    time.sleep(0.8)
-
-                    self._skip_animation(ss_recruit)
-                    self._transition_state(OfficerRecruitState.REWARD_CONGRATS_POPUP)
-                    time.sleep(0.5)
-
-                    if not self._confirm_congrats_popup():
-                        return self._fail(
-                            OfficerRecruitResult.POPUP_DISMISS_FAILED,
-                            OfficerRecruitErrorCode.ERR_POPUP_DISMISS,
-                            "Failed to confirm normal recruit congrats popup",
-                            start_time,
-                        )
-                    self.normal_recruited = True
-                    self._transition_state(OfficerRecruitState.OFFICER_RECRUIT_SCREEN)
-                    time.sleep(0.5)
-                    ss_recruit = self._capture()
-
-        if self._check_cancel(cancellation_token):
-            return self._cancel_and_exit(start_time)
-
-        # 5. Free Recruit Check
         if self.config.enable_free_recruit:
             self._emit_progress(60, "Inspecting free recruitment availability")
+            if self._spend_prompt_detected(ss_recruit):
+                return self._fail(
+                    OfficerRecruitResult.SPEND_PROMPT_DETECTED,
+                    OfficerRecruitErrorCode.ERR_SPEND_PROMPT,
+                    "Spend prompt detected before free recruitment; aborted without confirmation",
+                    start_time,
+                )
             det_free, _ = self._detect_frame("btn_officer_recruit_free", ss_recruit, threshold=0.82)
             if det_free:
                 self._emit_progress(65, "Executing free recruitment")
@@ -835,7 +864,14 @@ class OfficerRecruitTask:
                 self._transition_state(OfficerRecruitState.ANIMATION_PLAYING)
                 time.sleep(0.8)
 
-                self._skip_animation(ss_recruit)
+                ss_after_free = self._capture()
+                if self._spend_prompt_detected(ss_after_free):
+                    return self._fail(
+                        OfficerRecruitResult.SPEND_PROMPT_DETECTED,
+                        OfficerRecruitErrorCode.ERR_SPEND_PROMPT,
+                        "Spend prompt appeared after free-button click; aborted without confirmation",
+                        start_time,
+                    )
                 self._transition_state(OfficerRecruitState.REWARD_CONGRATS_POPUP)
                 time.sleep(0.5)
 
@@ -854,43 +890,9 @@ class OfficerRecruitTask:
         if self._check_cancel(cancellation_token):
             return self._cancel_and_exit(start_time)
 
-        # 6. Elite Recruit Check
-        if self.config.enable_elite_recruit or self.config.recruit_advanced:
-            self._emit_progress(75, "Inspecting elite recruitment orders")
-            elite_tickets = self._check_elite_tickets(ss_recruit)
-            if elite_tickets >= self.config.ticket_threshold:
-                self._emit_progress(80, "Executing elite x10 recruitment")
-                det_elite_btn, _ = self._detect_frame("btn_officer_recruit_10_elite", ss_recruit, threshold=0.80)
-                if det_elite_btn:
-                    self.elite_recruit_called += 1
-                    self._click_frame("btn_officer_recruit_10_elite", ss_recruit)
-                    self._transition_state(OfficerRecruitState.ANIMATION_PLAYING)
-                    time.sleep(0.8)
-
-                    self._skip_animation(ss_recruit)
-                    self._transition_state(OfficerRecruitState.REWARD_CONGRATS_POPUP)
-                    time.sleep(0.5)
-
-                    if not self._confirm_congrats_popup():
-                        return self._fail(
-                            OfficerRecruitResult.POPUP_DISMISS_FAILED,
-                            OfficerRecruitErrorCode.ERR_POPUP_DISMISS,
-                            "Failed to confirm elite recruit congrats popup",
-                            start_time,
-                        )
-                    self.elite_recruited = True
-                    self._transition_state(OfficerRecruitState.OFFICER_RECRUIT_SCREEN)
-                    time.sleep(0.5)
-                    ss_recruit = self._capture()
-
-        if self._check_cancel(cancellation_token):
-            return self._cancel_and_exit(start_time)
-
-        # 7. Safe Exit Recovery: ESC + Close Quick Menu
-        self._emit_progress(90, "Exiting recruitment screen via ESC")
+        # 5. Safe exit: landmark back navigation, then drawer retraction.
+        self._emit_progress(90, "Exiting recruitment screen via detected landmarks")
         self._transition_state(OfficerRecruitState.EXIT_RECOVERY)
-        self._press_esc()
-        time.sleep(0.8)
 
         self._emit_progress(95, "Closing drawer menu via island landmark")
         if not self._close_quick_menu():
@@ -902,13 +904,12 @@ class OfficerRecruitTask:
             )
 
         # 8. Terminal Result Determination
-        any_executed = self.normal_recruited or self.free_recruited or self.elite_recruited
+        any_executed = self.free_recruited
         final_result_type = OfficerRecruitResult.SUCCESS if any_executed else OfficerRecruitResult.NO_RECRUIT_AVAILABLE
         summary = (
-            f"Recruitment finished: normal={self.normal_recruited}, "
-            f"free={self.free_recruited}, elite={self.elite_recruited}"
+            "Daily free recruitment completed"
             if any_executed else
-            "No recruitment available (insufficient tickets and no free summon)"
+            "Daily free recruitment is not available"
         )
 
         self._transition_state(OfficerRecruitState.COMPLETE)
@@ -931,37 +932,57 @@ class OfficerRecruitTask:
             summary=summary,
         )
 
+    def run(self, cancellation_token: Optional[Any] = None) -> OfficerRecruitTaskResult:
+        self._is_running = True
+        try:
+            result = self._run_internal(cancellation_token=cancellation_token)
+        except Exception as exc:
+            result = self._fail(
+                OfficerRecruitResult.TECHNICAL_FAILURE,
+                OfficerRecruitErrorCode.ERR_TECHNICAL,
+                f"Technical failure: {exc}",
+                time.time(),
+            )
+        finally:
+            self._is_running = False
+        self._last_result = result
+        return result
+
     @staticmethod
     def config_schema() -> Dict[str, Any]:
         return {
             "enable_normal_recruit": {
                 "type": "boolean",
-                "default": True,
-                "description": "Thực hiện chiêu mộ thường x10 khi có đủ vé >= 9",
+                "default": False,
+                "readOnly": True,
+                "description": "Compatibility field; normal card recruitment is always disabled",
             },
             "enable_free_recruit": {
                 "type": "boolean",
                 "default": True,
-                "description": "Tự động nhận lượt chiêu mộ miễn phí hàng ngày nếu có",
+                "description": "Claim the daily free recruitment when its landmark is present",
             },
             "enable_elite_recruit": {
                 "type": "boolean",
                 "default": False,
-                "description": "Thực hiện chiêu mộ cao cấp x10 khi có đủ vé >= 9",
+                "readOnly": True,
+                "description": "Compatibility field; elite card recruitment is always disabled",
             },
             "recruit_advanced": {
                 "type": "boolean",
                 "default": False,
-                "description": "Alias cấu hình cho enable_elite_recruit",
+                "readOnly": True,
+                "description": "Compatibility field; advanced recruitment is always disabled",
             },
             "ticket_threshold": {
                 "type": "integer",
                 "default": 9,
-                "description": "Số vé tối thiểu để thực hiện chiêu mộ 10 lần",
+                "readOnly": True,
+                "description": "Compatibility field; ticket recruitment is never executed",
             },
             "timeout_s": {
                 "type": "number",
                 "default": 45.0,
-                "description": "Thời gian timeout tối đa cho toàn bộ chu trình chiêu mộ",
+                "description": "Maximum execution time in seconds",
             },
         }
