@@ -1,0 +1,163 @@
+{
+  "serial": "R58M3717TZZ",
+  "account": "Peach",
+  "normalized_viewport": {
+    "width": 400,
+    "height": 844
+  },
+  "events": [
+    {
+      "sequence": 1,
+      "timestamp": 1794384047.1899269,
+      "type": "click",
+      "normalized": {
+        "x": 14,
+        "y": 373,
+        "width": 400,
+        "height": 844
+      },
+      "authorized_by": [
+        "frame_quick_menu_arrow"
+      ],
+      "task_state": "MAIN_CITY"
+    },
+    {
+      "sequence": 2,
+      "timestamp": 1794384056.457462,
+      "type": "click",
+      "normalized": {
+        "x": 227,
+        "y": 504,
+        "width": 400,
+        "height": 844
+      },
+      "authorized_by": [
+        "slot_alliance_donation",
+        "btn_alliance_donate_blue"
+      ],
+      "task_state": "QUICK_MENU_OPEN"
+    },
+    {
+      "sequence": 3,
+      "timestamp": 1794384060.5804749,
+      "type": "click",
+      "normalized": {
+        "x": 33,
+        "y": 195,
+        "width": 400,
+        "height": 844
+      },
+      "authorized_by": [
+        "icon_tech_recommended_star",
+        "top_item_donation_tech"
+      ],
+      "task_state": "ALLIANCE_TECH_SCREEN"
+    },
+    {
+      "sequence": 4,
+      "timestamp": 1794384064.664483,
+      "type": "click",
+      "normalized": {
+        "x": 111,
+        "y": 543,
+        "width": 400,
+        "height": 844
+      },
+      "authorized_by": [
+        "btn_alliance_donate_blue"
+      ],
+      "task_state": "DONATION_DETAIL_MODAL"
+    },
+    {
+      "sequence": 5,
+      "timestamp": 1794384069.2201161,
+      "type": "click",
+      "normalized": {
+        "x": 111,
+        "y": 543,
+        "width": 400,
+        "height": 844
+      },
+      "authorized_by": [
+        "btn_alliance_donate_blue"
+      ],
+      "task_state": "DONATION_DETAIL_MODAL"
+    },
+    {
+      "sequence": 6,
+      "timestamp": 1794384073.728258,
+      "type": "click",
+      "normalized": {
+        "x": 111,
+        "y": 543,
+        "width": 400,
+        "height": 844
+      },
+      "authorized_by": [
+        "btn_alliance_donate_blue"
+      ],
+      "task_state": "DONATION_DETAIL_MODAL"
+    },
+    {
+      "sequence": 7,
+      "timestamp": 1794384078.2949057,
+      "type": "click",
+      "normalized": {
+        "x": 111,
+        "y": 543,
+        "width": 400,
+        "height": 844
+      },
+      "authorized_by": [
+        "btn_alliance_donate_blue"
+      ],
+      "task_state": "DONATION_DETAIL_MODAL"
+    },
+    {
+      "sequence": 8,
+      "timestamp": 1794384080.8547728,
+      "type": "click",
+      "normalized": {
+        "x": 98,
+        "y": 481,
+        "width": 400,
+        "height": 844
+      },
+      "authorized_by": [
+        "btn_alliance_donate_blue",
+        "btn_quick_donate_confirm_green"
+      ],
+      "task_state": "QUICK_DONATE_POPUP_SHOWN"
+    },
+    {
+      "sequence": 9,
+      "timestamp": 1794384081.7823937,
+      "type": "keyevent",
+      "keycode": 4,
+      "task_state": "EXIT_RECOVERY"
+    },
+    {
+      "sequence": 10,
+      "timestamp": 1794384082.4182773,
+      "type": "keyevent",
+      "keycode": 4,
+      "task_state": "EXIT_RECOVERY"
+    },
+    {
+      "sequence": 11,
+      "timestamp": 1794384086.385043,
+      "type": "click",
+      "normalized": {
+        "x": 45,
+        "y": 809,
+        "width": 400,
+        "height": 844
+      },
+      "authorized_by": [
+        "frame_main_city_island"
+      ],
+      "task_state": "EXIT_RECOVERY"
+    }
+  ],
+  "violations": []
+}
