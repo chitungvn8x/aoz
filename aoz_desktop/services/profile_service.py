@@ -1,0 +1,437 @@
+"""
+Profile Service: Manages Profiles and Farm Accounts business boundary.
+Acts as intermediary between Desktop UI and EncryptedLocalStorage.
+"""
+
+from typing import List, Optional, Dict, Any
+from aoz_desktop.core.models import Profile, FarmAccount, ProfileScriptOverride, Device
+from aoz_desktop.core.storage import EncryptedLocalStorage
+
+
+class ProfileService:
+    """Service layer for Profile and Farm Account management."""
+
+    def __init__(self, storage: EncryptedLocalStorage):
+        self.storage = storage
+
+    def list_profiles(self) -> List[Profile]:
+        """Return all saved profiles."""
+        return self.storage.list_profiles()
+
+    def get_profile(self, profile_id: str) -> Optional[Profile]:
+        """Get profile by ID."""
+        return self.storage.get_profile(profile_id)
+
+    def create_profile(
+        self,
+        name: str,
+        device_type: str = "LDPLAYER",
+        device_id: str = "",
+        resolution: str = "540x960",
+        dpi: int = 240,
+        profile_id: Optional[str] = None
+    ) -> Profile:
+        """Create and persist a new profile.
+
+        Args:
+            name: Human-readable profile name.
+            device_type: "LDPLAYER" or "PHONE".
+            device_id: Instance name (LDPlayer) or serial (Phone). Must be provided explicitly.
+            resolution: Screen resolution in "WIDTHxHEIGHT" format. Default "540x960".
+            dpi: Screen DPI. Default 240.
+            profile_id: Optional explicit ID. Auto-generated if None.
+        """
+        if not device_id:
+            raise ValueError(
+                "create_profile: device_id must be provided explicitly. "
+                "Use DeviceDiscoveryService to enumerate real devices."
+            )
+
+        # 1. Enforce Hard Rule 1 Device : 1 Profile
+        existing_device = self.storage.get_device(device_id)
+        if existing_device and isinstance(getattr(existing_device, "profile_id", None), str) and existing_device.profile_id:
+            bound_prof = self.storage.get_profile(existing_device.profile_id)
+            if bound_prof:
+                raise ValueError(
+                    f"DEVICE_ALREADY_HAS_PROFILE: Thiết bị '{device_id}' đã được gán cho Profile "
+                    f"'{existing_device.profile_id}'. Mỗi thiết bị chỉ được gắn tối đa 1 Profile."
+                )
+            else:
+                existing_device.profile_id = None
+
+        base_id = profile_id or f"profile_{name.lower().replace(' ', '_')}"
+        target_id = base_id
+        counter = 1
+        while counter < 1000:
+            existing_prof = self.storage.get_profile(target_id)
+            if not existing_prof or not isinstance(existing_prof, Profile) or existing_prof.device_id == device_id:
+                break
+            target_id = f"{base_id}_{counter}"
+            counter += 1
+
+        profile = Profile(
+            id=target_id,
+            name=name,
+            device_type=device_type,
+            device_id=device_id,
+            resolution=resolution,
+            dpi=dpi,
+            status="IDLE"
+        )
+        saved_profile = self.storage.save_profile(profile)
+
+        # 2. Update Device in Inventory
+        if existing_device and isinstance(existing_device, Device):
+            existing_device.profile_id = saved_profile.id
+            self.storage.save_device(existing_device)
+        elif not existing_device or not isinstance(existing_device, Device):
+            new_device = Device(
+                device_id=device_id,
+                device_type=device_type,
+                display_name=name,
+                serial=device_id if device_id.startswith("emulator-") or device_type == "PHONE" else None,
+                resolution=resolution,
+                dpi=dpi,
+                status="ONLINE",
+                profile_id=saved_profile.id,
+            )
+            self.storage.save_device(new_device)
+
+        return saved_profile
+
+    def update_profile(self, profile: Profile) -> Profile:
+        """Update existing profile."""
+        return self.storage.save_profile(profile)
+
+    def rename_profile(self, profile_id: str, new_name: str) -> Profile:
+        """
+        Rename an existing Profile safely.
+        Only updates profile.name; preserves device_id, model, serial, resolution, and dpi.
+        """
+        clean_name = new_name.strip()
+        if not clean_name:
+            raise ValueError("rename_profile: Tên Profile không được để trống.")
+
+        profile = self.storage.get_profile(profile_id)
+        if not profile:
+            raise ValueError(f"rename_profile: Không tìm thấy Profile với ID '{profile_id}'.")
+
+        profile.name = clean_name
+        return self.storage.save_profile(profile)
+
+    def delete_profile(self, profile_id: str) -> bool:
+        """Delete profile, unassign its bound device (keeping Device in inventory), and cascade its accounts."""
+        assigned_device = self.storage.get_device_by_profile_id(profile_id)
+        if assigned_device:
+            assigned_device.profile_id = None
+            self.storage.save_device(assigned_device)
+
+        return self.storage.delete_profile(profile_id)
+
+    def batch_create_profiles(
+        self,
+        items: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """
+        Batch creation of profiles from a list of devices.
+        Each item is expected to contain:
+          - "device_id": str (required)
+          - "profile_name": str (required)
+          - "device_type": Optional[str]
+          - "resolution": Optional[str]
+          - "dpi": Optional[int]
+
+        Returns a detailed report dictionary:
+          {
+            "total": int,
+            "created": int,
+            "already_assigned": int,
+            "failed": int,
+            "results": [
+              {
+                "device_id": str,
+                "profile_name": str,
+                "status": "CREATED" | "ALREADY_ASSIGNED" | "FAILED",
+                "profile_id": Optional[str],
+                "message": Optional[str]
+              },
+              ...
+            ]
+          }
+        """
+        results: List[Dict[str, Any]] = []
+        created_count = 0
+        assigned_count = 0
+        failed_count = 0
+
+        for item in items:
+            dev_id = str(item.get("device_id", "")).strip()
+            p_name = str(item.get("profile_name") or item.get("name") or "").strip()
+
+            if not dev_id or not p_name:
+                failed_count += 1
+                results.append({
+                    "device_id": dev_id,
+                    "profile_name": p_name,
+                    "status": "FAILED",
+                    "profile_id": None,
+                    "message": "Thiếu device_id hoặc profile_name."
+                })
+                continue
+
+            device = self.storage.get_device(dev_id)
+            if device and device.is_assigned:
+                bound_profile = self.storage.get_profile(device.profile_id)
+                if bound_profile:
+                    assigned_count += 1
+                    results.append({
+                        "device_id": dev_id,
+                        "profile_name": p_name,
+                        "status": "ALREADY_ASSIGNED",
+                        "profile_id": device.profile_id,
+                        "message": f"Thiết bị '{dev_id}' đã được gán cho Profile '{device.profile_id}'."
+                    })
+                    continue
+                else:
+                    device.profile_id = None
+
+            dev_type = item.get("device_type") or (device.device_type if device else "LDPLAYER")
+            res = item.get("resolution") or (device.resolution if device and device.resolution else "540x960")
+            dpi = item.get("dpi") or (device.dpi if device and device.dpi else 240)
+
+            try:
+                new_profile = self.create_profile(
+                    name=p_name,
+                    device_type=dev_type,
+                    device_id=dev_id,
+                    resolution=res,
+                    dpi=dpi
+                )
+                created_count += 1
+                results.append({
+                    "device_id": dev_id,
+                    "profile_name": p_name,
+                    "status": "CREATED",
+                    "profile_id": new_profile.id,
+                    "message": "Tạo Profile thành công."
+                })
+            except Exception as e:
+                failed_count += 1
+                results.append({
+                    "device_id": dev_id,
+                    "profile_name": p_name,
+                    "status": "FAILED",
+                    "profile_id": None,
+                    "message": str(e)
+                })
+
+        return {
+            "total": len(items),
+            "created": created_count,
+            "already_assigned": assigned_count,
+            "failed": failed_count,
+            "results": results
+        }
+
+    def list_accounts_for_profile(self, profile_id: str) -> List[FarmAccount]:
+        """Return all farm accounts bound to the given profile."""
+        return self.storage.list_accounts(profile_id=profile_id)
+
+    def add_farm_account(
+        self,
+        profile_id: str,
+        account_name: str,
+        username: str,
+        password_plain: str,
+        server: Optional[str] = None,
+        coord_x: Optional[str] = None,
+        coord_y: Optional[str] = None,
+    ) -> FarmAccount:
+        """Add an encrypted farm account to a profile."""
+        return self.storage.create_account(
+            profile_id=profile_id,
+            account_name=account_name,
+            username=username,
+            plain_password=password_plain,
+            server=server,
+            coord_x=coord_x,
+            coord_y=coord_y,
+        )
+
+    def update_farm_account(
+        self,
+        account_id: str,
+        account_name: Optional[str] = None,
+        username: Optional[str] = None,
+        new_password_plain: Optional[str] = None,
+        is_active: Optional[bool] = None,
+        server: Optional[str] = None,
+        coord_x: Optional[str] = None,
+        coord_y: Optional[str] = None,
+    ) -> Optional[FarmAccount]:
+        """Update account metadata and/or password."""
+        acc = self.storage.get_account(account_id)
+        if not acc:
+            return None
+        
+        if account_name is not None:
+            acc.account_name = account_name
+        if username is not None:
+            acc.username = username
+        if is_active is not None:
+            acc.is_active = is_active
+        if new_password_plain is not None:
+            acc.encrypted_password = self.storage.encrypt_password(new_password_plain)
+        if server is not None:
+            acc.server = server.strip() if isinstance(server, str) else server
+        if coord_x is not None:
+            acc.coord_x = coord_x.strip() if isinstance(coord_x, str) else coord_x
+        if coord_y is not None:
+            acc.coord_y = coord_y.strip() if isinstance(coord_y, str) else coord_y
+        
+        return self.storage.save_account(acc)
+
+    def delete_farm_account(self, account_id: str) -> bool:
+        """Delete a farm account."""
+        return self.storage.delete_account(account_id)
+
+    def update_account_resources(self, account_id: str, resources: Dict[str, Any]) -> Optional[FarmAccount]:
+        """Persist structured resource snapshot for farm account."""
+        return self.storage.update_account_resources(account_id, resources)
+
+    def get_account_resources(self, account_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve structured resource snapshot for farm account."""
+        return self.storage.get_account_resources(account_id)
+
+    def select_dashboard_account(self, profile_id: str, account_id: str) -> Optional[Profile]:
+        """Select target account for Dashboard display and manual run without triggering in-game switch."""
+        profile = self.storage.get_profile(profile_id)
+        if not profile:
+            return None
+        accounts = self.list_accounts_for_profile(profile_id)
+        acc_ids = {a.id for a in accounts}
+        if account_id not in acc_ids:
+            raise ValueError(f"Account '{account_id}' does not belong to profile '{profile_id}'.")
+        profile.selected_account_id = account_id
+        return self.storage.save_profile(profile)
+
+    def get_selected_dashboard_account(self, profile_id: str) -> Optional[FarmAccount]:
+        """Return currently selected Dashboard account for profile, defaulting to first active account."""
+        profile = self.storage.get_profile(profile_id)
+        accounts = self.list_accounts_for_profile(profile_id)
+        if not accounts:
+            return None
+        acc_dict = {a.id: a for a in accounts}
+        sel_id = getattr(profile, "selected_account_id", None) if profile else None
+        if sel_id and sel_id in acc_dict:
+            return acc_dict[sel_id]
+        return next((a for a in accounts if getattr(a, "is_active", False)), accounts[0])
+
+    # --- Profile Override Management ---
+
+    def get_profile_override(
+        self, profile_id: str, script_id: str
+    ) -> Optional[ProfileScriptOverride]:
+        """Retrieve override for a profile on a specific script."""
+        return self.storage.get_profile_override(profile_id, script_id)
+
+    def set_profile_script_toggle(
+        self,
+        profile_id: str,
+        script_id: str,
+        enabled: bool,
+        priority_index: int = 0
+    ) -> ProfileScriptOverride:
+        """Enable or disable a script specifically for a profile."""
+        override = self.storage.get_profile_override(profile_id, script_id)
+        if not override:
+            override = ProfileScriptOverride(
+                profile_id=profile_id,
+                script_id=script_id,
+                enabled=enabled,
+                priority_index=priority_index,
+                task_overrides={}
+            )
+        else:
+            override.enabled = enabled
+            override.priority_index = priority_index
+        return self.storage.save_profile_override(override)
+
+    def set_profile_schedule_override(
+        self,
+        profile_id: str,
+        script_id: str,
+        schedule_mode: str,
+        schedule_config: Optional[Dict[str, Any]] = None
+    ) -> ProfileScriptOverride:
+        """Set custom schedule override for a profile on a specific script."""
+        from aoz_desktop.services.script_service import normalize_schedule
+        norm_mode, norm_cfg = normalize_schedule(schedule_mode, schedule_config)
+        override = self.storage.get_profile_override(profile_id, script_id)
+        if not override:
+            override = ProfileScriptOverride(
+                profile_id=profile_id,
+                script_id=script_id,
+                enabled=True,
+                priority_index=0,
+                schedule_mode=norm_mode,
+                schedule_config=norm_cfg,
+                task_overrides={}
+            )
+        else:
+            override.schedule_mode = norm_mode
+            override.schedule_config = norm_cfg
+        return self.storage.save_profile_override(override)
+
+    def reset_profile_schedule_override(
+        self,
+        profile_id: str,
+        script_id: str
+    ) -> Optional[ProfileScriptOverride]:
+        """Reset profile schedule override so it falls back to script default."""
+        override = self.storage.get_profile_override(profile_id, script_id)
+        if not override:
+            return None
+        override.schedule_mode = None
+        override.schedule_config = None
+        return self.storage.save_profile_override(override)
+
+    def delete_profile_override(self, profile_id: str, script_id: str) -> bool:
+        """Delete profile override entirely."""
+        return self.storage.delete_profile_override(profile_id, script_id)
+
+    def list_profile_overrides(
+        self, profile_id: Optional[str] = None, script_id: Optional[str] = None
+    ) -> List[ProfileScriptOverride]:
+        """List profile overrides, optionally filtered by profile or script."""
+        return self.storage.list_profile_overrides(profile_id=profile_id, script_id=script_id)
+
+    def get_profile_default_scripts(self, profile_id: str) -> List[ProfileScriptOverride]:
+        """Return list of default script overrides for the given profile."""
+        if not hasattr(self, "storage") or not self.storage:
+            return []
+        overrides = self.storage.list_profile_overrides(profile_id=profile_id)
+        res = [o for o in overrides if o.profile_id == profile_id]
+        res.sort(key=lambda o: getattr(o, "priority_index", 0))
+        return res
+
+    # --- Effective Schedule Resolution (Section 22) ---
+
+    def resolve_effective_schedule(
+        self, account_id: Optional[str], script_id: str
+    ) -> Dict[str, Any]:
+        """
+        Canonical Effective Schedule Resolution (Section 22).
+        Delegates to ScriptService canonical resolution logic.
+        """
+        from aoz_desktop.services.script_service import ScriptService
+        return ScriptService(self.storage).resolve_effective_schedule(account_id, script_id)
+
+    def get_script_usage(self, script_id: str) -> Dict[str, Any]:
+        """
+        Calculate all profiles and accounts currently using the script.
+        Delegates to ScriptService.
+        """
+        from aoz_desktop.services.script_service import ScriptService
+        return ScriptService(self.storage).get_script_usage(script_id)
+
