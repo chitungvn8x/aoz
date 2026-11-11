@@ -50,6 +50,7 @@ FRAME_ANCHOR_MAP = {
     "monster_action_menu": AnchorType.CENTER,
     # Bottom-anchored HUD / Navigation bars
     "main_city_island": AnchorType.BOTTOM,
+    "frame_main_city_island": AnchorType.BOTTOM,
     "main_city_map_menu": AnchorType.BOTTOM,
     "world_map_castle": AnchorType.BOTTOM,
     "world_map_ready": AnchorType.BOTTOM,
