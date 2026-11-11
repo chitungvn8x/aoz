@@ -21,13 +21,11 @@ from unittest.mock import MagicMock, call
 
 import numpy as np
 
-# Ensure scratch and repo roots are in sys.path
-SCRATCH_DIR = os.path.dirname(os.path.abspath(__file__))
-REPO_DIR = r"D:\Automation AI Tool\AOZ_BIOCHEMICAL"
+# Resolve imports and fixtures from this integration candidate only.
+REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRATCH_DIR = REPO_DIR
 if SCRATCH_DIR not in sys.path:
     sys.path.insert(0, SCRATCH_DIR)
-if REPO_DIR not in sys.path:
-    sys.path.insert(0, REPO_DIR)
 
 from bio_exploration_task import (
     BioExplorationConfig,

@@ -50,8 +50,8 @@ class InstrumentedAdapterWrapper:
     """
     Safety wrapper around adapter ensuring strict compliance with the
     Final Exit live test safety contract:
-    - send_key("{ESC}") delegated to underlying adapter
-    - Any click, swipe, or non-ESC key raises FinalExitSafetyViolation
+    - Only the bottom-left island/outside anchor click is delegated
+    - Any other click, swipe, or key raises FinalExitSafetyViolation
     - Fresh screenshot capture tracked and audited
     """
 
@@ -63,10 +63,13 @@ class InstrumentedAdapterWrapper:
         self.non_esc_key_count = 0
         self.capture_count = 0
         self.esc_audit_trail = []
+        self.last_capture_shape = None
 
     def capture_game_area(self):
         self.capture_count += 1
-        return self.base_adapter.capture_game_area()
+        screenshot = self.base_adapter.capture_game_area()
+        self.last_capture_shape = screenshot.shape
+        return screenshot
 
     def send_key(self, key: str):
         if key == "{ESC}":
@@ -86,6 +89,10 @@ class InstrumentedAdapterWrapper:
 
     def click(self, x: int, y: int):
         self.click_count += 1
+        if self.last_capture_shape is not None:
+            height = self.last_capture_shape[0]
+            if (int(x), int(y)) == (40, max(0, height - 30)):
+                return self.base_adapter.click(x, y)
         raise FinalExitSafetyViolation(
             f"Forbidden click attempted at ({x}, {y}) during Final Exit"
         )
@@ -107,7 +114,7 @@ class FinalExitLiveReport:
         self.human_entry_wait_cycles = 0
 
         self.terminal_result = None
-        self.final_exit_esc_count = 0
+        self.final_exit_action_count = 0
         self.capture_count = 0
         self.click_attempts = 0
         self.non_esc_key_attempts = 0
@@ -135,8 +142,8 @@ class FinalExitLiveReport:
         print("2. Action Budget & Safety Execution")
         print("-" * 70)
         print(f"  Total fresh captures: {self.capture_count}")
-        print(f"  ESC actions executed: {self.final_exit_esc_count} (max ceiling: {FINAL_EXIT_MAX_STEPS})")
-        print(f"  Click attempts: {self.click_attempts} (must be 0)")
+        print(f"  Exit-anchor actions executed: {self.final_exit_action_count} (max ceiling: {FINAL_EXIT_MAX_STEPS})")
+        print(f"  Exit-anchor click attempts: {self.click_attempts}")
         print(f"  Non-ESC key attempts: {self.non_esc_key_attempts} (must be 0)")
         print(f"  Swipe attempts: {self.swipe_attempts} (must be 0)")
         print()
@@ -255,9 +262,9 @@ def run_controlled_final_exit(
     task = QuestTask(safe_adapter)
 
     try:
-        final_result, esc_count = task._run_final_exit()
+        final_result, action_count = task._run_final_exit()
         report.terminal_result = final_result.value
-        report.final_exit_esc_count = esc_count
+        report.final_exit_action_count = action_count
         report.capture_count = safe_adapter.capture_count
         report.click_attempts = safe_adapter.click_count
         report.non_esc_key_attempts = safe_adapter.non_esc_key_count
@@ -266,13 +273,13 @@ def run_controlled_final_exit(
         if final_result == QuestResult.SUCCESS_MAIN_CITY:
             report.main_city_detected = True
             report.result = "PASS"
-            report.result_reason = f"Reached terminal MAIN_CITY cleanly using {esc_count} ESC action(s)."
+            report.result_reason = f"Reached terminal MAIN_CITY cleanly using {action_count} exit-anchor action(s)."
             report.print_report()
             return 0
         elif final_result == QuestResult.SUCCESS_WORLD_MAP:
             report.world_map_detected = True
             report.result = "PASS"
-            report.result_reason = f"Reached terminal WORLD_MAP cleanly using {esc_count} ESC action(s)."
+            report.result_reason = f"Reached terminal WORLD_MAP cleanly using {action_count} exit-anchor action(s)."
             report.print_report()
             return 0
         else:
@@ -299,7 +306,7 @@ def main():
     print("=" * 70)
     print()
     print("WARNING: LIVE GAME INTERACTION MAY OCCUR.")
-    print("This utility will send {ESC} to LDPlayer until MAIN_CITY or WORLD_MAP is reached.")
+    print("This utility will click the verified island/outside anchor until MAIN_CITY or WORLD_MAP is reached.")
     print()
 
     entry_confirmed = "--entry-confirmed" in sys.argv

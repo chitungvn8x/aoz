@@ -369,6 +369,7 @@ def run_controlled_monster_attack(
     march: bool = False,
     mock_simulation: bool = False,
     report: Optional[MonsterAttackReport] = None,
+    report_path: Optional[str] = None,
 ) -> int:
     """
     Execute controlled Monster Attack & Formation flow.
@@ -664,9 +665,10 @@ def run_controlled_monster_attack(
 | ESC Actions | {report.escs_used} | Max {SafetyAuditedMonsterAttackAdapter.MAX_ESCS} |
 | Recovery State | {'WORLD_MAP_READY' if report.recovery_verified else 'PENDING'} | Required |
 """
-    with open("monster_attack_validation_report.md", "w", encoding="utf-8") as f:
-        f.write(md_content)
-    print("Saved report to monster_attack_validation_report.md")
+    if report_path:
+        with open(report_path, "w", encoding="utf-8") as f:
+            f.write(md_content)
+        print(f"Saved report to {report_path}")
 
     return 0 if report.status == "PASS" else 1
 
@@ -685,6 +687,7 @@ def main():
         target_level=args.level,
         dry_run=args.dry_run,
         march=args.march,
+        report_path="monster_attack_validation_report.md",
     )
     sys.exit(exit_code)
 

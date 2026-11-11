@@ -363,14 +363,15 @@ def test_slice1_regression():
     detector = QuestDetector()
     all_pass = True
 
-    # Test MAIN_CITY architecture
+    # Test MAIN_CITY architecture without importing the legacy Navigator,
+    # whose module initialization requires unrelated live screenshot assets.
     print("  MAIN_CITY architecture:")
-    try:
-        from aooutils.Navigator import Frame
-        print("    Shared Frame class imported: OK")
-    except ImportError:
-        print("    Shared Frame class imported: FAIL")
-        all_pass = False
+    from gather_task import GatherFrame as SharedGatherFrame
+    from quest_task import GatherFrame as QuestGatherFrame
+    architecture_ok = QuestGatherFrame is SharedGatherFrame
+    print("    Shared GatherFrame class imported: %s" %
+          ("OK" if architecture_ok else "FAIL"))
+    all_pass = all_pass and architecture_ok
 
     # Test MAIN_CITY detection
     print("  MAIN_CITY detection:")

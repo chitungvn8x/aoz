@@ -20,9 +20,10 @@ import time
 import numpy as np
 import pytest
 
-# Add current directory and worktree to sys.path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, r"D:\Automation AI Tool\AOZ_HOSPITAL_HEALING")
+# Resolve imports from this integration candidate only.
+REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+if REPO_DIR not in sys.path:
+    sys.path.insert(0, REPO_DIR)
 
 from wounded_healing_task import (
     WoundedHealingTask,
@@ -443,12 +444,14 @@ def test_config_from_dict():
 
 
 def test_coordinate_math():
-    """Verify coordinate normalization calculations."""
+    """Verify anchor-aware coordinate calculations on a shorter frame."""
     box = ((0.1, 0.2), (0.3, 0.4))
     cx, cy = _center_absolute(box, (400, 600))
     assert cx == 80  # ((0.1 + 0.3) / 2) * 400 = 0.2 * 400 = 80
-    assert cy == 180  # ((0.2 + 0.4) / 2) * 600 = 0.3 * 600 = 180
+    # This upper-screen box infers TOP anchoring and therefore preserves its
+    # baseline-652 Y position instead of scaling with the shorter frame.
+    assert cy == 195
 
     sx, sy = _strip_absolute(box, (0.5, 0.5), (400, 600))
     assert sx == 80
-    assert sy == 180
+    assert sy == 195

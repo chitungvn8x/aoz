@@ -1218,7 +1218,7 @@ class TestFullFlow(unittest.TestCase):
         """
         t1 = {"box": COLLECT_REF_BOXES[0], "score": 0.0714,
               "facility": "barracks"}
-        t2 = {"box": COLLECT_REF_BOXES[4], "score": 0.1062,
+        t2 = {"box": COLLECT_REF_BOXES[3], "score": 0.1062,
               "facility": "mech"}
         ready_seq = [["barracks"], ["mech"], ["mech"], [], []]
         targets_seq = [[t1], [], [t1, t2], [t2], []]
@@ -1239,7 +1239,7 @@ class TestFullFlow(unittest.TestCase):
         self.assertEqual(
             [(c["x"], c["y"]) for c in collect_clicks],
             [box_xy(COLLECT_REF_BOXES[0]), box_xy(COLLECT_REF_BOXES[0]),
-             box_xy(COLLECT_REF_BOXES[4])],
+             box_xy(COLLECT_REF_BOXES[3])],
             "late r2c1 badge from settle re-scan must be clicked",
         )
         # settle re-scan debug capture exists (toast-fade window)
@@ -1707,7 +1707,7 @@ class TestRealPanelCollectDiagnostics(unittest.TestCase):
             targets = task.detect_collect_targets(full)
             boxes = self._assert_attribution(task, full, targets,
                                              "army_full/02_panel")
-            r2c1 = COLLECT_REF_BOXES[4]
+            r2c1 = COLLECT_REF_BOXES[3]
             r2c1_ok = self._score(task, full, r2c1) <= COLLECT_MATCH_THRESHOLD
             barracks_ok = any(
                 self._score(task, full, b) <= COLLECT_MATCH_THRESHOLD
@@ -1818,7 +1818,7 @@ class TestRealPanelCollectDiagnostics(unittest.TestCase):
             present_ever |= idxs
 
         # --- gated positives: r2c1 persistence while still unclaimed ---------
-        r2c1 = COLLECT_REF_BOXES[4]
+        r2c1 = COLLECT_REF_BOXES[3]
         positive_checked = 0
         absent = []
         for name in ("02_panel.png", "03_after_collect_01.png"):

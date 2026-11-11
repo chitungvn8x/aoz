@@ -68,7 +68,7 @@ def test_real_world_map_ready_returns_0():
     print("Test 2: Real frame_world_map_ready.png returns 0")
     print("-" * 60)
     tracker = FleetTracker()
-    img_path = os.path.join("patterns", "Gather", "frame_world_map_ready.png")
+    img_path = os.path.join("new_parterns", "screen_world_map_ready_01.png")
     assert os.path.exists(img_path), f"Fixture not found: {img_path}"
     sc = cv2.imread(img_path)
 
@@ -90,7 +90,7 @@ def test_synthetic_1_bar_returns_1():
     print("Test 3: Synthetic 1 bar image returns 1")
     print("-" * 60)
     tracker = FleetTracker()
-    base_path = os.path.join("patterns", "Gather", "frame_world_map_ready.png")
+    base_path = os.path.join("new_parterns", "screen_world_map_ready_01.png")
     btn_path = os.path.join("patterns", "Monster", "speed_up_button.png")
     assert os.path.exists(base_path) and os.path.exists(btn_path)
 
@@ -119,7 +119,7 @@ def test_synthetic_2_bars_no_more_returns_2():
     print("Test 4: Synthetic 2 bars without dropdown returns 2")
     print("-" * 60)
     tracker = FleetTracker()
-    base_path = os.path.join("patterns", "Gather", "frame_world_map_ready.png")
+    base_path = os.path.join("new_parterns", "screen_world_map_ready_01.png")
     btn_path = os.path.join("patterns", "Monster", "speed_up_button.png")
     assert os.path.exists(base_path) and os.path.exists(btn_path)
 
@@ -150,7 +150,7 @@ def test_wait_for_fleet_return_success():
     print("-" * 60)
     tracker = FleetTracker()
     tf_path = os.path.join("new_parterns", "tracking_fleets.png")
-    wm_path = os.path.join("patterns", "Gather", "frame_world_map_ready.png")
+    wm_path = os.path.join("new_parterns", "screen_world_map_ready_01.png")
     btn_path = os.path.join("patterns", "Monster", "speed_up_button.png")
 
     sc_3 = cv2.imread(tf_path)  # 3 fleets

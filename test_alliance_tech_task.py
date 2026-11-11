@@ -12,14 +12,10 @@ from unittest.mock import MagicMock
 
 import numpy as np
 
-# Ensure scratch directory and AOZ directory are on sys.path
+# Resolve imports from this integration candidate only.
 SCRATCH_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRATCH_DIR not in sys.path:
     sys.path.insert(0, SCRATCH_DIR)
-
-AOZ_DIR = r"D:\Automation AI Tool\AOZ"
-if os.path.isdir(AOZ_DIR) and AOZ_DIR not in sys.path:
-    sys.path.insert(0, AOZ_DIR)
 
 from alliance_tech_task import (
     AllianceTechConfig,

@@ -267,7 +267,10 @@ class MonsterSearchReport:
         print("=" * 70)
 
 
-def run_controlled_monster_search(adapter, target_level: int = 8, dry_run: bool = False) -> int:
+def run_controlled_monster_search(
+    adapter, target_level: int = 8, dry_run: bool = False,
+    report_path: Optional[str] = None,
+) -> int:
     print("=" * 70)
     print("AOZ MONSTER TASK - CONTROLLED LIVE SEARCH & FOUND VALIDATION")
     print("=" * 70)
@@ -428,9 +431,10 @@ def run_controlled_monster_search(adapter, target_level: int = 8, dry_run: bool 
 | Entry State | {report.entry_state} | Required |
 | Terminal State | {report.terminal_state} | Required |
 """
-    with open("monster_search_validation_report.md", "w", encoding="utf-8") as f:
-        f.write(md_content)
-    print("\nSaved report to monster_search_validation_report.md")
+    if report_path:
+        with open(report_path, "w", encoding="utf-8") as f:
+            f.write(md_content)
+        print(f"\nSaved report to {report_path}")
 
     return 0
 
@@ -443,7 +447,10 @@ def main():
 
     adapter = LDPlayerAdapter()
     adapter.connect()
-    exit_code = run_controlled_monster_search(adapter, target_level=args.level, dry_run=args.dry_run)
+    exit_code = run_controlled_monster_search(
+        adapter, target_level=args.level, dry_run=args.dry_run,
+        report_path="monster_search_validation_report.md",
+    )
     sys.exit(exit_code)
 
 

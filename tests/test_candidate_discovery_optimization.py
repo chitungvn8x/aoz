@@ -17,6 +17,7 @@ from test_building_upgrade_task import MockDeviceAdapter, paste_landmark
 from building_upgrade_task import (
     BuildingUpgradeTask,
     BuildingUpgradeConfig,
+    BuildingUpgradeErrorCode,
     BuildingUpgradeResult,
     BuildingUpgradeState,
     BuildingType,
@@ -455,7 +456,7 @@ def test_12_fresh_frame_coordinates_used(store):
 
 
 # ---------------------------------------------------------------------------
-# Test 13: Non-City Hall dependency resolved
+# Test 13: Non-City Hall dependency stops for explicit approval
 # ---------------------------------------------------------------------------
 def test_13_non_city_hall_dependency_resolved(store):
     adapter = MockDeviceAdapter()
@@ -498,11 +499,19 @@ def test_13_non_city_hall_dependency_resolved(store):
 
     cfg = BuildingUpgradeConfig(target_building=BuildingType.WAREHOUSE.value, max_scan_passes=1, max_dependency_depth=2)
     task = BuildingUpgradeTask(adapter=adapter, config=cfg, sleep_fn=lambda _: None)
+
+    def verified_dependency_panel(cancel_token=None):
+        task._last_dependency_key = "building_garage"
+        task._error = "Dependency panel verified; waiting for user upgrade approval"
+        return BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED
+
+    task._open_forward_dependency_panel = verified_dependency_panel
     res = task.run()
 
-    assert res == BuildingUpgradeResult.SUCCESS
-    assert task.upgrades_started_count == 1
+    assert res == BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED
+    assert task.upgrades_started_count == 0
     assert task.status()["dependency_depth"] == 1
+    assert task.status()["dependency_chain"] == ["building_depot", "building_garage"]
 
 
 # ---------------------------------------------------------------------------
@@ -522,13 +531,27 @@ def test_14_multi_tier_dependency_resolved(store):
     paste_landmark(canvas_loop, store, "building_requirement_forward")
     paste_landmark(canvas_loop, store, "building_action_upgrade")
 
-    adapter.set_frames([canvas, canvas, canvas_with_up, canvas_with_up] + [canvas_loop] * 20)
+    adapter.set_frames([canvas_loop] * 4)
 
-    cfg = BuildingUpgradeConfig(target_building=BuildingType.WAREHOUSE.value, max_scan_passes=1, max_dependency_depth=2)
+    cfg = BuildingUpgradeConfig(
+        target_building=BuildingType.WAREHOUSE.value,
+        max_scan_passes=1,
+        max_dependency_depth=2,
+        dependency_policy="AUTO_UPGRADE_DEPENDENCY",
+    )
     task = BuildingUpgradeTask(adapter=adapter, config=cfg, sleep_fn=lambda _: None)
-    res = task.run()
+
+    dependency_keys = iter(("building_garage", "building_city_wall"))
+
+    def verified_dependency_panel(cancel_token=None):
+        task._last_dependency_key = next(dependency_keys)
+        return BuildingUpgradeResult.SUCCESS
+
+    task._open_forward_dependency_panel = verified_dependency_panel
+    res = task._resolve_dependencies(target_key=BuildingType.WAREHOUSE.value)
 
     assert res == BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED
+    assert task.last_error_code == BuildingUpgradeErrorCode.ERR_DEPENDENCY_DEPTH.value
 
 
 # ---------------------------------------------------------------------------

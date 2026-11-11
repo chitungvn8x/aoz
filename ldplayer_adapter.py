@@ -97,23 +97,7 @@ class LDPlayerAdapter(EmulatorAdapter, DeviceAdapter):
                 self._ldconsole_path = found
                 return self._ldconsole_path
 
-        # 5. Common installation directories
-        candidates = [
-            r"D:\LDPlayer\LDPlayer9\ldconsole.exe",
-            r"C:\LDPlayer\LDPlayer9\ldconsole.exe",
-            r"D:\leidian\LDPlayer9\ldconsole.exe",
-            r"C:\leidian\LDPlayer9\ldconsole.exe",
-            r"D:\leidian\LDPlayer4.0\ldconsole.exe",
-            r"C:\leidian\LDPlayer4.0\ldconsole.exe",
-            r"E:\LDPlayer\LDPlayer9\ldconsole.exe",
-            r"E:\leidian\LDPlayer9\ldconsole.exe",
-        ]
-        for c in candidates:
-            if os.path.isfile(c):
-                self._ldconsole_path = c
-                return self._ldconsole_path
-
-        # 6. Windows Registry lookup
+        # 5. Windows Registry lookup
         try:
             import winreg
             for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):

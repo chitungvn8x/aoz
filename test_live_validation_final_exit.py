@@ -7,13 +7,13 @@ Verifies the live validation safety contract offline without emulator connection
 3. HUMAN ENTRY WAIT activates when entry is wrong
 4. HUMAN ENTRY WAIT recheck loop works on ENTER
 5. HUMAN ENTRY WAIT aborts on Q/q
-6. ESC delegates exactly once per step
-7. Clicks strictly blocked (safety violation)
+6. The verified island/outside anchor delegates exactly once per step
+7. Other clicks are strictly blocked (safety violation)
 8. Non-ESC keys strictly blocked (safety violation)
 9. SUCCESS_MAIN_CITY yields exit code 0
 10. SUCCESS_WORLD_MAP yields exit code 0
 11. FINAL_EXIT_FAILED yields non-zero exit code
-12. Fresh capture occurs between ESC #1 and ESC #2
+12. Fresh capture occurs between exit-anchor actions
 """
 
 import sys
@@ -174,7 +174,7 @@ class TestFinalExitLiveUtility(unittest.TestCase):
     ):
         """
         Runs real QuestTask._run_final_exit() logic through the safety wrapper.
-        Verifies fresh capture between step 1 and step 2, and success on step 2.
+        Verifies a fresh capture between steps and success on step 2.
         """
         mock_detect_growth.return_value = (True, 0.01)
 
@@ -187,9 +187,10 @@ class TestFinalExitLiveUtility(unittest.TestCase):
         exit_code = run_controlled_final_exit(adapter, report=report)
 
         self.assertEqual(exit_code, 0)
-        self.assertEqual(report.final_exit_esc_count, 1)
-        self.assertEqual(adapter.sent_keys, ["{ESC}"])
-        self.assertEqual(report.click_attempts, 0)
+        self.assertEqual(report.final_exit_action_count, 1)
+        self.assertEqual(adapter.sent_keys, [])
+        self.assertEqual(adapter.clicks, [(40, 622)])
+        self.assertEqual(report.click_attempts, 1)
         self.assertEqual(report.non_esc_key_attempts, 0)
         self.assertTrue(report.main_city_detected)
         self.assertEqual(report.result, "PASS")
@@ -211,8 +212,9 @@ class TestFinalExitLiveUtility(unittest.TestCase):
         exit_code = run_controlled_final_exit(adapter, report=report)
 
         self.assertEqual(exit_code, 2)
-        self.assertEqual(report.final_exit_esc_count, 8)
-        self.assertEqual(len(adapter.sent_keys), 8)
+        self.assertEqual(report.final_exit_action_count, 8)
+        self.assertEqual(adapter.sent_keys, [])
+        self.assertEqual(adapter.clicks, [(40, 622)] * 8)
         self.assertEqual(report.result, "FAIL")
 
 

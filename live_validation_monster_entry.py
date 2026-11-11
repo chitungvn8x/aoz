@@ -164,7 +164,7 @@ class MonsterEntryReport:
         print("=" * 70)
 
 
-def run_controlled_monster_entry(adapter, dry_run: bool = False) -> int:
+def run_controlled_monster_entry(adapter, dry_run: bool = False, report_path: Optional[str] = None) -> int:
     print("=" * 70)
     print("AOZ MONSTER TASK - CONTROLLED LIVE ENTRY VALIDATION")
     print("=" * 70)
@@ -290,9 +290,10 @@ def run_controlled_monster_entry(adapter, dry_run: bool = False) -> int:
 | Entry State | WORLD_MAP_READY | Required |
 | Terminal State | MONSTER_SEARCH_BASE | Required |
 """
-    with open("monster_entry_validation_report.md", "w", encoding="utf-8") as f:
-        f.write(md_content)
-    print("\nSaved report to monster_entry_validation_report.md")
+    if report_path:
+        with open(report_path, "w", encoding="utf-8") as f:
+            f.write(md_content)
+        print(f"\nSaved report to {report_path}")
 
     return 0
 
@@ -301,7 +302,9 @@ def main():
     dry_run = "--dry-run" in sys.argv
     adapter = LDPlayerAdapter()
     adapter.connect()
-    exit_code = run_controlled_monster_entry(adapter, dry_run=dry_run)
+    exit_code = run_controlled_monster_entry(
+        adapter, dry_run=dry_run, report_path="monster_entry_validation_report.md"
+    )
     sys.exit(exit_code)
 
 

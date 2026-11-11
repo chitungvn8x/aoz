@@ -239,7 +239,8 @@ def run_e2e_live_validation(
     dry_run: bool = False,
     march_timeout: float = 120.0,
     poll_interval: float = 3.0,
-    artifact_dir: Optional[str] = None
+    artifact_dir: Optional[str] = None,
+    report_path: Optional[str] = None,
 ) -> Tuple[MonsterE2EReport, Optional[SafetyAuditedMonsterE2EAdapter]]:
     """Execute live validation of MonsterTask.run() through audited adapter."""
     report = MonsterE2EReport()
@@ -319,9 +320,10 @@ def run_e2e_live_validation(
 | ESC Actions | {report.escs_used} | Max {SafetyAuditedMonsterE2EAdapter.MAX_ESCS} |
 | Final Game State | {report.final_state.name if report.final_state else 'None'} | Required WORLD_MAP_READY |
 """
-        with open("monster_e2e_validation_report.md", "w", encoding="utf-8") as f:
-            f.write(md_content)
-        print("Saved report to monster_e2e_validation_report.md")
+        if report_path:
+            with open(report_path, "w", encoding="utf-8") as f:
+                f.write(md_content)
+            print(f"Saved report to {report_path}")
 
         if artifact_dir and os.path.isdir(artifact_dir):
             art_path = os.path.join(artifact_dir, "monster_e2e_validation_report.md")
@@ -348,7 +350,8 @@ if __name__ == "__main__":
         dry_run=args.dry_run,
         march_timeout=args.march_timeout,
         poll_interval=args.poll_interval,
-        artifact_dir=args.artifact_dir if args.artifact_dir else None
+        artifact_dir=args.artifact_dir if args.artifact_dir else None,
+        report_path="monster_e2e_validation_report.md",
     )
     if report.status != "PASS":
         sys.exit(1)

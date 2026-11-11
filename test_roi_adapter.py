@@ -84,10 +84,9 @@ class TestRoiAdapter(unittest.TestCase):
         self.assertEqual(cy, (y1 + y2) // 2)
 
     def test_offline_action_menu_detection(self):
-        """e2e_final.png must detect resource_action_menu when CENTER anchor is applied."""
-        img_path = r"C:\Users\chitu\.gemini\antigravity\brain\0af31068-35cc-47c9-8e62-8253c627cc94\e2e_final.png"
-        if not os.path.exists(img_path):
-            self.skipTest("e2e_final.png not found")
+        """Repository fixture must detect the menu with the CENTER anchor."""
+        img_path = os.path.join("new_parterns", "screen_resource_action_menu_01.png")
+        self.assertTrue(os.path.exists(img_path), f"Fixture not found: {img_path}")
 
         from gather_task import GatherFrame
         gf = GatherFrame("resource_action_menu")
@@ -100,17 +99,14 @@ class TestRoiAdapter(unittest.TestCase):
 
     def test_offline_action_menu_no_false_positive_on_clean_screen(self):
         """Clean screens must NOT detect resource_action_menu."""
-        for p in [
-            r"C:\Users\chitu\.gemini\antigravity\brain\0af31068-35cc-47c9-8e62-8253c627cc94\after_back.png",
-            r"C:\Users\chitu\.gemini\antigravity\brain\0af31068-35cc-47c9-8e62-8253c627cc94\quest_before.png",
-        ]:
-            if os.path.exists(p):
-                from gather_task import GatherFrame
-                gf = GatherFrame("resource_action_menu")
-                img = cv2.imread(p)
-                det, score = gf.detect(img, threshold=0.26)
-                self.assertFalse(det, f"Clean screen {p} false detected action menu, score={score}")
-                self.assertGreater(score, 0.40)
+        p = os.path.join("new_parterns", "screen_world_map_ready_01.png")
+        self.assertTrue(os.path.exists(p), f"Fixture not found: {p}")
+        from gather_task import GatherFrame
+        gf = GatherFrame("resource_action_menu")
+        img = cv2.imread(p)
+        det, score = gf.detect(img, threshold=0.26)
+        self.assertFalse(det, f"Clean screen {p} false detected action menu, score={score}")
+        self.assertGreater(score, 0.40)
 
 
 if __name__ == "__main__":

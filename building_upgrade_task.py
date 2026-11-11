@@ -252,7 +252,7 @@ _CANONICAL_RESULT_CODES: Dict[BuildingUpgradeResult, Optional[str]] = {
     BuildingUpgradeResult.BLOCKED_BY_CITY_HALL: "ERR_MAIN_HALL_REQUIRED",
     BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED: "ERR_DEPENDENCY_APPROVAL_REQUIRED",
     BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED: "ERR_DEPENDENCY_CYCLE",
-    BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED: "ERR_DEPENDENCY_CYCLE",
+    BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED: BuildingUpgradeErrorCode.ERR_DEPENDENCY_DEPTH.value,
     BuildingUpgradeResult.INSUFFICIENT_RESOURCES: "ERR_INSUFFICIENT_RESOURCES",
     BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED: "ERR_GOLD_FORBIDDEN",
     BuildingUpgradeResult.ENTRY_STATE_INVALID: "ERR_ENTRY_STATE_INVALID",
@@ -1655,7 +1655,7 @@ class BuildingUpgradeTask:
             logger.warning("Click at pixel (%s, %s) from norm (%s, %s) failed: %s", px, py, norm_x, norm_y, e)
             return False
 
-    def _press_esc(self) -> bool:
+    def _press_esc(self, confirmed_overlay: bool = False) -> bool:
         if self.adapter is None:
             return False
 
@@ -1663,7 +1663,7 @@ class BuildingUpgradeTask:
         # City frame because it can open the exit-game flow.  Only a
         # template-confirmed panel/resource overlay authorizes retraction.
         screen = getattr(self, "_last_screen", None)
-        if screen is not None and self._is_main_city_screen(screen):
+        if not confirmed_overlay and screen is not None and self._is_main_city_screen(screen):
             retractable = any(
                 self._match_landmark(screen, landmark, threshold=.45) is not None
                 for landmark in (
@@ -3143,7 +3143,7 @@ class BuildingUpgradeTask:
             cand.rejection_reason = CandidateRejectionReason.MENU_OPEN_BUT_UP_NOT_MATCHED.value
             self._report_progress("CITY_SCANNING", f"Menu opened on {cand.candidate_id} but UP icon not matched. Closing safely without blacklisting as empty plot.")
             self._rejected_candidates.append(cand)
-            self._press_esc()
+            self._press_esc(confirmed_overlay=True)
             self.sleep_fn(0.5)
             return False, BuildingUpgradeResult.TECHNICAL_FAILURE
 
@@ -3514,8 +3514,8 @@ class BuildingUpgradeTask:
         # Exceeded max dependency depth
         self._error = f"Exceeded maximum dependency depth ({self.config.max_dependency_depth})"
         self._press_esc()
-        self.last_error_code = "ERR_DEPENDENCY_CYCLE"
-        return BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED
+        self.last_error_code = BuildingUpgradeErrorCode.ERR_DEPENDENCY_DEPTH.value
+        return BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED
 
     def _upgrade_single_building(self, target_key: str) -> BuildingUpgradeResult:
         """Initialize canonical dependency provenance for a single selected building."""

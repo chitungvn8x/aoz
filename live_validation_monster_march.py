@@ -381,6 +381,7 @@ def run_controlled_monster_march(
     march: bool = False,
     march_timeout: float = 120.0,
     poll_interval: float = 3.0,
+    report_path: Optional[str] = None,
 ) -> int:
     """
     Execute controlled MonsterTask March & Return validation.
@@ -728,9 +729,10 @@ def run_controlled_monster_march(
 | ESC Actions | {report.escs_used} | Max {SafetyAuditedMonsterMarchAdapter.MAX_ESCS} |
 | Recovery State | {'WORLD_MAP_READY' if report.recovery_verified else 'PENDING'} | Required |
 """
-    with open("monster_march_validation_report.md", "w", encoding="utf-8") as f:
-        f.write(md_content)
-    print("Saved report to monster_march_validation_report.md")
+    if report_path:
+        with open(report_path, "w", encoding="utf-8") as f:
+            f.write(md_content)
+        print(f"Saved report to {report_path}")
 
     return 0 if report.status == "PASS" else 1
 
@@ -751,6 +753,7 @@ def main():
         dry_run=args.dry_run,
         march=args.march,
         march_timeout=args.timeout,
+        report_path="monster_march_validation_report.md",
     )
     sys.exit(exit_code)
 
