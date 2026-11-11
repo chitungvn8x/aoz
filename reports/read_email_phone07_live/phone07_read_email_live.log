@@ -1,0 +1,20 @@
+[2026-11-11T03:26:15.845434+00:00] ReadEmailTask Phone 07 acceptance started
+[PhoneFarmAdapter] discovering R58M3717TZZ on [5037, 5038]
+[PhoneFarmAdapter] found R58M3717TZZ on port 5037
+[PhoneFarmAdapter] connected raw=1080x2280 norm=400x844 scale=0.370370
+[Preflight] foreground verified: mResumedActivity: ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223} | mCurrentFocus=Window{c49d46a u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{4f534ca u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t223}
+[Compatibility] current red badge, Mail header, selection bar, and reward modal frames installed
+[Continuation] verified reward modal from preceding task execution
+[Compatibility] current red badge, Mail header, selection bar, and reward modal frames installed
+[Compatibility] 3-landmark Main City fallback installed
+[PhoneFarmAdapter] KEYEVENT 4
+[Cleanup] detected MAIL_SCREEN, score=0.000000
+[PhoneFarmAdapter] KEYEVENT 4
+[Cleanup] detected MAIN_CITY, score=0.000019
+[Evidence] preserved BEFORE sha256=d283b04c8f2f17ad43447171d2556f3d5e952d8fe44186054b81af2270544fdb
+[Evidence] AFTER sha256=2fc1416f4ad1b44e5eca32f87fc3739ccfaf126655a99d3bb500399748c3b45a
+[Postcondition] final_state=MAIN_CITY
+[Continuation] irreversible claim acceptance completed
+[Artifacts] trace=D:\Automation AI Tool\AOZ_READ_EMAIL\reports\read_email_phone07_live\phone07_read_email_click_trace.json
+[Artifacts] report=D:\Automation AI Tool\AOZ_READ_EMAIL\reports\read_email_phone07_live\phone07_read_email_acceptance.md
+[Complete] status=PASS exit_code=0

@@ -1,0 +1,135 @@
+{
+  "device": "Phone 07",
+  "model": "Samsung Galaxy S10+ (SM-G975U1)",
+  "account": "Peach",
+  "serial": "R58M3717TZZ",
+  "status": "PASS",
+  "generated_at_utc": "2026-11-11T03:26:38.994124+00:00",
+  "events": [
+    {
+      "sequence": 1,
+      "timestamp_utc": "2026-11-11T03:23:07.106375+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        259,
+        793
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        699,
+        2141
+      ],
+      "source": "_click_mail",
+      "fresh_guard": "MAIN_CITY+MAIL_BADGE+MAIL_ICON",
+      "callers": [
+        "click_box",
+        "click_box",
+        "_click_mail",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 2,
+      "timestamp_utc": "2026-11-11T03:23:20.225418+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        377,
+        56
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        1018,
+        151
+      ],
+      "source": "_click_dots",
+      "fresh_guard": "MAIL_SCREEN+REWARD_MAIL+DOTS",
+      "callers": [
+        "click_box",
+        "_click_dots",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 3,
+      "timestamp_utc": "2026-11-11T03:23:30.366811+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        117,
+        826
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        316,
+        2230
+      ],
+      "source": "_click_select_all",
+      "fresh_guard": "MAIL_SELECTION_MODE+SELECT_ALL",
+      "callers": [
+        "click_box",
+        "_click_select_all",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 4,
+      "timestamp_utc": "2026-11-11T03:23:40.361874+00:00",
+      "action": "click",
+      "permitted": true,
+      "normalized": [
+        198,
+        820
+      ],
+      "normalized_viewport": [
+        400,
+        844
+      ],
+      "device": [
+        535,
+        2214
+      ],
+      "source": "_click_read_all_claim_all",
+      "fresh_guard": "MAIL_ALL_SELECTED+CLAIM_ALL",
+      "callers": [
+        "click_box",
+        "_click_read_all_claim_all",
+        "run",
+        "main",
+        "<module>"
+      ]
+    },
+    {
+      "sequence": 5,
+      "timestamp_utc": "2026-11-11T03:26:23.803938+00:00",
+      "action": "back",
+      "permitted": true,
+      "source": "send_key",
+      "detected_state": "CONGRATULATIONS_REWARD"
+    },
+    {
+      "sequence": 6,
+      "timestamp_utc": "2026-11-11T03:26:30.154521+00:00",
+      "action": "back",
+      "permitted": true,
+      "source": "send_key",
+      "detected_state": "MAIL_SCREEN"
+    }
+  ]
+}

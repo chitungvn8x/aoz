@@ -92,6 +92,7 @@ FRAME_ANCHOR_MAP = {
     "btn_alliance_donate_blue": AnchorType.CENTER,
     "btn_quick_donate_confirm_green": AnchorType.CENTER,
     "popup_tech_cooldown_reset": AnchorType.CENTER,
+    "popup_diamond_donation": AnchorType.CENTER,
     # Daily Login Reward (centered modal overlay)
     "header_daily_login_vi": AnchorType.CENTER,
     "btn_daily_claim_green": AnchorType.CENTER,
