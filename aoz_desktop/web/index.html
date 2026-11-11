@@ -1,0 +1,2119 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AOZ Automation Desktop Pro</title>
+  <link rel="stylesheet" href="styles/app.css">
+  <style>
+    .resource-status { border-radius: 5px; padding: 3px 7px; font-size: 11px; background: #48515d; color: #fff; }
+    .resource-status.fresh { background: #237a4c; }
+    .resource-status.partial { background: #936816; }
+    .resource-status.scanning { background: #236ab0; }
+    .resource-spinner { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: resource-spin .8s linear infinite; }
+    @keyframes resource-spin { to { transform: rotate(360deg); } }
+    .resourcehead { flex-wrap: wrap; gap: 6px; }
+    .resbox b { overflow-wrap: anywhere; }
+  </style>
+  <script src="scripts/qwebchannel.js"></script>
+</head>
+<body>
+
+  <!-- ════════════════════════════════════════════════════════════════════════ -->
+  <!-- SIDEBAR (100% V4 STRUCTURE & PURE VIETNAMESE)                            -->
+  <!-- ════════════════════════════════════════════════════════════════════════ -->
+  <aside id="sidebar">
+    <div class="brand-header">
+      <div class="brand-logo">A</div>
+      <div>
+        <div class="brand-title">AOZ Automation</div>
+        <div class="brand-sub">Desktop Pro v2.0</div>
+      </div>
+    </div>
+
+    <nav class="nav-menu">
+      <div class="nav-label">Vận hành chính</div>
+      <div class="nav-item active" onclick="switchTab('dashboard')">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+        <span>Tổng quan</span>
+      </div>
+      <div class="nav-item" onclick="switchTab('profiles')">
+        <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+        <span>Hồ sơ & Thiết bị</span>
+      </div>
+      <div class="nav-item" onclick="switchTab('scripts')">
+        <svg class="icon" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+        <span>Kịch bản Studio</span>
+      </div>
+      <div class="nav-item" onclick="switchTab('logs')">
+        <svg class="icon" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+        <span>Nhật ký hệ thống</span>
+      </div>
+
+      <div class="nav-label">Hệ thống</div>
+      <div class="nav-item" onclick="switchTab('settings')">
+        <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        <span>Cài đặt</span>
+      </div>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="daemon-indicator">
+        <div><span class="status-dot green"></span>Runtime Core</div>
+        <span style="font-family: var(--font-mono); color: var(--color-success); font-weight: 600;">ONLINE</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ════════════════════════════════════════════════════════════════════════ -->
+  <!-- MAIN STAGE                                                               -->
+  <!-- ════════════════════════════════════════════════════════════════════════ -->
+  <main id="main-stage">
+    <!-- Topbar (V4 Baseline preserved) -->
+    <header id="topbar">
+      <div class="view-title-group">
+        <h1 id="topbar-title">Tổng quan vận hành</h1>
+        <p id="topbar-desc">Kiểm soát trạng thái thời gian thực và lịch trình hàng đợi tự động hóa</p>
+      </div>
+
+      <div class="topbar-actions" id="global-execution-controls">
+        <button class="btn btn-primary" id="btn-run-all" onclick="triggerRunAll()" disabled>
+          <svg class="icon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+          <span>Chạy tất cả sẵn sàng</span>
+        </button>
+        <button class="btn btn-secondary" id="btn-run-all-phone" onclick="triggerRunAllPhone()" disabled>
+          <svg class="icon" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+          <span>Chạy tất cả Phone</span>
+        </button>
+        <button class="btn btn-danger" id="btn-stop-all" onclick="openModal('modal-confirm-stop-all')" disabled>
+          <svg class="icon" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"></rect></svg>
+          <span>Dừng tất cả</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <!-- VIEW 1: GIÁM SÁT FARM (REAL-TIME FARM MONITORING DASHBOARD)       -->
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <div id="view-dashboard" class="view-content active">
+      <!-- V6 Top 5 Metric Cards (4 Device KPIs + 1 Total Resources) -->
+      <div class="metrics" id="metrics">
+        <div class="metric" id="card-total-devices" onclick="AOZApp.setStatFilter('ALL')" style="cursor:pointer;">
+          <div class="label">Tổng Profile</div>
+          <div class="number" id="dash-stat-total-devices">0</div>
+          <div class="hint">Profile đã cấu hình</div>
+        </div>
+        <div class="metric" id="card-online-devices" onclick="AOZApp.setStatFilter('ONLINE')" style="cursor:pointer;">
+          <div class="label">Thiết bị đang kết nối</div>
+          <div class="number green" id="dash-stat-online-devices">0</div>
+          <div class="hint">Đang kết nối</div>
+        </div>
+        <div class="metric" id="card-running-devices" onclick="AOZApp.setStatFilter('RUNNING')" style="cursor:pointer;">
+          <div class="label">Profile đang thực thi Script</div>
+          <div class="number blue" id="dash-stat-running-devices">0</div>
+          <div class="hint">Đang thực thi Script</div>
+        </div>
+        <div class="metric" id="card-attention-devices" onclick="AOZApp.setStatFilter('OFFLINE')" style="cursor:pointer;">
+          <div class="label">Thiết bị offline</div>
+          <div class="number red" id="dash-stat-error-devices">0</div>
+          <div class="hint">Mất kết nối</div>
+        </div>
+        <!-- Total Resources Card with aligned Farm metric and resources on the right -->
+        <div class="totalres" id="dash-totalres-card" onclick="AOZApp.setStatFilter('ALL')" style="cursor:pointer;">
+          <div class="totalsplit">
+            <div class="farmcount">
+              <div class="label">Tổng Farm</div>
+              <div class="number" id="dash-total-farms">0</div>
+              <div class="hint">Tài khoản Farm</div>
+            </div>
+            <div class="ressection">
+              <div class="totalhead"><strong>Tổng tài nguyên</strong></div>
+              <div class="resgroups">
+                <div class="totalgroup">
+                  <div class="totalitem"><span class="totalname"><i class="mark" style="--c:#eccc79"></i>Lương thực</span><b id="dash-res-food">—</b></div>
+                  <div class="totalitem"><span class="totalname"><i class="mark" style="--c:#c5ccd8"></i>Thép</span><b id="dash-res-steel">—</b></div>
+                </div>
+                <div class="totalgroup">
+                  <div class="totalitem"><span class="totalname"><i class="mark" style="--c:#8dc7ff"></i>Dầu</span><b id="dash-res-oil">—</b></div>
+                  <div class="totalitem"><span class="totalname"><i class="mark" style="--c:#dfad7f"></i>Khoáng</span><b id="dash-res-mineral">—</b></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- V6 Section Header & Filter Toolbar -->
+      <div class="sectiontitle">
+        <div>
+          <h2>Danh sách Profile</h2>
+          <p>Mỗi Profile chỉ hiển thị Account đang chạy hoặc sắp đến lượt.</p>
+        </div>
+      </div>
+
+      <div class="filters">
+        <select id="dash-filter-device-type" class="select-field" aria-label="Loại thiết bị" onchange="AOZApp.applyDashboardFilters()">
+          <option value="ALL">Mọi thiết bị</option>
+          <option value="PHONE">PHONE</option>
+          <option value="LDPLAYER">LDPlayer</option>
+        </select>
+        <select id="dash-filter-bot-status" class="select-field" aria-label="Trạng thái" onchange="AOZApp.applyDashboardFilters()">
+          <option value="ALL">Mọi trạng thái</option>
+          <option value="running">Đang chạy</option>
+          <option value="waiting">Chờ lịch</option>
+          <option value="idle">Rảnh</option>
+          <option value="offline">Offline</option>
+        </select>
+        <select id="dash-filter-connection" data-native="true" style="display:none;" onchange="AOZApp.applyDashboardFilters()">
+          <option value="ALL">Tất cả kết nối</option>
+          <option value="ONLINE">Online</option>
+          <option value="OFFLINE">Offline</option>
+        </select>
+        <input id="dash-search-input" placeholder="Tìm Profile / Account / Script..." aria-label="Tìm kiếm" oninput="AOZApp.applyDashboardFilters()">
+        <span class="result" id="filterCount">0 / 0 Profile</span>
+      </div>
+
+      <!-- V6 Profile Operations Lanes -->
+      <div class="lanes" id="lanes">
+        <div class="empty" id="lanes-empty">Chưa có Profile điều khiển nào. Nhấn Quét thiết bị mới để bắt đầu.</div>
+      </div>
+
+      <!-- Preserved Backward Compatibility Elements for Test Invariants -->
+      <div style="display:none;" aria-hidden="true">
+        <table class="data-table dash-table" id="dashboard-table">
+          <thead>
+            <tr><th>Thiết bị</th><th>Kết nối</th><th>Account</th><th>Trạng thái</th><th>Script</th><th>Task</th><th>Next</th><th>Timer</th><th>Res</th></tr>
+          </thead>
+          <tbody id="dashboard-tbody">
+            <tr id="dashboard-empty-row"><td colspan="9">Chưa có dữ liệu</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <!-- VIEW 1B: TỔNG QUAN (PRESERVED BACKWARD COMPATIBILITY)             -->
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <div id="view-overview" class="view-content" style="display:none;">
+      <!-- KPI Stats Row -->
+      <div class="stats-row">
+        <div class="stat-card">
+          <span class="stat-label">Tổng Profile</span>
+          <span class="stat-value" id="stat-total-profiles">0</span>
+          <span class="stat-desc" id="stat-total-profiles-desc">Chưa có thiết bị</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Sẵn sàng vận hành</span>
+          <span class="stat-value" style="color: var(--color-success);" id="stat-ready-count">0</span>
+          <span class="stat-desc">Đã kiểm tra kết nối & Game</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Đang tự động chạy</span>
+          <span class="stat-value" style="color: #60a5fa;" id="stat-running-count">0</span>
+          <span class="stat-desc" id="stat-running-desc">Không có tác vụ đang chạy</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Lịch trình đang đợi</span>
+          <span class="stat-value" style="color: #38bdf8;" id="stat-waiting-count">0</span>
+          <span class="stat-desc">Trong hàng đợi Min-Heap Scheduler</span>
+        </div>
+      </div>
+
+      <!-- Main Profile Operation Card (V4 Preserved) -->
+      <div class="card" id="overview-table-card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+          <div>
+            <h2 style="font-size: 14.5px; font-weight: 600;">Danh sách Profile điều khiển</h2>
+            <p style="font-size: 12px; color: var(--text-muted);">Một Profile liên kết với 1 LDPlayer và chứa nhiều tài khoản game</p>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" class="input-field" placeholder="Tìm kiếm profile..." style="width: 200px;" oninput="AOZApp.filterOverviewProfiles(this.value)">
+          </div>
+        </div>
+
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Profile</th>
+              <th>Thiết bị / Cổng</th>
+              <th>Tài khoản đang mở</th>
+              <th>Trạng thái</th>
+              <th>Kịch bản đang gán</th>
+              <th style="text-align: right;">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="overview-profiles-tbody">
+            <tr id="overview-empty-row">
+              <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 32px 16px;">
+                Chưa có Profile điều khiển nào. Nhấn Quét thiết bị để thêm.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Upcoming Scheduler Timeline Card (V4 Preserved) -->
+      <div class="card" id="overview-scheduler-card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <h2 style="font-size: 14.5px; font-weight: 600;">Hàng Đợi Lập Lịch & Thời Điểm Chạy Kế Tiếp</h2>
+              <span class="badge badge-info" id="overview-scheduler-badge">0 Lượt Đang Chờ</span>
+            </div>
+            <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">Tiến trình PriorityScheduler: Theo dõi độc lập từng Tài khoản, hỗ trợ 3 Chế độ (Chu kỳ, Theo đoàn quân thu gom, Khung giờ cố định)</p>
+          </div>
+          <button class="btn btn-secondary btn-sm" onclick="AOZApp.refreshSchedulerQueue()">
+            <svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+            <span>Làm mới lịch</span>
+          </button>
+        </div>
+
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Giờ chạy dự kiến</th>
+              <th>Đếm ngược</th>
+              <th>Profile & Tài khoản</th>
+              <th>Kịch bản thực thi</th>
+              <th>Cơ chế kích hoạt</th>
+              <th style="text-align: right;">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="overview-scheduler-tbody">
+            <tr id="scheduler-empty-row">
+              <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 32px 16px;">
+                Chưa có lịch trình thực thi nào trong hàng đợi.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <!-- VIEW 2: HỒ SƠ & THIẾT BỊ (PROFILES & PROFILE DEFAULT SCRIPTS)       -->
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <div id="view-profiles" class="view-content">
+      <div class="profiles-layout">
+        <!-- Left: Profile Selector (V4 Preserved) -->
+        <div class="master-list-panel">
+          <div class="master-list-toolbar">
+            <button class="btn btn-primary btn-sm" style="flex: 1;" onclick="AOZApp.openScanDevicesModal();">
+              <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+              <span>Quét thiết bị mới</span>
+            </button>
+            <button class="btn btn-secondary btn-sm" title="Làm mới trạng thái thiết bị" onclick="AOZApp.refreshAllDeviceStatus();">↻</button>
+          </div>
+
+          <div style="padding: 8px 12px 4px; font-size: 10px; text-transform: uppercase; color: var(--text-muted); font-weight: 700;" id="profiles-count-label">
+            Danh sách Profile (0)
+          </div>
+
+          <div style="overflow-y: auto; flex: 1;" id="profiles-master-list">
+            <div id="profiles-master-empty" style="padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
+              Chưa có Profile điều khiển nào. Bấm 'Quét thiết bị mới' để thêm.
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Detail, Viewer, Clone & Profile Default Scripts -->
+        <div style="display: flex; flex-direction: column; gap: 16px; overflow-y: auto; max-height: calc(100vh - 120px); padding-right: 4px;">
+          <!-- Hardware specs header card (V4 Preserved) -->
+          <div class="card">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+              <div>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <h2 style="font-size: 18px; font-weight: 700;" id="detail-profile-name">—</h2>
+                  <span class="badge badge-neutral" id="detail-profile-badge"><span class="status-dot"></span>Chưa kết nối</span>
+                  <span class="badge badge-neutral" id="detail-profile-type-badge">—</span>
+                </div>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;" id="detail-profile-id-desc">Chưa chọn Profile</p>
+              </div>
+
+              <div style="display: flex; gap: 8px;">
+                <button class="btn btn-primary btn-sm" id="btn-view-screen" onclick="AOZApp.openDeviceViewer()" disabled>
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                  <span>📺 Xem màn hình</span>
+                </button>
+                <button class="btn btn-secondary btn-sm" id="btn-clone-ld" onclick="openCloneLDPlayerModal()" disabled>
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                  <span>Nhân bản LDPlayer</span>
+                </button>
+                <button class="btn btn-secondary btn-sm" id="btn-check-conn" onclick="AOZApp.checkCurrentProfileConnection()" disabled>
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+                  <span>Kiểm tra kết nối</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Specs Grid -->
+            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;">
+              <div class="card-elevated" style="padding: 10px 14px;">
+                <div style="font-size: 11px; color: var(--text-muted);">Loại thiết bị</div>
+                <div style="font-weight: 600; font-size: 13px;" id="detail-profile-type">—</div>
+              </div>
+              <div class="card-elevated" style="padding: 10px 14px;">
+                <div style="font-size: 11px; color: var(--text-muted);">Cổng ADB Serial</div>
+                <div style="font-weight: 600; font-size: 13px; font-family: var(--font-mono);" id="detail-profile-serial">—</div>
+              </div>
+              <div class="card-elevated" style="padding: 10px 14px;">
+                <div style="font-size: 11px; color: var(--text-muted);">Độ phân giải chuẩn</div>
+                <div style="font-weight: 600; font-size: 13px;" id="detail-profile-res">—</div>
+              </div>
+              <div class="card-elevated" style="padding: 10px 14px;">
+                <div style="font-size: 11px; color: var(--text-muted);">Mật độ điểm ảnh</div>
+                <div style="font-weight: 600; font-size: 13px;" id="detail-profile-dpi">—</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section: Kịch bản Mặc định của Profile (DELTA 13: NUMBERING + DRAG) -->
+          <div class="card">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+              <div>
+                <h3 style="font-size: 14.5px; font-weight: 600;">Kịch bản Mặc định của Profile</h3>
+                <p style="font-size: 12px; color: var(--text-muted);">Mọi tài khoản Farm thuộc Profile này sẽ tự động kế thừa và chạy tuần tự theo thứ tự ưu tiên</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="btn-assign-script" onclick="AOZApp.openAddProfileScriptModal()">
+                <span>+ Thêm Kịch bản</span>
+              </button>
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 8px;" id="profile-default-scripts-list">
+              <div id="profile-default-scripts-empty" style="padding: 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
+                Chưa gán kịch bản mặc định nào cho Profile này.
+              </div>
+            </div>
+          </div>
+
+          <!-- Farm Accounts in this Profile Card (V4 Preserved) -->
+          <div class="card">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+              <div>
+                <h3 style="font-size: 14.5px; font-weight: 600;">Danh sách Tài khoản Farm thuộc Profile</h3>
+                <p style="font-size: 12px; color: var(--text-muted);">Mật khẩu được lưu trữ mã hóa an toàn AES-256 nội bộ, không hiển thị ra màn hình</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btn-add-account" onclick="openModal('modal-add-account')" disabled>
+                <span>+ Thêm tài khoản Farm</span>
+              </button>
+            </div>
+
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tên Farm</th>
+                  <th>Username / Email</th>
+                  <th>Thông tin đăng nhập</th>
+                  <th>Kích hoạt</th>
+                  <th style="text-align: right;">Hành động</th>
+                </tr>
+              </thead>
+              <tbody id="farm-accounts-tbody">
+                <tr id="farm-accounts-empty-row">
+                  <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 24px 16px; font-size: 12px;">
+                    Chưa có tài khoản Farm nào. Bấm '+ Thêm tài khoản Farm' để cấu hình.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <!-- VIEW 3: KỊCH BẢN STUDIO (V4.1: INLINE TASK EXPAND & RIGHT SCHED)   -->
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <div id="view-scripts" class="view-content">
+      <div class="studio-layout">
+        <!-- Column 1: Saved Scripts (V4 Preserved) -->
+        <div class="master-list-panel">
+          <div style="padding: 12px; border-bottom: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-size: 13px; font-weight: 600;">Kịch bản đã lưu</span>
+            <button class="btn btn-primary btn-sm" onclick="openModal('modal-create-script')">＋ Mới</button>
+          </div>
+
+          <div style="overflow-y: auto; flex: 1;" id="studio-script-list">
+            <div id="studio-scripts-empty" style="padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
+              Chưa có kịch bản nào. Bấm '＋ Mới' để tạo.
+            </div>
+          </div>
+        </div>
+
+        <!-- Column 2: Sequence Builder + Available Tasks (DELTA 8, 10, 11, 12, 15) -->
+        <div class="script-editor-column" style="display: flex; flex-direction: column; gap: 16px; overflow-y: auto; max-height: calc(100vh - 120px); padding-right: 4px; min-width: 0;">
+          <div class="card">
+            <!-- Header with Script Title -->
+            <div style="margin-bottom: 14px;">
+              <h3 style="font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px;" id="studio-script-title">Kịch bản: Chưa chọn</h3>
+              <p style="font-size: 12px; color: var(--text-muted); margin: 0; line-height: 1.4;">Trình tự thực thi tuần tự (Kéo thả để sắp xếp, bấm tên tác vụ để mở rộng tham số)</p>
+            </div>
+
+            <!-- Task Sequence (DELTA 8: Numbering, Drag, and Inline Expansion) -->
+            <div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">Trình tự tác vụ (Kéo ⋮⋮ để đổi thứ tự, bấm vào tác vụ để chỉnh tham số):</div>
+              <div class="task-sequence-list" id="studio-sequence-list">
+                <div id="studio-sequence-empty" style="padding: 32px 16px; text-align: center; color: var(--text-muted); font-size: 12.5px;">
+                  Kịch bản chưa có tác vụ nào. Chọn tác vụ từ Kho bên dưới để thêm.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section: Available Tasks with Search (V4 Preserved) -->
+          <div class="card">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+              <div>
+                <h4 style="font-size: 13.5px; font-weight: 600;">Kho tác vụ có thể thêm</h4>
+                <p style="font-size: 11.5px; color: var(--text-muted);">Tác vụ khi thêm vào kịch bản sẽ tự ẩn khỏi kho, không bị trùng lặp</p>
+              </div>
+              <input type="text" class="input-field" placeholder="Tìm tác vụ..." id="search-task-input" style="width: 180px;" oninput="AOZApp.filterAvailableTasks(this.value)">
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 8px;" id="available-tasks-grid"></div>
+            <div id="available-tasks-list" style="display: none;"></div>
+          </div>
+        </div>
+
+        <!-- Column 3: SCRIPT STUDIO RIGHT PANEL - SCHEDULE ONLY (DELTA 6, 7 & 8) -->
+        <div class="card schedule-column" style="display: flex; flex-direction: column; gap: 14px; overflow-y: auto; max-height: calc(100vh - 120px); min-width: 0;">
+          <div>
+            <h3 style="font-size: 14px; font-weight: 600;">Lập lịch Kịch bản</h3>
+            <p style="font-size: 11.5px; color: var(--text-muted);">Kịch bản có đúng 3 chế độ lập lịch tiêu chuẩn:</p>
+          </div>
+
+          <!-- 3 SCHEDULE MODES ACCORDION (DELTA 6: SUBFIELDS DIRECTLY UNDER EACH MODE) -->
+          <div class="schedule-accordion-box" id="studio-schedule-accordion" style="opacity: 0.45;">
+            <!-- CHẾ ĐỘ 1: CHU KỲ -->
+            <div class="schedule-mode-option active" id="studio-opt-interval">
+              <label class="schedule-mode-header">
+                <input type="radio" name="script_sched_radio" checked id="radio-mode-interval" onchange="onStudioScheduleModeSelect('INTERVAL')" disabled>
+                <div>
+                  <div style="font-weight: 600; font-size: 12.5px;">1. Chu kỳ</div>
+                  <div style="font-size: 11px; color: var(--text-muted);">Lặp lại đều đặn theo khoảng thời gian cố định</div>
+                </div>
+              </label>
+              <div class="schedule-mode-fields">
+                <div style="display: flex; gap: 8px;">
+                  <div style="flex: 1;">
+                    <label style="font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 2px;">Lặp lại sau mỗi:</label>
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                      <input type="number" class="input-field" style="width: 70px; height: 30px;" value="29" id="studio-interval-input" disabled>
+                      <span style="font-size: 12px;">phút</span>
+                    </div>
+                  </div>
+                  <div style="flex: 1;">
+                    <label style="font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 2px;">Sai số ngẫu nhiên:</label>
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                      <span style="font-weight: 700;">±</span>
+                      <input type="number" class="input-field" style="width: 60px; height: 30px;" value="5" id="studio-jitter-input" disabled>
+                      <span style="font-size: 12px;">phút</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- CHẾ ĐỘ 2: THEO ĐOÀN QUÂN THU GOM -->
+            <div class="schedule-mode-option" id="studio-opt-gather">
+              <label class="schedule-mode-header" id="label-mode-gather">
+                <input type="radio" name="script_sched_radio" id="radio-mode-gather" onchange="onStudioScheduleModeSelect('GATHER')" disabled>
+                <div>
+                  <div style="font-weight: 600; font-size: 12.5px;">2. Lập lịch tự động</div>
+                  <div style="font-size: 11px; color: var(--text-muted);" id="gather-mode-subtext">Tự động tính toán thời hạn theo đoàn quân thu gom và tiến độ nâng cấp công trình (chọn mốc thời gian sớm nhất)</div>
+                </div>
+              </label>
+              <div class="schedule-mode-fields">
+                <label style="font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 2px;" title="Giá trị này chỉ được sử dụng khi hệ thống không lấy được thời gian đoàn quân thu gom trở về hoặc không có thời gian hợp lệ để lập lịch. Đây không phải thời gian cộng thêm vào thời gian đoàn quân về.">
+                  Thời gian chờ dự phòng: <span style="cursor: help; color: #38bdf8;">ⓘ</span>
+                </label>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <input type="number" class="input-field" style="width: 70px; height: 30px;" value="60" id="studio-gather-fallback-input" disabled>
+                  <span style="font-size: 12px;">phút</span>
+                </div>
+                <span style="font-size: 11px; color: var(--text-muted); display: block; margin-top: 4px;">Dùng khi không xác định được thời gian đoàn quân trở về.</span>
+                <span style="font-size: 10.5px; color: #38bdf8; display: block; margin-top: 2px;">⚡ Nếu có thời gian trở về: chạy lại ngay khi quân về thành. Nếu không: chạy lại sau 60 phút dự phòng.</span>
+              </div>
+            </div>
+
+            <!-- CHẾ ĐỘ 3: KHUNG GIỜ CỐ ĐỊNH -->
+            <div class="schedule-mode-option" id="studio-opt-cron">
+              <label class="schedule-mode-header">
+                <input type="radio" name="script_sched_radio" id="radio-mode-cron" onchange="onStudioScheduleModeSelect('CRON')" disabled>
+                <div>
+                  <div style="font-weight: 600; font-size: 12.5px;">3. Khung giờ cố định</div>
+                  <div style="font-size: 11px; color: var(--text-muted);">Thực thi vào các mốc thời gian chỉ định trong ngày</div>
+                </div>
+              </label>
+              <div class="schedule-mode-fields">
+                <div class="cron-time-wrap" id="studio-cron-pill-list">
+                  <span class="badge badge-neutral cron-pill">07:05 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                  <span class="badge badge-neutral cron-pill">12:00 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                  <span class="badge badge-neutral cron-pill">18:30 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                </div>
+                <!-- Inline Add Time Row (No alert / modal / popup) -->
+                <div style="margin-top: 4px;">
+                  <button class="btn btn-secondary btn-sm" id="studio-btn-show-add-cron" onclick="showInlineCronInput('studio')" disabled>+ Thêm giờ</button>
+                  <div class="cron-inline-add-row" id="studio-cron-inline-box" style="display: none;">
+                    <input type="time" class="input-field" id="studio-cron-input-val" style="width: 90px; height: 28px; padding: 0 6px;" value="21:00" disabled>
+                    <button class="btn btn-primary btn-sm" style="height: 28px; padding: 0 8px;" onclick="addInlineCronPill('studio')" disabled>Lưu</button>
+                    <button class="btn btn-secondary btn-sm" style="height: 28px; padding: 0 6px;" onclick="hideInlineCronInput('studio')">✕</button>
+                  </div>
+                </div>
+                <span style="font-size: 10.5px; color: var(--text-muted); display: block; margin-top: 4px;">Nếu chỉ cần chạy 1 lần/ngày, hãy giữ 1 mốc giờ duy nhất.</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Script Actions Area at Bottom of Column 3 (Hierarchy & Single Save) -->
+          <div class="studio-actions-footer" style="margin-top: auto; padding-top: 14px; border-top: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 10px;">
+            <!-- Primary Action: Áp dụng kịch bản -->
+            <button class="btn btn-primary" id="btn-apply-script" style="width: 100%;" onclick="openApplyScriptModal()" disabled>
+              <svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+              <span>Áp dụng kịch bản</span>
+            </button>
+
+            <!-- Prominent Secondary Action: Lưu kịch bản (commits draft: name, tasks, schedule) -->
+            <button class="btn btn-secondary" id="btn-save-script" style="width: 100%; font-weight: 600;" onclick="AOZApp.saveCurrentScript()" disabled>
+              <span>Lưu kịch bản</span>
+            </button>
+
+            <!-- Lower Action Row: Sao chép & Xóa kịch bản (DANGER, spaced apart) -->
+            <div style="display: flex; gap: 8px; justify-content: space-between; margin-top: 2px;">
+              <button class="btn btn-secondary btn-sm" id="btn-dup-script" style="flex: 1;" onclick="openDuplicateScriptModal()" disabled>
+                <span>Sao chép</span>
+              </button>
+              <button class="btn btn-secondary btn-sm" id="btn-delete-script" style="flex: 1; color: var(--color-danger); border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.05);" onclick="confirmDeleteCurrentScript()" title="Xóa Kịch bản đang chọn" disabled>
+                <svg class="icon icon-sm" viewBox="0 0 24 24" style="color: var(--color-danger); margin-right: 4px;"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                <span>Xóa Kịch bản</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div> <!-- end .studio-layout -->
+    </div> <!-- end #view-scripts -->
+
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <!-- VIEW 4: NHẬT KÝ HỆ THỐNG (LOGS - V4 PRESERVED)                     -->
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <div id="view-logs" class="view-content">
+      <div class="card" style="padding: 12px; display: flex; justify-content: space-between; align-items: center;">
+        <div style="display: flex; gap: 10px; align-items: center;">
+          <input type="text" class="input-field" placeholder="Tìm kiếm nội dung nhật ký..." style="width: 260px;" oninput="filterLogs(this.value)">
+          <select class="select-field" id="filterLogLevel" onchange="filterLogLevel(this.value)">
+            <option value="ALL">Tất cả mức độ</option>
+            <option value="INFO">INFO</option>
+            <option value="WARNING">WARNING</option>
+            <option value="ERROR">ERROR</option>
+          </select>
+          <select class="select-field" id="log-filter-profile" onchange="filterLogsByProfile(this.value)">
+            <option value="ALL">Tất cả Profile</option>
+          </select>
+        </div>
+
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-secondary btn-sm" onclick="showToast('Đang nén và xuất file lưu trữ logs.zip...')">
+            <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            <span>Xuất file ZIP</span>
+          </button>
+          <button class="btn btn-secondary btn-sm" onclick="clearLogsTable()">Xóa trắng</button>
+        </div>
+      </div>
+
+      <div class="card" style="padding: 0; overflow-y: auto; flex: 1;">
+        <table class="log-table" id="log-table-element">
+          <thead>
+            <tr>
+              <th style="width: 140px;">Thời gian</th>
+              <th style="width: 100px;">Profile</th>
+              <th style="width: 80px;">Mức</th>
+              <th style="width: 110px;">Thành phần</th>
+              <th>Nội dung thông điệp</th>
+            </tr>
+          </thead>
+          <tbody id="log-table-tbody">
+            <tr id="log-empty-row">
+              <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 32px 16px;">
+                Chưa có bản ghi nhật ký nào.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <!-- VIEW 5: CÀI ĐẶT (SETTINGS - COMPLETE V4 + TELEGRAM + LICENSE)       -->
+    <!-- ────────────────────────────────────────────────────────────────── -->
+    <div id="view-settings" class="view-content">
+      <div style="max-width: 800px; display: flex; flex-direction: column; gap: 16px;">
+        <div class="card">
+          <h3 style="font-size: 14.5px; font-weight: 600; margin-bottom: 14px;">Ngôn ngữ & Giao diện</h3>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <label style="font-size: 12px; font-weight: 500;">Ngôn ngữ hiển thị</label>
+              <select class="select-field" id="settings-language-select">
+                <option selected>Tiếng Việt (Mặc định)</option>
+                <option>English</option>
+              </select>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <label style="font-size: 12px; font-weight: 500;">Chủ đề màu sắc</label>
+              <select class="select-field" id="settings-theme-select">
+                <option selected>Dark Graphite / Slate (Khuyên dùng)</option>
+                <option>Classic Midnight</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Telegram Notification Integration (Requirement 2E) -->
+        <div class="card">
+          <h3 style="font-size: 14.5px; font-weight: 600; margin-bottom: 14px;">Thông báo Telegram</h3>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <label style="font-size: 12px; font-weight: 500;">Telegram Bot Token:</label>
+              <input type="text" class="input-field" placeholder="123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ">
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <label style="font-size: 12px; font-weight: 500;">Chat ID:</label>
+              <div style="display: flex; gap: 6px;">
+                <input type="text" class="input-field" placeholder="-100123456789" style="flex: 1;">
+                <button class="btn btn-secondary btn-sm" onclick="showToast('Đã gửi thông báo thử nghiệm qua Telegram!')">Kiểm tra</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- License & System Status (Requirement 2E) -->
+        <div class="card">
+          <h3 style="font-size: 14.5px; font-weight: 600; margin-bottom: 14px;">Bản quyền & Giấy phép</h3>
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 600;">AOZ Automation Professional Edition</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);">Phiên bản v2.0 · Khóa máy: HWID-9882-7104-ABCD · Kích hoạt vĩnh viễn</div>
+            </div>
+            <span class="badge badge-success">ĐÃ KÍCH HOẠT</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="font-size: 14.5px; font-weight: 600; margin-bottom: 14px;">Hệ thống & Tự kiểm tra kết nối</h3>
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 500;">Kiểm tra 5 điểm kết nối toàn diện</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);">Khảo sát HWND, ADB Daemon, RenderWindow, LDConsole, Giao diện Game</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="openModal('modal-health-check')">Chạy kiểm tra ngay</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ════════════════════════════════════════════════════════════════════════ -->
+  <!-- MODALS (ALL 15 V4 MODALS PRESERVED 100%)                                 -->
+  <!-- ════════════════════════════════════════════════════════════════════════ -->
+
+  <!-- 1. MODAL: ÁP DỤNG KỊCH BẢN (V4 PRESERVED) -->
+  <div id="modal-apply-script" class="modal-overlay">
+    <div class="modal-dialog modal-md">
+      <div class="modal-header">
+        <div>
+          <h3>Áp Dụng Kịch Bản</h3>
+          <p id="apply-script-title">Kịch bản: Daily Farm</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-apply-script')">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: flex; gap: 8px;">
+          <input type="text" class="input-field" placeholder="Tìm Profile hoặc Tài khoản..." style="flex: 1;" oninput="filterApplyHierarchy(this.value)">
+          <select class="select-field" style="width: 140px;" onchange="filterApplyKind(this.value)">
+            <option value="ALL">Tất cả</option>
+            <option value="PROFILE">Chỉ Profile</option>
+            <option value="ACCOUNT">Chỉ Tài khoản</option>
+            <option value="LDPLAYER">Chỉ LDPlayer</option>
+            <option value="PHONE">Chỉ Phone Farm</option>
+          </select>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-muted);">
+          <span>Gán vào Profile: mọi tài khoản kế thừa. Gán vào Tài khoản: chỉ tài khoản đó chạy.</span>
+          <div style="display: flex; gap: 8px;">
+            <a href="javascript:void(0)" onclick="selectAllApplyTargets(true)" style="color: #60a5fa; text-decoration: none;">Chọn tất cả</a>
+            <span>·</span>
+            <a href="javascript:void(0)" onclick="selectAllApplyTargets(false)" style="color: var(--text-muted); text-decoration: none;">Xóa chọn</a>
+          </div>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto;" id="apply-targets-list">
+          <div style="padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
+            Chưa có Profile điều khiển nào để áp dụng kịch bản.
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-apply-script')">Hủy</button>
+        <button class="btn btn-primary" id="btn-execute-apply-script" onclick="executeApplyScript()">Áp dụng ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. MODAL: SAO CHÉP KỊCH BẢN (V4.6 COMPACT HORIZONTAL ROWS, INLINE SEARCH/ADD, STANDALONE SCHEDULE) -->
+  <div id="modal-duplicate-script" class="modal-overlay">
+    <div class="modal-dialog modal-md" style="width: 580px; max-width: 95vw;">
+      <div class="modal-header">
+        <div>
+          <h3 style="font-size: 16px; font-weight: 700;">Sao Chép Kịch Bản</h3>
+          <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">Tạo kịch bản mới hoàn toàn độc lập, không thay đổi kịch bản gốc</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-duplicate-script')">✕</button>
+      </div>
+
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 14px; max-height: 72vh; overflow-y: auto; padding: 16px;">
+        <!-- PHẦN 1: TÊN KỊCH BẢN MỚI -->
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12.5px; font-weight: 600;">1. Tên kịch bản mới:</label>
+          <input type="text" class="input-field" id="dup-script-name" placeholder="Ví dụ: Daily Farm - Bản sao" oninput="document.getElementById('dup-error-msg').style.display='none'">
+          <div id="dup-error-msg" style="color: var(--color-danger); font-size: 11.5px; font-weight: 500; display: none; margin-top: 2px;"></div>
+        </div>
+
+        <!-- PHẦN 2: DANH SÁCH TÁC VỤ KẾ THỪA -->
+        <div class="card-elevated" style="padding: 12px 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <label style="font-size: 12.5px; font-weight: 600;">2. Danh sách tác vụ:</label>
+            <span style="font-size: 11px; color: var(--text-muted);">Bỏ chọn để loại khỏi bản sao · Kéo ⋮⋮ đổi thứ tự</span>
+          </div>
+
+          <!-- Tasks list container without inner scroll restriction -->
+          <div style="display: flex; flex-direction: column; gap: 6px;" id="dup-tasks-container">
+            <!-- Populated dynamically as .dup-task-row -->
+          </div>
+
+          <!-- Quick-add task with live search & dropdown -->
+          <div style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-subtle);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <span style="font-size: 11.5px; font-weight: 600; color: var(--text-secondary);">+ Thêm tác vụ vào bản sao:</span>
+              <span style="font-size: 10.5px; color: var(--text-muted);" id="dup-available-count"></span>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <input type="text" class="input-field" id="dup-search-task-input" placeholder="Tìm tác vụ..." style="width: 140px; height: 32px; font-size: 12px;" oninput="filterDupAvailableTasks()">
+              <select class="select-field" id="dup-add-task-select" style="flex: 1; height: 32px; font-size: 12px;">
+                <!-- Populated dynamically excluding tasks already in draft -->
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-add-dup-task" style="height: 32px; white-space: nowrap;" onclick="addDupTaskFromSelect()">+ Thêm</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- PHẦN 3: LẬP LỊCH CHO BẢN SAO (3 CHẾ ĐỘ TIÊU CHUẨN) -->
+        <div class="card-elevated" style="padding: 12px 14px;">
+          <label style="font-size: 12.5px; font-weight: 600; display: block; margin-bottom: 8px;">3. Lập lịch cho bản sao (3 chế độ tiêu chuẩn):</label>
+          <div class="schedule-accordion-box" id="dup-schedule-accordion">
+            <!-- 1. Chu kỳ -->
+            <div class="schedule-mode-option active" id="dup-opt-interval">
+              <label class="schedule-mode-header">
+                <input type="radio" name="dup_sched_radio" id="dup-radio-interval" checked onchange="onUnifiedScheduleChange('dup', 'INTERVAL')">
+                <div>
+                  <div style="font-weight: 600; font-size: 12px;">1. Chu kỳ</div>
+                  <div style="font-size: 11px; color: var(--text-muted);">Lặp lại đều đặn theo khoảng thời gian cố định</div>
+                </div>
+              </label>
+              <div class="schedule-mode-fields">
+                <div style="display: flex; gap: 8px;">
+                  <div>
+                    <label style="font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 2px;">Lặp lại sau mỗi:</label>
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                      <input type="number" class="input-field" style="width: 70px; height: 30px;" value="29" id="dup-interval-input">
+                      <span style="font-size: 12px;">phút</span>
+                    </div>
+                  </div>
+                  <div>
+                    <label style="font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 2px;">Sai số ngẫu nhiên:</label>
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                      <span style="font-weight: 700;">±</span>
+                      <input type="number" class="input-field" style="width: 50px; height: 30px;" value="5" id="dup-jitter-input">
+                      <span style="font-size: 12px;">phút</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2. Theo đoàn quân thu gom -->
+            <div class="schedule-mode-option" id="dup-opt-gather">
+              <label class="schedule-mode-header">
+                <input type="radio" name="dup_sched_radio" id="dup-radio-gather" onchange="onUnifiedScheduleChange('dup', 'GATHER')">
+                <div>
+                  <div style="font-weight: 600; font-size: 12px;">2. Lập lịch tự động</div>
+                  <div style="font-size: 11px; color: var(--text-muted);" id="dup-gather-subtext">Tự động tính toán thời hạn theo đoàn quân thu gom và tiến độ nâng cấp công trình (chọn mốc thời gian sớm nhất)</div>
+                </div>
+              </label>
+              <div class="schedule-mode-fields">
+                <label style="font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 2px;" title="Giá trị này chỉ được sử dụng khi hệ thống không lấy được thời gian đoàn quân thu gom trở về.">
+                  Thời gian chờ dự phòng: <span style="cursor: help; color: #38bdf8;">ⓘ</span>
+                </label>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <input type="number" class="input-field" style="width: 70px; height: 30px;" value="60" id="dup-gather-fallback-input">
+                  <span style="font-size: 12px;">phút</span>
+                </div>
+                <span style="font-size: 11px; color: var(--text-muted); display: block; margin-top: 4px;">Dùng khi không xác định được thời gian đoàn quân trở về.</span>
+                <span style="font-size: 10px; color: #38bdf8; display: block; margin-top: 2px;">⚡ Có thời gian trở về: chạy lại ngay khi quân về thành. Không xác định: chạy lại sau 60 phút dự phòng.</span>
+              </div>
+            </div>
+
+            <!-- 3. Khung giờ cố định -->
+            <div class="schedule-mode-option" id="dup-opt-cron">
+              <label class="schedule-mode-header">
+                <input type="radio" name="dup_sched_radio" id="dup-radio-cron" onchange="onUnifiedScheduleChange('dup', 'CRON')">
+                <div>
+                  <div style="font-weight: 600; font-size: 12px;">3. Khung giờ cố định</div>
+                  <div style="font-size: 11px; color: var(--text-muted);">Thực thi vào các mốc thời gian chỉ định</div>
+                </div>
+              </label>
+              <div class="schedule-mode-fields">
+                <div class="cron-time-wrap" id="dup-cron-pill-list">
+                  <span class="badge badge-neutral cron-pill">07:05 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                  <span class="badge badge-neutral cron-pill">12:00 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                  <span class="badge badge-neutral cron-pill">18:30 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                </div>
+                <div style="margin-top: 4px;">
+                  <button class="btn btn-secondary btn-sm" id="dup-btn-show-add-cron" onclick="showInlineCronInput('dup')">+ Thêm giờ</button>
+                  <div class="cron-inline-add-row" id="dup-cron-inline-box" style="display: none;">
+                    <input type="time" class="input-field" id="dup-cron-input-val" style="width: 90px; height: 26px; padding: 0 4px;" value="21:00">
+                    <button class="btn btn-primary btn-sm" style="height: 26px; padding: 0 6px;" onclick="addInlineCronPill('dup')">Lưu</button>
+                    <button class="btn btn-secondary btn-sm" style="height: 26px; padding: 0 4px;" onclick="hideInlineCronInput('dup')">✕</button>
+                  </div>
+                </div>
+                <span style="font-size: 10.5px; color: var(--text-muted); display: block; margin-top: 4px;">Nếu chỉ cần chạy 1 lần/ngày, hãy giữ 1 mốc giờ duy nhất.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- STICKY FOOTER WITH [ HỦY ] [ TẠO KỊCH BẢN ] -->
+      <div class="modal-footer" style="position: sticky; bottom: 0; background: var(--bg-surface); z-index: 10; border-top: 1px solid var(--border-subtle);">
+        <button class="btn btn-secondary" onclick="closeModal('modal-duplicate-script')">Hủy</button>
+        <button class="btn btn-primary" onclick="executeCreateDuplicateScript()">Tạo Kịch bản</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. MODAL: NHÂN BẢN LDPLAYER (V4 PRESERVED) -->
+  <div id="modal-clone-ldplayer" class="modal-overlay">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <div>
+          <h3>Nhân Bản LDPlayer Thật</h3>
+          <p>Nhân bản instance máy ảo LDPlayer trên Windows</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-clone-ldplayer')">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+        <div class="card-elevated" style="padding: 10px 12px; font-size: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+          <div><span style="color: var(--text-muted);">Máy ảo nguồn:</span> <b id="clone-src-title">—</b></div>
+          <div><span style="color: var(--text-muted);">Mã:</span> <span id="clone-src-device-id">—</span></div>
+          <div><span style="color: var(--text-muted);">Độ phân giải:</span> <span id="clone-src-res">—</span></div>
+          <div><span style="color: var(--text-muted);">DPI:</span> <span id="clone-src-dpi">—</span></div>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12px; font-weight: 500;">Tên máy ảo mới:</label>
+          <input type="text" class="input-field" id="clone-target-name" placeholder="Ví dụ: LDPlayer_Copy" value="">
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12px; font-weight: 500;">Số lượng nhân bản:</label>
+          <input type="number" class="input-field" value="1" min="1" max="5">
+        </div>
+
+        <div style="background-color: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.25); border-radius: var(--radius-md); padding: 10px 12px; font-size: 11.5px; color: #fca5a5;">
+          ⚠️ <b>Cảnh báo:</b> Thao tác này chỉ nhân bản máy ảo LDPlayer trên Windows. AOZ Profile, Farm Accounts, Credentials, Scripts và Overrides hoàn toàn độc lập và không tự động sao chép.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-clone-ldplayer')">Hủy</button>
+        <button class="btn btn-primary" onclick="executeCloneLDPlayer()">Nhân bản</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3b. MODAL: TIẾN TRÌNH NHÂN BẢN LDPLAYER (REAL-TIME PROGRESS DIALOG) -->
+  <div id="modal-clone-progress" class="modal-overlay">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <div>
+          <h3>Tiến Trình Nhân Bản Máy Ảo</h3>
+          <p id="clone-progress-subtitle">Đang sao chép máy ảo LDPlayer trên Windows...</p>
+        </div>
+        <button id="clone-progress-close-btn" class="btn btn-secondary btn-sm" style="display: none;" onclick="closeModal('modal-clone-progress')">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 14px; padding: 16px 20px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 13px;">
+          <span id="clone-progress-status" style="font-weight: 500; color: var(--text-normal); line-height: 1.4;">Đang khởi tạo tiến trình sao chép...</span>
+          <span id="clone-progress-percent" style="font-weight: 700; color: var(--accent); font-size: 15px; margin-left: 12px; white-space: nowrap;">10%</span>
+        </div>
+        
+        <div style="width: 100%; height: 10px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; position: relative;">
+          <div id="clone-progress-bar" style="height: 100%; width: 10%; background: var(--accent); border-radius: 999px; transition: width 0.4s ease, background 0.3s ease;"></div>
+        </div>
+
+        <div id="clone-progress-hint" style="font-size: 11.5px; color: var(--text-muted); line-height: 1.4;">
+          ⏳ Quá trình sao chép dữ liệu có thể mất 15-45 giây tùy dung lượng đĩa. Vui lòng không tắt LDPlayer hoặc ứng dụng trong lúc này.
+        </div>
+      </div>
+      <div class="modal-footer" id="clone-progress-footer" style="display: none; justify-content: flex-end;">
+        <button class="btn btn-primary" onclick="closeModal('modal-clone-progress')">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. MODAL: PROFILE SCRIPT SCHEDULE OVERRIDE (DELTA 3: EDITABLE 3 MODES) -->
+  <div id="modal-profile-schedule" class="modal-overlay">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <div>
+          <h3>Lập Lịch Kịch Bản Cho Profile</h3>
+          <p id="prof-modal-title">Lập lịch cho Profile</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-profile-schedule')">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+        <div style="font-size: 12px; color: var(--text-muted);">
+          Nguồn thiết lập: <b id="prof-modal-source-text">Kế thừa Kịch bản (29 phút ±5m)</b>
+        </div>
+
+        <!-- TOGGLE TỰ ĐỘNG CHẠY THEO LỊCH -->
+        <div id="prof-modal-auto-sched-row" class="card-elevated" style="padding: 10px 12px; display: flex; justify-content: space-between; align-items: center;">
+          <div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-weight: 600; font-size: 12.5px;">Tự động chạy theo lịch</span>
+              <span id="prof-modal-auto-sched-badge" class="badge badge-success" style="font-size: 10px;">BẬT</span>
+            </div>
+            <div style="font-size: 11px; color: var(--text-muted);">Khi tắt: Scheduler không tự kích hoạt (giữ nguyên cấu hình lịch)</div>
+          </div>
+          <label class="switch" title="Bật/Tắt tự động chạy theo lịch" onclick="event.stopPropagation();">
+            <input type="checkbox" id="prof-modal-auto-sched-toggle" checked onchange="AOZApp.onProfModalAutoScheduleChange(this.checked)">
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="schedule-accordion-box" id="prof-schedule-accordion">
+          <!-- MODE 1 -->
+          <div class="schedule-mode-option active" id="prof-opt-interval">
+            <label class="schedule-mode-header">
+              <input type="radio" name="prof_sched_radio" checked onchange="onProfScheduleSelect('INTERVAL')">
+              <div>
+                <div style="font-weight: 600; font-size: 12px;">1. Chu kỳ</div>
+                <div style="font-size: 11px; color: var(--text-muted);">Lặp lại sau một khoảng thời gian cố định</div>
+              </div>
+            </label>
+            <div class="schedule-mode-fields">
+              <div style="display: flex; gap: 8px;">
+                <div>
+                  <label style="font-size: 11px; color: var(--text-muted); display: block;">Chu kỳ lặp Profile:</label>
+                  <div style="display: flex; align-items: center; gap: 4px; margin-top: 2px;">
+                    <input type="number" class="input-field" style="width: 70px; height: 30px;" value="60" id="prof-override-interval-input">
+                    <span style="font-size: 12px;">phút</span>
+                  </div>
+                </div>
+                <div>
+                  <label style="font-size: 11px; color: var(--text-muted); display: block;">Sai số ngẫu nhiên:</label>
+                  <div style="display: flex; align-items: center; gap: 4px; margin-top: 2px;">
+                    <span style="font-weight: 700;">±</span>
+                    <input type="number" class="input-field" style="width: 60px; height: 30px;" value="5" id="prof-override-jitter-input">
+                    <span style="font-size: 12px;">phút</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- MODE 2 -->
+          <div class="schedule-mode-option" id="prof-opt-gather">
+            <label class="schedule-mode-header">
+              <input type="radio" name="prof_sched_radio" onchange="onProfScheduleSelect('GATHER')">
+              <div>
+                <div style="font-weight: 600; font-size: 12px;">2. Lập lịch tự động</div>
+                <div style="font-size: 11px; color: var(--text-muted);">Tự động tính toán thời hạn theo đoàn quân thu gom và tiến độ nâng cấp công trình (chọn mốc thời gian sớm nhất)</div>
+              </div>
+            </label>
+            <div class="schedule-mode-fields">
+              <label style="font-size: 11px; color: var(--text-muted); display: block;" title="Giá trị này chỉ được sử dụng khi hệ thống không lấy được thời gian đoàn quân thu gom trở về hoặc không có thời gian hợp lệ để lập lịch. Đây không phải thời gian cộng thêm vào thời gian đoàn quân về.">
+                Thời gian chờ dự phòng: <span style="cursor: help; color: #38bdf8;">ⓘ</span>
+              </label>
+              <div style="display: flex; align-items: center; gap: 4px; margin-top: 2px;">
+                <input type="number" class="input-field" style="width: 70px; height: 30px;" value="60">
+                <span style="font-size: 12px;">phút</span>
+              </div>
+              <span style="font-size: 10.5px; color: var(--text-muted); display: block; margin-top: 3px;">Dùng khi không xác định được thời gian đoàn quân trở về.</span>
+            </div>
+          </div>
+
+          <!-- MODE 3 -->
+          <div class="schedule-mode-option" id="prof-opt-cron">
+            <label class="schedule-mode-header">
+              <input type="radio" name="prof_sched_radio" onchange="onProfScheduleSelect('CRON')">
+              <div>
+                <div style="font-weight: 600; font-size: 12px;">3. Khung giờ cố định</div>
+                <div style="font-size: 11px; color: var(--text-muted);">Thực thi vào các mốc thời gian chỉ định</div>
+              </div>
+            </label>
+            <div class="schedule-mode-fields">
+              <div class="cron-time-wrap" id="prof-cron-pill-list">
+                <span class="badge badge-neutral cron-pill">08:00 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                <span class="badge badge-neutral cron-pill">20:00 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+              </div>
+              <div style="margin-top: 4px;">
+                <button class="btn btn-secondary btn-sm" id="prof-btn-show-add-cron" onclick="showInlineCronInput('prof')">+ Thêm giờ</button>
+                <div class="cron-inline-add-row" id="prof-cron-inline-box" style="display: none;">
+                  <input type="time" class="input-field" id="prof-cron-input-val" style="width: 90px; height: 26px; padding: 0 4px;" value="22:00">
+                  <button class="btn btn-primary btn-sm" style="height: 26px; padding: 0 6px;" onclick="addInlineCronPill('prof')">Lưu</button>
+                  <button class="btn btn-secondary btn-sm" style="height: 26px; padding: 0 4px;" onclick="hideInlineCronInput('prof')">✕</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content: space-between;">
+        <button class="btn btn-secondary btn-sm" onclick="restoreProfileScheduleToDefault()">Khôi phục mặc định Kịch bản</button>
+        <div style="display: flex; gap: 6px;">
+          <button class="btn btn-secondary" onclick="closeModal('modal-profile-schedule')">Hủy</button>
+          <button class="btn btn-primary" onclick="saveProfileScheduleOverride()">Lưu cấu hình Profile</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. MODAL: CẤU HÌNH TÀI KHOẢN (V4.2 ACCORDION, PRESERVE TASK STATE ON SCRIPT OFF, SINGLE EXPAND & REAL AUDITED SCHEMA) -->
+  <div id="modal-override" class="modal-overlay">
+    <div class="modal-dialog modal-lg" style="width: 1060px; max-width: 95vw; height: 680px; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <div>
+          <h3>Cấu hình Kịch bản & Tùy chỉnh Tài khoản</h3>
+          <p>Profile: <span id="modal-profile-name" style="color: var(--text-main); font-weight: 600;">—</span> · Thiết lập hàng đợi và tham số riêng từng tài khoản</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-override')">✕</button>
+      </div>
+
+      <div class="modal-body" style="padding: 0; flex: 1; overflow: hidden;">
+        <div style="display: grid; grid-template-columns: 240px 390px 1fr; height: 100%; min-height: 0;">
+          <!-- CỘT 1: Danh sách Farm Account -->
+          <div style="border-right: 1px solid var(--border-subtle); display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden;">
+            <div style="padding: 10px 14px; font-size: 10px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; border-bottom: 1px solid var(--border-subtle);">
+              Danh sách Tài khoản Farm
+            </div>
+            <div style="overflow-y: auto; flex: 1;" id="acc-override-list">
+              <div style="padding: 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
+                Chưa có tài khoản Farm nào.
+              </div>
+            </div>
+            <div style="padding: 10px; border-top: 1px solid var(--border-subtle);">
+              <button class="btn btn-secondary btn-sm" style="width: 100%;" onclick="AOZApp.openAddAccountScriptModal()">+ Tùy biến kịch bản</button>
+            </div>
+          </div>
+
+          <!-- CỘT 2: Hàng đợi Kịch bản (ACCORDION: CHỈ 1 EXPAND, SCRIPT OFF PRESERVES TASK STATES, NO TASK DRAG) -->
+          <div style="border-right: 1px solid var(--border-subtle); display: flex; flex-direction: column; background-color: rgba(18, 24, 36, 0.2); min-height: 0; height: 100%; overflow: hidden;">
+            <div style="padding: 10px 14px; font-size: 10px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; border-bottom: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center;">
+              <span>Hàng đợi Kịch bản (Chạy tuần tự)</span>
+              <span style="font-size: 9.5px; color: var(--text-muted);">Kéo ⋮⋮ đổi thứ tự Kịch bản</span>
+            </div>
+            <div style="overflow-y: auto; flex: 1; min-height: 0; padding: 12px;" id="account-effective-scripts-list">
+              <div id="account-effective-scripts-empty" style="padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
+                Chưa có kịch bản nào được gán cho tài khoản này.<br>
+                Bấm <b>+ Tùy biến kịch bản</b> để tùy chỉnh.
+              </div>
+            </div>
+          </div>
+
+          <!-- CỘT 3: Cấu hình theo Ngữ cảnh (SECTION 6: CUSTOM SCHEDULE HIDES INHERITED SUMMARY, REAL AUDITED SCHEMAS) -->
+          <div style="display: flex; flex-direction: column; padding: 18px 20px; overflow-y: auto; min-width: 380px; min-height: 0; height: 100%;">
+            <!-- SCRIPT CONTEXT SETTINGS VIEW -->
+            <div id="col3-script-settings" style="display: flex; flex-direction: column; gap: 12px; height: 100%;">
+              <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                <div>
+                  <h4 style="font-size: 14.5px; font-weight: 600;" id="col3-script-name">Daily Farm</h4>
+                  <div style="font-size: 11.5px; color: var(--text-muted);">Lập lịch cho Kịch bản này trên tài khoản đang chọn</div>
+                </div>
+                <span class="badge badge-success" id="col3-script-badge">Kế thừa Profile</span>
+              </div>
+
+              <!-- TOGGLE TỰ ĐỘNG CHẠY THEO LỊCH (ACCOUNT LEVEL) -->
+              <div id="col3-auto-sched-row" class="card-elevated" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
+                <div>
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="font-weight: 600; font-size: 12.5px;">Tự động chạy theo lịch</span>
+                    <span id="col3-auto-sched-badge" class="badge badge-success" style="font-size: 10px;">BẬT</span>
+                  </div>
+                  <div style="font-size: 11px; color: var(--text-muted);">Khi tắt: Scheduler không tự kích hoạt (giữ nguyên cấu hình lịch)</div>
+                </div>
+                <label class="switch" title="Bật/Tắt tự động chạy theo lịch cho tài khoản này" onclick="event.stopPropagation();">
+                  <input type="checkbox" id="col3-auto-sched-toggle" checked onchange="AOZApp.onAccountAutoScheduleChange(this.checked)">
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <!-- Compact Inherited Schedule Summary (SECTION 6: Hides when Custom Schedule is open) -->
+              <div id="col3-inherited-summary" class="card-elevated" style="padding: 12px 14px; display: flex; justify-content: space-between; align-items: center;">
+                <div>
+                  <div style="font-size: 11px; color: var(--text-muted);">
+                    Nguồn lập lịch: <b style="color: var(--color-success);" id="col3-sched-source-badge">Kế thừa Profile</b>
+                  </div>
+                  <div style="font-size: 13.5px; font-weight: 600; margin-top: 3px;" id="col3-sched-summary-text">
+                    Chu kỳ 60 phút (±5m)
+                  </div>
+                </div>
+                <button class="btn btn-secondary btn-sm" onclick="enableCustomSchedule()">Tùy chỉnh</button>
+              </div>
+
+              <!-- Shared Unified Schedule Editor (SECTION 6 & 7: Shows when user clicks Tùy chỉnh) -->
+              <div id="col3-custom-schedule-editor" style="display: none; flex-direction: column; gap: 10px;">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span style="font-weight: 600; font-size: 12.5px; color: #fbbf24;">TÙY CHỈNH LỊCH RIÊNG</span>
+                  <span class="badge badge-warning" style="font-size: 9.5px;">Đang chỉnh sửa</span>
+                </div>
+
+                <div class="schedule-accordion-box" id="acc-schedule-accordion">
+                  <!-- CHẾ ĐỘ 1: CHU KỲ -->
+                  <div class="schedule-mode-option active" id="acc-opt-interval">
+                    <label class="schedule-mode-header">
+                      <input type="radio" name="acc_sched_mode_radio" checked onchange="onAccScheduleRadioChange('INTERVAL')">
+                      <div>
+                        <div style="font-weight: 600; font-size: 12px;">1. Chu kỳ</div>
+                        <div style="font-size: 11px; color: var(--text-muted);">Lặp lại sau một khoảng thời gian cố định</div>
+                      </div>
+                    </label>
+                    <div class="schedule-mode-fields">
+                      <div style="display: flex; gap: 8px;">
+                        <div>
+                          <label style="font-size: 11px; color: var(--text-muted); display: block;">Lặp lại sau mỗi:</label>
+                          <div style="display: flex; align-items: center; gap: 4px; margin-top: 2px;">
+                            <input type="number" class="input-field" style="width: 70px; height: 30px;" value="120" id="input-override-interval">
+                            <span style="font-size: 12px;">phút</span>
+                          </div>
+                        </div>
+                        <div>
+                          <label style="font-size: 11px; color: var(--text-muted); display: block;">Sai số ngẫu nhiên:</label>
+                          <div style="display: flex; align-items: center; gap: 4px; margin-top: 2px;">
+                            <span style="font-weight: 700;">±</span>
+                            <input type="number" class="input-field" style="width: 50px; height: 30px;" value="5" id="input-override-jitter">
+                            <span style="font-size: 12px;">phút</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- CHẾ ĐỘ 2: THEO ĐOÀN QUÂN THU GOM -->
+                  <div class="schedule-mode-option" id="acc-opt-gather">
+                    <label class="schedule-mode-header">
+                      <input type="radio" id="acc-radio-gather" name="acc_sched_mode_radio" onchange="onAccScheduleRadioChange('GATHER')">
+                      <div>
+                        <div style="font-weight: 600; font-size: 12px;">2. Lập lịch tự động</div>
+                        <div style="font-size: 11px; color: var(--text-muted);" id="acc-gather-subtext">Tự động tính toán thời hạn theo đoàn quân thu gom và tiến độ nâng cấp công trình (chọn mốc thời gian sớm nhất)</div>
+                      </div>
+                    </label>
+                    <div class="schedule-mode-fields">
+                      <label style="font-size: 11px; color: var(--text-muted); display: block;" title="Giá trị này chỉ được sử dụng khi hệ thống không lấy được thời gian đoàn quân thu gom trở về hoặc không có thời gian hợp lệ để lập lịch. Đây không phải thời gian cộng thêm vào thời gian đoàn quân về.">
+                        Thời gian chờ dự phòng: <span style="cursor:help;color:#38bdf8;">ⓘ</span>
+                      </label>
+                      <div style="display: flex; align-items: center; gap: 4px; margin-top: 2px;">
+                        <input type="number" class="input-field" style="width: 70px; height: 30px;" value="60" id="input-acc-gather-fallback">
+                        <span style="font-size: 12px;">phút</span>
+                      </div>
+                      <span style="font-size: 10.5px; color: var(--text-muted); display: block; margin-top: 3px;">Dùng khi không xác định được thời gian đoàn quân trở về.</span>
+                      <span style="font-size: 10px; color: #38bdf8; display: block; margin-top: 2px;">⚡ Có ETA: next_run_at = ETA. Không ETA: next_run_at = now + 60m dự phòng.</span>
+                    </div>
+                  </div>
+
+                  <!-- CHẾ ĐỘ 3: KHUNG GIỜ CỐ ĐỊNH -->
+                  <div class="schedule-mode-option" id="acc-opt-cron">
+                    <label class="schedule-mode-header">
+                      <input type="radio" name="acc_sched_mode_radio" onchange="onAccScheduleRadioChange('CRON')">
+                      <div>
+                        <div style="font-weight: 600; font-size: 12px;">3. Khung giờ cố định</div>
+                        <div style="font-size: 11px; color: var(--text-muted);">Thực thi vào các mốc thời gian chỉ định</div>
+                      </div>
+                    </label>
+                    <div class="schedule-mode-fields">
+                      <div class="cron-time-wrap" id="acc-cron-pill-list">
+                        <span class="badge badge-neutral cron-pill">09:00 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                        <span class="badge badge-neutral cron-pill">21:00 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                      </div>
+                      <div style="margin-top: 4px;">
+                        <button class="btn btn-secondary btn-sm" id="acc-btn-show-add-cron" onclick="showInlineCronInput('acc')">+ Thêm giờ</button>
+                        <div class="cron-inline-add-row" id="acc-cron-inline-box" style="display: none;">
+                          <input type="time" class="input-field" id="acc-cron-input-val" style="width: 90px; height: 26px; padding: 0 4px;" value="23:30">
+                          <button class="btn btn-primary btn-sm" style="height: 26px; padding: 0 6px;" onclick="addInlineCronPill('acc')">Lưu</button>
+                          <button class="btn btn-secondary btn-sm" style="height: 26px; padding: 0 4px;" onclick="hideInlineCronInput('acc')">✕</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Custom Schedule Actions (SECTION 12: Primary Save Action) -->
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                  <button class="btn btn-secondary btn-sm" onclick="revertCustomSchedule()">Khôi phục</button>
+                  <button class="btn btn-secondary btn-sm" onclick="closeCustomScheduleEditor()">Đóng</button>
+                  <button class="btn btn-primary btn-sm" onclick="saveCustomSchedule()">Lưu</button>
+                </div>
+              </div>
+
+              <!-- Script-only reset action (hidden with the script settings view for child tasks) -->
+              <div id="account-script-reset-action" style="margin-top: auto; padding-top: 14px; border-top: 1px solid var(--border-subtle); display: flex; gap: 8px;">
+                <button id="btn-reset-account-schedule-override" class="btn btn-secondary btn-sm" style="flex: 1;" onclick="resetAccountScheduleOverride()">
+                  <span>Khôi phục kế thừa Profile/Kịch bản</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- TASK CONTEXT SETTINGS VIEW (SECTIONS 16-20, 26, 39: NO RAW CODE VARIABLES, INHERITED CAN BE OVERRIDDEN) -->
+            <div id="col3-task-settings" style="display: none; flex-direction: column; gap: 12px; height: 100%;">
+              <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                <div>
+                  <h4 style="font-size: 14.5px; font-weight: 600;" id="col3-task-name">Huấn luyện quân đội</h4>
+                  <div style="font-size: 11.5px; color: var(--text-muted);">Cấu hình tham số thực thi cho tài khoản đang chọn</div>
+                </div>
+                <span class="badge badge-success" id="col3-task-badge">Kế thừa Kịch bản</span>
+              </div>
+
+              <!-- Compact Inherited Task Summary (SECTION 26 & 39: Editable, never readonly dead-end) -->
+              <div id="col3-task-inherited-summary" class="card-elevated" style="padding: 12px 14px; display: flex; justify-content: space-between; align-items: center;">
+                <div>
+                  <div style="font-size: 11px; color: var(--text-muted);">
+                    Nguồn cấu hình: <b style="color: var(--color-success);" id="col3-task-source-badge">Kế thừa Kịch bản</b>
+                  </div>
+                  <div style="font-size: 13.5px; font-weight: 600; margin-top: 3px; white-space: pre-line;" id="col3-task-summary-text">
+                    Áp dụng tham số mặc định của Kịch bản
+                  </div>
+                </div>
+                <button class="btn btn-secondary btn-sm" onclick="AOZApp ? AOZApp.enableCustomTaskOverride() : enableCustomTaskOverride()">Tùy chỉnh</button>
+              </div>
+
+              <div id="col3-task-automatic-card" class="card-elevated" style="display: none; padding: 14px 16px; border-left: 3px solid var(--color-primary); background: rgba(56, 189, 248, 0.08);">
+                <div style="font-weight: 600; font-size: 13px; color: var(--color-primary); margin-bottom: 4px;">
+                  <i class="fas fa-robot" style="margin-right: 6px;"></i>Tác vụ chạy tự động
+                </div>
+                <div style="font-size: 12.5px; color: var(--text-secondary); line-height: 1.5;">
+                  Tác vụ này được tối ưu sẵn theo chuẩn hệ thống. Không có tham số người dùng cần cấu hình riêng.
+                </div>
+              </div>
+
+              <!-- Editable Task Parameter Form Container (Shows when user clicks Tùy chỉnh) -->
+              <div id="col3-task-editor-container" style="display: none; flex-direction: column; gap: 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span style="font-weight: 600; font-size: 12.5px; color: #fbbf24;">THAM SỐ RIÊNG TÀI KHOẢN</span>
+                  <span class="badge badge-warning" style="font-size: 9.5px;">Đang chỉnh sửa</span>
+                </div>
+
+                <!-- Form Huấn luyện quân đội (NO LEAKED CODE VARIABLES) -->
+                <div id="col3-form-army" style="display: flex; flex-direction: column; gap: 10px;">
+                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div style="display: flex; flex-direction: column; gap: 4px;">
+                      <label for="col3-army-level" style="font-size: 12px; font-weight: 500;">Cấp độ quân huấn luyện:</label>
+                      <select class="input-field select-field" id="col3-army-level">
+                        <option value="1" selected>1</option>
+                        <option value="2">2</option>
+                        <option value="3">3</option>
+                        <option value="4">4</option>
+                        <option value="5">5</option>
+                        <option value="6">6</option>
+                      </select>
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 4px;">
+                      <label for="col3-army-slot" style="font-size: 12px; font-weight: 500;">Loại quân huấn luyện:</label>
+                      <select class="input-field select-field" id="col3-army-slot">
+                        <option value="1" selected>1</option>
+                        <option value="2">2</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div style="margin-top: 4px;">
+                    <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
+                      <input type="checkbox" id="col3-army-res">
+                      <span>Sử dụng túi tài nguyên</span>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Form Thu hoạch thành phố -->
+                <div id="col3-form-harvest" style="display: none; flex-direction: column; gap: 10px;">
+                  <div style="display: flex; flex-direction: column; gap: 4px;">
+                    <label style="font-size: 12px; font-weight: 500;">Thời gian chờ thu hoạch (giây):</label>
+                    <input type="number" class="input-field" value="2.5" step="0.5" id="col3-harvest-delay">
+                    <span style="font-size: 11px; color: var(--text-muted);">(Mặc định từ Kịch bản gốc là: 2.0 giây)</span>
+                  </div>
+                </div>
+
+                <!-- Form Thu gom tài nguyên -->
+                <div id="col3-form-gather" style="display: none; flex-direction: column; gap: 10px;">
+                  <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;">
+                    <div style="display: flex; flex-direction: column; gap: 4px;">
+                      <label style="font-size: 12px; font-weight: 500;">Loại tài nguyên:</label>
+                      <select class="select-field" style="width: 100%;" id="col3-gather-res">
+                        <option value="food" selected>Lương thực</option>
+                        <option value="oil">Dầu mỏ</option>
+                        <option value="iron">Sắt thép</option>
+                        <option value="mineral">Khoáng sản</option>
+                      </select>
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 4px;">
+                      <label style="font-size: 12px; font-weight: 500;">Cấp mỏ tối đa:</label>
+                      <input type="number" class="input-field" value="6" min="1" max="6" id="col3-gather-max-level">
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 4px;">
+                      <label style="font-size: 12px; font-weight: 500;">Số xe tối đa:</label>
+                      <input type="number" class="input-field" value="2" min="1" max="10" id="col3-gather-fleet-count">
+                    </div>
+                  </div>
+                  <div style="display: flex; flex-direction: column; gap: 4px;">
+                    <label style="font-size: 12px; font-weight: 500;">Thời gian khai thác dự kiến:</label>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <div style="display: flex; align-items: center; gap: 4px; flex: 1;">
+                        <input type="number" min="0" max="23" value="0" class="input-field" style="width: 100%; text-align: center; height: 32px;" id="col3-gather-dur-hh">
+                        <span style="font-size: 11px; color: var(--text-muted, #94a3b8);">giờ</span>
+                      </div>
+                      <span style="font-weight: bold; color: var(--text-muted, #94a3b8);">:</span>
+                      <div style="display: flex; align-items: center; gap: 4px; flex: 1;">
+                        <input type="number" min="0" max="59" value="0" class="input-field" style="width: 100%; text-align: center; height: 32px;" id="col3-gather-dur-mm">
+                        <span style="font-size: 11px; color: var(--text-muted, #94a3b8);">phút</span>
+                      </div>
+                      <span style="font-weight: bold; color: var(--text-muted, #94a3b8);">:</span>
+                      <div style="display: flex; align-items: center; gap: 4px; flex: 1;">
+                        <input type="number" min="0" max="59" value="0" class="input-field" style="width: 100%; text-align: center; height: 32px;" id="col3-gather-dur-ss">
+                        <span style="font-size: 11px; color: var(--text-muted, #94a3b8);">giây</span>
+                      </div>
+                    </div>
+                    <label style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; cursor: pointer; color: var(--text-muted, #94a3b8); margin-top: 2px;">
+                      <input type="checkbox" id="col3-gather-dur-auto" checked style="width: 14px; height: 14px;">
+                      <span>Tự động đọc thời gian tại mỏ (để trống)</span>
+                    </label>
+                  </div>
+                  <div style="margin-top: 4px;">
+                    <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
+                      <input type="checkbox" checked id="col3-gather-override">
+                      <span>Tối ưu chia đều quân cho các đội xe</span>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Form Trợ giúp liên minh -->
+                <div id="col3-form-help" style="display: none; flex-direction: column; gap: 10px;">
+                  <div style="display: flex; flex-direction: column; gap: 4px;">
+                    <label style="font-size: 12px; font-weight: 500;">Số lần thử bấm trợ giúp tối đa:</label>
+                    <input type="number" class="input-field" value="3" min="1" max="5" id="col3-help-retries">
+                    <span style="font-size: 11px; color: var(--text-muted);">(Mặc định từ Kịch bản gốc là: 2 lần)</span>
+                  </div>
+                </div>
+
+                <!-- Fallback Form cho các tác vụ khác -->
+                <div id="col3-form-generic" style="display: none; font-size: 12px; color: var(--text-secondary); padding: 8px 0;">
+                  Tác vụ sử dụng tham số mặc định từ hợp đồng hệ thống. Không có tham số nội bộ cần cấu hình riêng.
+                </div>
+
+                <!-- Dynamic Form Container rendered by TaskConfigRenderer -->
+                <div id="col3-task-dynamic-form" style="display: flex; flex-direction: column; gap: 8px;"></div>
+
+                <!-- Task Parameter Action Buttons -->
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                  <button class="btn btn-secondary btn-sm" onclick="AOZApp ? AOZApp.revertCustomTaskOverride() : revertCustomTaskOverride()">Khôi phục</button>
+                  <button class="btn btn-secondary btn-sm" onclick="AOZApp ? AOZApp.closeCustomTaskOverride() : closeCustomTaskOverride()">Đóng</button>
+                </div>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer" style="justify-content: space-between;">
+        <span style="font-size: 12px; color: var(--text-muted);">Mọi thay đổi áp dụng tức thời cho tài khoản được chọn.</span>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-secondary" onclick="closeModal('modal-override')">Đóng</button>
+          <button class="btn btn-primary" onclick="AOZApp ? AOZApp.finishModalOverride() : finishModalOverride()">Hoàn tất cấu hình</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. MODAL: XEM MÀN HÌNH THIẾT BỊ (V4 PRESERVED) -->
+  <div id="modal-device-screen-viewer" class="modal-overlay">
+    <div class="modal-dialog" style="width: 520px;">
+      <div class="modal-header">
+        <div>
+          <h3>Màn Hình Thiết Bị</h3>
+          <p id="viewer-profile-title">Màn hình thiết bị</p>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span class="badge badge-success" id="viewer-status-badge"><span class="status-dot green"></span>Đang hiển thị</span>
+          <button class="btn btn-secondary btn-sm" onclick="closeDeviceScreenViewer()">✕</button>
+        </div>
+      </div>
+      <div class="modal-body" style="text-align: center; background-color: #06090e;">
+        <div id="viewer-active-container">
+          <div style="width: 320px; height: 520px; background-color: #020617; border: 2px solid var(--border-subtle); border-radius: 8px; margin: 0 auto; display: flex; flex-direction: column; justify-content: space-between; padding: 16px; position: relative;">
+            <div style="display: flex; justify-content: space-between; font-size: 11px; color: #38bdf8; font-family: var(--font-mono);">
+              <span>FPS: 30</span>
+              <span>RENDER: 400x652</span>
+              <span>ADB: OK</span>
+            </div>
+            <div style="color: var(--text-muted); font-size: 12px;">
+              [ MÀN HÌNH TRỰC TIẾP GAME AOZ ]
+              <div style="font-size: 11px; margin-top: 4px; color: var(--color-success);">● Đang theo dõi thời gian thực qua RenderWindow</div>
+            </div>
+            <div style="display: flex; justify-content: space-around; font-size: 11px; color: var(--text-secondary);">
+              <span>[Thành Phố Chính]</span>
+              <span>[Quân Sự]</span>
+              <span>[Bản Đồ]</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="viewer-unavailable-container" style="display: none; padding: 60px 20px;">
+          <div style="color: var(--color-danger); font-size: 15px; font-weight: 600; margin-bottom: 8px;">Màn hình thiết bị không khả dụng</div>
+          <p style="font-size: 12px; color: var(--text-muted); max-width: 320px; margin: 0 auto;">
+            Không tìm thấy RenderWindow hoặc kết nối ADB bị ngắt quãng. Vui lòng kiểm tra lại trạng thái máy ảo/điện thoại.
+          </p>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content: space-between;">
+        <div style="display: flex; gap: 6px;">
+          <button class="btn btn-secondary btn-sm" onclick="toggleViewerAvailability()">Đổi test trạng thái (Khả dụng / Không khả dụng)</button>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-secondary btn-sm" onclick="closeDeviceScreenViewer()">Đóng</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. MODAL: THÊM KỊCH BẢN MẶC ĐỊNH VÀO PROFILE (V4 PRESERVED) -->
+  <div id="modal-add-profile-default-script" class="modal-overlay">
+    <div class="modal-dialog modal-sm" style="min-height: 220px; overflow: visible;">
+      <div class="modal-header">
+        <div>
+          <h3>Gán Kịch Bản Mặc Định Cho Profile</h3>
+          <p>Tất cả tài khoản trong Profile sẽ kế thừa kịch bản này</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-add-profile-default-script')">✕</button>
+      </div>
+      <div class="modal-body" style="overflow: visible; min-height: 120px;">
+        <label style="font-size: 12px; font-weight: 500; display: block; margin-bottom: 6px;">Chọn kịch bản có sẵn:</label>
+        <select class="select-field" style="width: 100%;" id="select-profile-script">
+          <option value="" disabled selected>-- Chưa có kịch bản nào --</option>
+        </select>
+      </div>
+      <div class="modal-footer" style="border-top: 1px solid var(--border-subtle); background: var(--bg-surface-1);">
+        <button class="btn btn-secondary" onclick="closeModal('modal-add-profile-default-script')">Hủy</button>
+        <button class="btn btn-primary" onclick="AOZApp.addScriptToProfileDefault()">Thêm vào Profile</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 8. MODAL: GÁN KỊCH BẢN RIÊNG CHO ACCOUNT (OPTION A ENFORCED) -->
+  <div id="modal-add-account-only-script" class="modal-overlay">
+    <div class="modal-dialog modal-sm" style="min-height: 220px; overflow: visible;">
+      <div class="modal-header">
+        <div>
+          <h3>Tùy Biến Kịch Bản Cho Tài Khoản</h3>
+          <p>Chỉ áp dụng cho các kịch bản đã được gán vào Profile</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-add-account-only-script')">✕</button>
+      </div>
+      <div class="modal-body" style="overflow: visible; min-height: 120px;">
+        <label style="font-size: 12px; font-weight: 500; display: block; margin-bottom: 6px;">Chọn kịch bản tùy biến:</label>
+        <select class="select-field" style="width: 100%;" id="select-acc-script">
+          <option value="" disabled selected>-- Chưa có kịch bản nào --</option>
+        </select>
+      </div>
+      <div class="modal-footer" style="border-top: 1px solid var(--border-subtle); background: var(--bg-surface-1);">
+        <button class="btn btn-secondary" onclick="closeModal('modal-add-account-only-script')">Hủy</button>
+        <button class="btn btn-primary" onclick="AOZApp.addScriptToAccountOnly()">Tùy biến</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 9. MODAL: QUÉT THIẾT BỊ (V4 PRESERVED) -->
+  <div id="modal-scan-devices" class="modal-overlay">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3>Quét Thiết Bị Mới (Chưa cấu hình)</h3>
+          <p>Tự động phát hiện các máy ảo LDPlayer 9 và điện thoại USB chưa được gán Profile</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-scan-devices')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+          <span style="font-size: 12px; color: var(--text-secondary);" id="scan-status-text">Bấm Quét để tìm thiết bị:</span>
+          <div style="display: flex; gap: 10px; align-items: center;">
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; color: var(--text-secondary); margin: 0;">
+              <input type="checkbox" id="chk-scanned-select-all" onchange="AOZApp.toggleSelectAllScanned(this.checked)" />
+              <span>Chọn tất cả</span>
+            </label>
+            <button class="btn btn-secondary btn-sm" onclick="AOZApp.scanDevices()">↻ Quét lại</button>
+          </div>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 8px; max-height: 380px; overflow-y: auto;" id="scanned-devices-list">
+          <div style="padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
+            Chưa quét thiết bị. Bấm 'Quét lại' để tìm máy ảo LDPlayer và điện thoại USB.
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-scan-devices')">Hủy bỏ</button>
+        <button class="btn btn-primary" id="btn-create-scanned-profiles" onclick="AOZApp.createProfilesFromScanned()" disabled>
+          <span id="btn-create-scanned-label">Tạo Profile đã chọn (0)</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 10. MODAL: THÊM TÀI KHOẢN FARM (V4 PRESERVED) -->
+  <div id="modal-add-account" class="modal-overlay">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <div>
+          <h3>Thông Tin Tài Khoản Farm</h3>
+          <p>Mật khẩu được lưu trữ mã hóa Fernet AES-256 an toàn</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-add-account')">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12px; font-weight: 500;">Tên Farm gợi nhớ:</label>
+          <input type="text" class="input-field" id="modal-add-account-name" placeholder="Ví dụ: Farm_Account_01">
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12px; font-weight: 500;">Username / Email đăng nhập:</label>
+          <input type="text" class="input-field" id="modal-add-account-username" placeholder="user@aoz.local">
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <div style="flex: 1; display: flex; flex-direction: column; gap: 4px;">
+            <label style="font-size: 12px; font-weight: 500;">Server:</label>
+            <input type="text" class="input-field" id="modal-add-account-server" placeholder="Ví dụ: S-102">
+          </div>
+          <div style="width: 90px; display: flex; flex-direction: column; gap: 4px;">
+            <label style="font-size: 12px; font-weight: 500;">Tọa độ X:</label>
+            <input type="text" class="input-field" id="modal-add-account-coord-x" placeholder="X">
+          </div>
+          <div style="width: 90px; display: flex; flex-direction: column; gap: 4px;">
+            <label style="font-size: 12px; font-weight: 500;">Tọa độ Y:</label>
+            <input type="text" class="input-field" id="modal-add-account-coord-y" placeholder="Y">
+          </div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12px; font-weight: 500;">Mật khẩu đăng nhập:</label>
+          <div style="display: flex; gap: 6px;">
+            <input type="password" id="modal-pass-input" class="input-field" style="flex: 1;" placeholder="••••••••">
+            <button class="btn btn-secondary btn-icon" onclick="toggleInputType('modal-pass-input')">👁</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-add-account')">Hủy</button>
+        <button class="btn btn-primary" onclick="AOZApp.submitAddAccount()">Lưu tài khoản</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CHỈNH SỬA TÀI KHOẢN FARM -->
+  <div id="modal-edit-account" class="modal-overlay">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <div>
+          <h3>Chỉnh Sửa Tài Khoản Farm</h3>
+          <p>Mật khẩu được lưu trữ mã hóa Fernet AES-256 an toàn</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-edit-account')">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+        <input type="hidden" id="modal-edit-account-id">
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12px; font-weight: 500;">Tên Farm gợi nhớ:</label>
+          <input type="text" class="input-field" id="modal-edit-account-name" placeholder="Ví dụ: Farm_Account_01">
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12px; font-weight: 500;">Username / Email đăng nhập:</label>
+          <input type="text" class="input-field" id="modal-edit-account-username" placeholder="user@aoz.local">
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <div style="flex: 1; display: flex; flex-direction: column; gap: 4px;">
+            <label style="font-size: 12px; font-weight: 500;">Server:</label>
+            <input type="text" class="input-field" id="modal-edit-account-server" placeholder="Ví dụ: S-102">
+          </div>
+          <div style="width: 90px; display: flex; flex-direction: column; gap: 4px;">
+            <label style="font-size: 12px; font-weight: 500;">Tọa độ X:</label>
+            <input type="text" class="input-field" id="modal-edit-account-coord-x" placeholder="X">
+          </div>
+          <div style="width: 90px; display: flex; flex-direction: column; gap: 4px;">
+            <label style="font-size: 12px; font-weight: 500;">Tọa độ Y:</label>
+            <input type="text" class="input-field" id="modal-edit-account-coord-y" placeholder="Y">
+          </div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12px; font-weight: 500;">Mật khẩu mới (tùy chọn):</label>
+          <div style="display: flex; gap: 6px;">
+            <input type="password" id="modal-edit-pass-input" class="input-field" style="flex: 1;" placeholder="Để trống nếu giữ nguyên mật khẩu cũ">
+            <button class="btn btn-secondary btn-icon" onclick="toggleInputType('modal-edit-pass-input')">👁</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-edit-account')">Hủy</button>
+        <button class="btn btn-primary" onclick="AOZApp.submitEditAccount()">Cập nhật tài khoản</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 11. MODAL: TẠO KỊCH BẢN MỚI (EMBEDDED UNIFIED SCHEDULE EDITOR) -->
+  <div id="modal-create-script" class="modal-overlay">
+    <div class="modal-dialog modal-md" style="max-height: 85vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <div>
+          <h3>Tạo Kịch Bản Mới</h3>
+          <p>Quy trình tự động hóa chu kỳ công việc</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-create-script')">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 14px; max-height: 70vh; overflow-y: auto; padding-right: 6px;">
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <label style="font-size: 12px; font-weight: 500;">Tên kịch bản:</label>
+          <input type="text" class="input-field" placeholder="Ví dụ: Kịch bản Hàng ngày" id="new-script-name-input">
+        </div>
+        <div>
+          <label style="font-size: 12px; font-weight: 500; display: block; margin-bottom: 6px;">Cấu hình lập lịch ban đầu:</label>
+          <div class="schedule-accordion-box" id="new_script-schedule-accordion">
+            <!-- 1. Chu kỳ (Mặc định kích hoạt) -->
+            <div class="schedule-mode-option active" id="new_script-opt-interval">
+              <label class="schedule-mode-header">
+                <input type="radio" name="new_script_sched_radio" checked id="new_script-radio-interval" onchange="onUnifiedScheduleChange('new_script', 'INTERVAL')">
+                <div>
+                  <div style="font-weight: 600; font-size: 12px;">1. Chu kỳ</div>
+                  <div style="font-size: 11px; color: var(--text-muted);">Lặp lại đều đặn theo khoảng thời gian cố định</div>
+                </div>
+              </label>
+              <div class="schedule-mode-fields">
+                <div style="display: flex; gap: 8px;">
+                  <div>
+                    <label style="font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 2px;">Lặp lại sau mỗi:</label>
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                      <input type="number" class="input-field" style="width: 70px; height: 30px;" value="30" id="new_script-interval-input">
+                      <span style="font-size: 12px;">phút</span>
+                    </div>
+                  </div>
+                  <div>
+                    <label style="font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 2px;">Sai số ngẫu nhiên:</label>
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                      <span style="font-weight: 700;">±</span>
+                      <input type="number" class="input-field" style="width: 50px; height: 30px;" value="5" id="new_script-jitter-input">
+                      <span style="font-size: 12px;">phút</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2. Theo đoàn quân thu gom (DISABLED with note) -->
+            <div class="schedule-mode-option" id="new_script-opt-gather" style="opacity: 0.5;">
+              <label class="schedule-mode-header" style="cursor: not-allowed;">
+                <input type="radio" name="new_script_sched_radio" id="new_script-radio-gather" disabled onchange="onUnifiedScheduleChange('new_script', 'GATHER')">
+                <div>
+                  <div style="font-weight: 600; font-size: 12px;">2. Lập lịch tự động</div>
+                  <div style="font-size: 11px; color: #f87171;">⚠️ Cần có tác vụ Thu gom. (Kịch bản mới chưa có tác vụ này)</div>
+                </div>
+              </label>
+              <div class="schedule-mode-fields" style="display: none;">
+                <label style="font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 2px;">Thời gian chờ dự phòng:</label>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <input type="number" class="input-field" style="width: 70px; height: 30px;" value="60" id="new_script-gather-buffer-input" disabled>
+                  <span style="font-size: 12px;">phút</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. Khung giờ cố định -->
+            <div class="schedule-mode-option" id="new_script-opt-cron">
+              <label class="schedule-mode-header">
+                <input type="radio" name="new_script_sched_radio" id="new_script-radio-cron" onchange="onUnifiedScheduleChange('new_script', 'CRON')">
+                <div>
+                  <div style="font-weight: 600; font-size: 12px;">3. Khung giờ cố định</div>
+                  <div style="font-size: 11px; color: var(--text-muted);">Thực thi vào các mốc thời gian chỉ định</div>
+                </div>
+              </label>
+              <div class="schedule-mode-fields">
+                <div class="cron-time-wrap" id="new_script-cron-pill-list">
+                  <span class="badge badge-neutral cron-pill">08:00 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                  <span class="badge badge-neutral cron-pill">20:00 <span class="cron-pill-del" onclick="this.parentElement.remove()">✕</span></span>
+                </div>
+                <div style="margin-top: 4px;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="new_script-btn-show-add" onclick="showInlineCronInput('new_script')">+ Thêm giờ</button>
+                  <div class="cron-inline-add-row" id="new_script-cron-inline-box" style="display: none;">
+                    <input type="time" class="input-field" id="new_script-cron-input-val" style="width: 90px; height: 26px; padding: 0 4px;" value="12:00">
+                    <button type="button" class="btn btn-primary btn-sm" style="height: 26px; padding: 0 6px;" onclick="addInlineCronPill('new_script')">Lưu</button>
+                    <button type="button" class="btn btn-secondary btn-sm" style="height: 26px; padding: 0 4px;" onclick="hideInlineCronInput('new_script')">✕</button>
+                  </div>
+                </div>
+                <span style="font-size: 10.5px; color: var(--text-muted); display: block; margin-top: 4px;">Nếu chỉ cần chạy 1 lần/ngày, hãy giữ 1 mốc giờ duy nhất.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style="background: rgba(37, 99, 235, 0.08); border: 1px solid rgba(37, 99, 235, 0.2); border-radius: var(--radius-md); padding: 10px 12px; display: flex; align-items: flex-start; gap: 8px;">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" style="color: var(--accent); flex-shrink: 0; margin-top: 2px;"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+          <div style="font-size: 11.5px; color: var(--text-secondary); line-height: 1.45;">
+            <b>Gợi ý:</b> Sau khi tạo, kịch bản sẽ được tự động chọn. Bạn chỉ cần chọn các tác vụ từ <b>Kho tác vụ</b> bên dưới và nhấn <b>＋ Thêm</b> để đưa vào quy trình.
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="position: sticky; bottom: 0; background: var(--bg-surface-1); border-top: 1px solid var(--border-subtle); z-index: 10;">
+        <button class="btn btn-secondary" onclick="closeModal('modal-create-script')">Hủy</button>
+        <button class="btn btn-primary" onclick="executeCreateNewScript()">Tạo ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 12. MODAL: XÁC NHẬN DỪNG TẤT CẢ (V4 PRESERVED) -->
+  <div id="modal-confirm-stop-all" class="modal-overlay">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3>Xác nhận Dừng Toàn Bộ</h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-confirm-stop-all')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: 13px; color: var(--text-secondary);">
+          Bạn có chắc chắn muốn phát lệnh dừng an toàn cho tất cả các Profile đang chạy?
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-confirm-stop-all')">Hủy bỏ</button>
+        <button class="btn btn-danger" onclick="AOZApp.triggerStopAll()">Dừng ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 13. MODAL: XÁC NHẬN XÓA PROFILE (V4 PRESERVED) -->
+  <div id="modal-confirm-delete-profile" class="modal-overlay">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3>Xác nhận Xóa Profile</h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-confirm-delete-profile')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: 13px; color: var(--text-secondary);" id="delete-profile-confirm-msg">
+          Bạn có chắc muốn xóa Profile này và toàn bộ danh sách tài khoản liên quan?
+        </p>
+        <div id="delete-ldplayer-option-container" style="display: none; margin-top: 12px; padding: 10px; background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 6px;">
+          <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-danger); cursor: pointer; margin: 0;">
+            <input type="checkbox" id="chk-delete-ldplayer-instance" style="cursor: pointer;" />
+            <span>Đồng thời xóa máy ảo LDPlayer vật lý (Dữ liệu máy ảo sẽ mất vĩnh viễn)</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-confirm-delete-profile')">Hủy</button>
+        <button class="btn btn-danger" onclick="AOZApp.executeDeleteCurrentProfile()">Xóa vĩnh viễn</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 14. MODAL: XÁC NHẬN XÓA TÀI KHOẢN (V4 PRESERVED & COMPACT) -->
+  <div id="modal-confirm-delete-account" class="modal-overlay">
+    <div class="modal-dialog modal-sm" style="width: 400px; max-width: 90vw;">
+      <div class="modal-header" style="padding: 14px 18px;">
+        <h3 style="font-size: 14.5px;">Xác nhận Xóa Tài Khoản Farm</h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-confirm-delete-account')">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 18px; min-height: auto;">
+        <p style="font-size: 13px; color: var(--text-secondary); margin: 0; line-height: 1.5;">
+          Bạn có chắc chắn muốn xóa tài khoản Farm này khỏi Profile?
+        </p>
+      </div>
+      <div class="modal-footer" style="padding: 12px 18px;">
+        <button class="btn btn-secondary" onclick="closeModal('modal-confirm-delete-account')">Hủy</button>
+        <button class="btn btn-danger" onclick="AOZApp.executeDeleteFarmAccount()">Xóa</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 15. MODAL: KIỂM TRA SỨC KHỎE KẾT NỐI (V4 PRESERVED) -->
+  <div id="modal-health-check" class="modal-overlay">
+    <div class="modal-dialog modal-sm" style="width: 500px;">
+      <div class="modal-header">
+        <div>
+          <h3>Kiểm Tra 5 Điểm Sức Khỏe Kết Nối</h3>
+          <p>Khảo sát toàn diện chuỗi liên kết thiết bị</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-health-check')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+          <div class="card-elevated" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 600;">1. Win32 Window Handle (HWND)</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);">Tìm thấy cửa sổ Top-level: HWND 198700</div>
+            </div>
+            <span class="badge badge-success">ĐẠT</span>
+          </div>
+
+          <div class="card-elevated" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 600;">2. Khung vẽ RenderWindow Offset</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);">Khung vẽ 400×652, offset left=21, top=34</div>
+            </div>
+            <span class="badge badge-success">ĐẠT</span>
+          </div>
+
+          <div class="card-elevated" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 600;">3. ADB Daemon & Socket</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);">Cổng 5037 / emulator-5554 phản hồi 'device'</div>
+            </div>
+            <span class="badge badge-success">ĐẠT</span>
+          </div>
+
+          <div class="card-elevated" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 600;">4. Giao diện điều khiển LDConsole</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);">Khớp index máy ảo thành công</div>
+            </div>
+            <span class="badge badge-success">ĐẠT</span>
+          </div>
+
+          <div class="card-elevated" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 600;">5. Gói ứng dụng Game AOZ</div>
+              <div style="font-size: 11.5px; color: var(--text-muted);">com.camelgames.aoz.vn đang chạy foreground</div>
+            </div>
+            <span class="badge badge-success">ĐẠT</span>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" onclick="closeModal('modal-health-check'); showToast('Hệ thống đạt chuẩn sẵn sàng 5/5!')">Hoàn tất kiểm tra</button>
+      </div>
+    </div>
+  </div>
+
+  
+  <!-- MODAL: XÁC NHẬN XÓA KỊCH BẢN ĐÃ LƯU (V4.6 IMPACT WARNING & STRICT CONFIRMATION) -->
+  <div id="modal-confirm-delete-script" class="modal-overlay">
+    <div class="modal-dialog modal-sm" style="width: 480px; max-width: 95vw;">
+      <div class="modal-header">
+        <h3 style="color: var(--color-danger); display: flex; align-items: center; gap: 8px;">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" style="color: var(--color-danger);"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+          <span>Xác nhận Xóa Kịch Bản</span>
+        </h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-confirm-delete-script')">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 16px;">
+        <p style="font-size: 13.5px; line-height: 1.5; color: var(--text-main);">
+          Bạn có chắc chắn muốn xóa Kịch bản <b id="del-script-target-name" style="color: #60a5fa;">Daily Farm</b>?
+        </p>
+        
+        <!-- Impact Warning Section if script is assigned -->
+        <div id="del-script-impact-box" style="margin-top: 12px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: var(--radius-sm); padding: 12px; font-size: 12px; line-height: 1.5; color: #fca5a5; display: none;">
+          <div style="font-weight: 700; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
+            <span>⚠️ Kịch bản đang được sử dụng:</span>
+          </div>
+          <div id="del-script-impact-text" style="color: #fecaca; margin-bottom: 6px;">
+            Đang áp dụng cho: <b>2 Hồ sơ</b> · <b>5 Tài khoản</b>
+          </div>
+          <div style="font-size: 11px; color: #fca5a5;">
+            Xóa Kịch bản sẽ đồng thời tự động gỡ Kịch bản khỏi các Hồ sơ và Tài khoản đang áp dụng. Hồ sơ và Tài khoản vẫn an toàn và không bị xóa.
+          </div>
+        </div>
+
+        <!-- Default Unassigned Text -->
+        <p id="del-script-unassigned-text" style="font-size: 12px; color: var(--text-muted); margin-top: 8px;">
+          Kịch bản này chưa được gán cho Profile nào. Kịch bản sẽ bị xóa vĩnh viễn khỏi Studio.
+        </p>
+      </div>
+      <div class="modal-footer" style="padding: 12px 16px; border-top: 1px solid var(--border-subtle); display: flex; justify-content: flex-end; gap: 8px;">
+        <button class="btn btn-secondary" onclick="closeModal('modal-confirm-delete-script')">Hủy</button>
+        <button class="btn btn-danger" onclick="executeDeleteScript()">Xóa Kịch Bản</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: XÁC NHẬN GỠ KỊCH BẢN KHỎI PROFILE (SECTION 10) -->
+  <div id="modal-confirm-remove-profile-script" class="modal-overlay">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3 style="color: var(--color-danger);">Gỡ Kịch Bản Khỏi Profile</h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-confirm-remove-profile-script')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: 13px; line-height: 1.5;">Gỡ Kịch bản <b id="remove-prof-script-target-name">Kịch bản</b> khỏi Profile mặc định?</p>
+        <p style="font-size: 11.5px; color: var(--text-muted); margin-top: 6px;">Các tài khoản kế thừa sẽ không còn tự động thực thi kịch bản này.</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-confirm-remove-profile-script')">Hủy</button>
+        <button class="btn btn-danger" onclick="executeRemoveProfileScript()">Gỡ Khỏi Profile</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: XÁC NHẬN GỠ KỊCH BẢN KHỎI TÀI KHOẢN (SECTION 10) -->
+  <div id="modal-confirm-remove-account-script" class="modal-overlay">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3 style="color: var(--color-danger);">Gỡ Kịch Bản Khỏi Tài Khoản</h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-confirm-remove-account-script')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: 13px; line-height: 1.5;">Gỡ Kịch bản riêng <b id="remove-acc-script-target-name">Kịch bản</b> khỏi hàng đợi của tài khoản này?</p>
+        <p style="font-size: 11.5px; color: var(--text-muted); margin-top: 6px;">Kịch bản sẽ bị xóa khỏi danh sách thực thi riêng.</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('modal-confirm-remove-account-script')">Hủy</button>
+        <button class="btn btn-danger" onclick="executeRemoveAccountScript()">Gỡ Khỏi Tài Khoản</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Resource Viewer Popover / Modal -->
+  <div id="modal-resource-viewer" class="modal-overlay" onclick="if(event.target===this)closeModal('modal-resource-viewer')">
+    <div class="modal-dialog modal-md" style="max-width: 520px; width: 520px;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <h3 style="font-size: 15px; font-weight: 700;">Kho Tài Nguyên Nông Trại</h3>
+          <span class="badge badge-info" id="res-modal-acc-badge">Tài khoản</span>
+        </div>
+        <button class="modal-close-btn" onclick="closeModal('modal-resource-viewer')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 16px;">
+        <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.02); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle);">
+          <span>Chủ sở hữu: <b id="res-modal-owner" style="color: var(--text-main);">—</b></span>
+          <span>Cập nhật: <span id="res-modal-timestamp" style="font-family: var(--font-mono); color: var(--accent);">—</span></span>
+        </div>
+
+        <!-- Section 1: Tổng tài nguyên thành phố -->
+        <div id="res-section-city" style="margin-bottom: 16px;">
+          <div style="font-size: 11.5px; font-weight: 600; color: var(--accent); margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.5px;">
+            🏰 Tổng tài nguyên thành phố hiện có
+          </div>
+          <div class="res-grid" id="res-grid-city">
+            <div class="res-card">
+              <span class="res-icon">🌾</span>
+              <div class="res-info">
+                <span class="res-name">Lương thực</span>
+                <span class="res-val" id="res-val-food">—</span>
+              </div>
+            </div>
+            <div class="res-card">
+              <span class="res-icon">🛢️</span>
+              <div class="res-info">
+                <span class="res-name">Dầu mỏ</span>
+                <span class="res-val" id="res-val-oil">—</span>
+              </div>
+            </div>
+            <div class="res-card">
+              <span class="res-icon">🔩</span>
+              <div class="res-info">
+                <span class="res-name">Thép</span>
+                <span class="res-val" id="res-val-steel">—</span>
+              </div>
+            </div>
+            <div class="res-card">
+              <span class="res-icon">💎</span>
+              <div class="res-info">
+                <span class="res-name">Khoáng sản</span>
+                <span class="res-val" id="res-val-mineral">—</span>
+              </div>
+            </div>
+            <div class="res-card">
+              <span class="res-icon">💰</span>
+              <div class="res-info">
+                <span class="res-name">Mỏ vàng / Vàng</span>
+                <span class="res-val" id="res-val-gold">—</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 2: Tài nguyên thu được chuyến gần nhất -->
+        <div id="res-section-yield" style="margin-top: 14px; border-top: 1px solid var(--border-subtle); padding-top: 14px;">
+          <div style="font-size: 11.5px; font-weight: 600; color: #38bdf8; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.5px;">
+            📦 Tài nguyên thu được chuyến gần nhất (Gather Yield)
+          </div>
+          <div class="res-grid" id="res-grid-yield">
+            <div class="res-card">
+              <span class="res-icon">🌾</span>
+              <div class="res-info">
+                <span class="res-name">Lương thực</span>
+                <span class="res-val" id="yield-val-food">—</span>
+              </div>
+            </div>
+            <div class="res-card">
+              <span class="res-icon">🛢️</span>
+              <div class="res-info">
+                <span class="res-name">Dầu mỏ</span>
+                <span class="res-val" id="yield-val-oil">—</span>
+              </div>
+            </div>
+            <div class="res-card">
+              <span class="res-icon">🔩</span>
+              <div class="res-info">
+                <span class="res-name">Thép</span>
+                <span class="res-val" id="yield-val-steel">—</span>
+              </div>
+            </div>
+            <div class="res-card">
+              <span class="res-icon">💎</span>
+              <div class="res-info">
+                <span class="res-name">Khoáng sản</span>
+                <span class="res-val" id="yield-val-mineral">—</span>
+              </div>
+            </div>
+            <div class="res-card">
+              <span class="res-icon">💰</span>
+              <div class="res-info">
+                <span class="res-name">Mỏ vàng / Vàng</span>
+                <span class="res-val" id="yield-val-gold">—</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="res-empty-notice" style="display: none; text-align: center; color: var(--text-muted); padding: 24px 0; font-size: 13.5px;">
+          Chưa có dữ liệu
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 10px 16px;">
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-resource-viewer')">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- NOTIFICATION TOAST -->
+  <div id="toast">
+    <svg class="icon icon-sm" viewBox="0 0 24 24" style="color: var(--color-success);"><polyline points="20 6 9 17 4 12"></polyline></svg>
+    <span id="toast-message" style="font-size: 13px; font-weight: 500;">Thông báo thành công!</span>
+  </div>
+
+  <!-- V6 DIALOG BACKDROP & MODAL (RUN NOW CONFIRM / RECOVERY / ALERTS) -->
+  <div id="dialog" class="backdrop" role="presentation">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+      <div class="modalheader">
+        <strong id="dialogTitle">Thông báo</strong>
+        <button class="btn sm icononly" id="dialogClose" aria-label="Đóng" onclick="AOZApp.closeV6Dialog()">✕</button>
+      </div>
+      <div id="dialogBody" class="modalbody"></div>
+      <div id="dialogFooter" class="modalfooter"></div>
+    </div>
+  </div>
+
+  <script src="scripts/prototype_base.js"></script>
+  <script src="scripts/aoz_select.js"></script>
+  <script src="scripts/schedule_editor.js"></script>
+  <script src="scripts/task_config_renderer.js"></script>
+  <script src="scripts/app.js"></script>
+</body>
+</html>

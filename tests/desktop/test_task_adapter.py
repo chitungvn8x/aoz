@@ -1,0 +1,166 @@
+"""
+Unit tests for UnifiedTaskAdapter (ADR-0005 bridging).
+"""
+
+from unittest.mock import MagicMock, patch
+import pytest
+from aoz_desktop.core.task_adapter import UnifiedTaskAdapter, StandardTaskLifecycle, TaskExecutionResult
+
+
+class MockDeviceAdapter:
+    def capture_game_area(self):
+        import numpy as np
+        return np.zeros((652, 400, 3), dtype=np.uint8)
+
+    def click(self, x, y):
+        pass
+
+
+@pytest.fixture
+def mock_adapter():
+    return MockDeviceAdapter()
+
+
+def test_adapter_initialization_modern_task(mock_adapter):
+    adapter = UnifiedTaskAdapter("city_harvest_task", mock_adapter)
+    assert adapter.canonical_key == "city_harvest_task"
+    assert adapter.lifecycle_state == StandardTaskLifecycle.READY
+    schema = adapter.config_schema()
+    assert isinstance(schema, dict)
+
+
+def test_adapter_initialization_legacy_task(mock_adapter):
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    assert adapter.canonical_key == "gather_task"
+    assert adapter.lifecycle_state == StandardTaskLifecycle.READY
+    schema = adapter.config_schema()
+    assert "resource_type" in schema
+
+
+def test_adapter_alias_normalization(mock_adapter):
+    adapter = UnifiedTaskAdapter("GatherResources", mock_adapter)
+    assert adapter.canonical_key == "gather_task"
+
+    adapter2 = UnifiedTaskAdapter("TrainTroops", mock_adapter)
+    assert adapter2.canonical_key == "army_task"
+
+
+def test_adapter_cancel_and_stop(mock_adapter):
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    st = adapter.status()
+    assert st["cancelled"] is False
+
+    adapter.cancel()
+    assert adapter.lifecycle_state == StandardTaskLifecycle.CANCELLED
+    st2 = adapter.status()
+    assert st2["cancelled"] is True
+
+
+def test_adapter_gather_dynamic_wake_mock(mock_adapter):
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+
+    with patch("gather_task.GatherTask") as MockGather:
+        mock_instance = MagicMock()
+        mock_instance.last_travel_time_seconds = 75  # 75s travel time
+        from gather_task import GatherResult
+        mock_instance.run.return_value = GatherResult.QUEUE_FULL
+        MockGather.return_value = mock_instance
+
+        res = adapter.execute({"resource_type": "oil_field", "fleet_count": 3, "estimated_gather_time": "01:30:00"})
+
+        assert res.success is True
+        assert res.result_type == "QUEUE_FULL"
+        assert res.next_wake_at is not None
+        # Verify next_wake_at is in the future
+        import time
+        assert res.next_wake_at > time.time()
+        assert adapter.last_result() == res
+
+
+def test_monster_task_configuration_parity(mock_adapter):
+    """Verify UnifiedTaskAdapter propagates full legacy configuration to MonsterConfig."""
+    adapter = UnifiedTaskAdapter("monster_task", mock_adapter)
+
+    with patch("monster_task.MonsterTask") as MockMonster:
+        mock_instance = MagicMock()
+        from monster_task import MonsterResult
+        mock_instance.run.return_value = MonsterResult.SUCCESS
+        MockMonster.return_value = mock_instance
+
+        custom_cfg = {
+            "configured_level": 7,
+            "fleet_count": 2,
+            "max_dispatches": 3,
+            "march_timeout": 150.0,
+            "poll_interval": 3.5,
+            "use_preset": True,
+            "override_preset": True,
+            "screenshot_dir": "debug/custom_monsters",
+        }
+        res = adapter.execute(custom_cfg)
+
+        assert res.success is True
+        assert MockMonster.called
+        # Check constructor arguments: (device_adapter, config)
+        call_args = MockMonster.call_args[0]
+        assert getattr(call_args[0], "_target", call_args[0]) is mock_adapter  # Exact-device binding intact
+        m_cfg = call_args[1]
+        assert m_cfg.configured_level == 7
+        assert m_cfg.fleet_count == 2
+        assert m_cfg.max_dispatches == 3
+        assert m_cfg.march_timeout == 150.0
+        assert m_cfg.poll_interval == 3.5
+        assert m_cfg.use_preset is True
+        assert m_cfg.override_preset is True
+        assert m_cfg.screenshot_dir == "debug/custom_monsters"
+
+
+def test_gather_task_configuration_parity(mock_adapter):
+    """Verify UnifiedTaskAdapter propagates full configuration to GatherConfig."""
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+
+    with patch("gather_task.GatherTask") as MockGather:
+        mock_instance = MagicMock()
+        mock_instance.last_travel_time_seconds = None
+        from gather_task import GatherResult
+        mock_instance.run.return_value = GatherResult.QUEUE_FULL
+        MockGather.return_value = mock_instance
+
+        custom_cfg = {
+            "resource_type": "steel_mill",
+            "max_scan_passes": 4,
+            "min_level": 2,
+            "max_level": 5,
+            "fleet_count": 4,
+            "max_dispatches": 2,
+            "poll_interval": 1.0,
+            "transition_timeout": 15.0,
+            "screenshot_dir": "debug/custom_gather",
+            "use_preset": False,
+            "override_preset": False,
+        }
+        res = adapter.execute(custom_cfg)
+
+        assert res.success is True
+        call_args = MockGather.call_args[0]
+        assert getattr(call_args[0], "_target", call_args[0]) is mock_adapter  # Exact-device binding intact
+        g_cfg = call_args[1]
+        assert g_cfg.resource_type == "steel_mill"
+        assert g_cfg.max_scan_passes == 4
+        assert g_cfg.min_level == 2
+        assert g_cfg.max_level == 5
+        assert g_cfg.fleet_count == 4
+        assert g_cfg.max_dispatches == 4
+        assert g_cfg.poll_interval == 1.0
+        assert g_cfg.transition_timeout == 15.0
+        assert g_cfg.screenshot_dir == "debug/custom_gather"
+        assert g_cfg.use_preset is False
+        assert g_cfg.override_preset is False
+
+
+def test_exact_device_binding_intact(mock_adapter):
+    """Verify device_adapter instance wraps the raw adapter without dropping connection."""
+    for key in ["monster_task", "gather_task", "read_email_task", "quest_task"]:
+        adapter = UnifiedTaskAdapter(key, mock_adapter)
+        assert getattr(adapter.device_adapter, "_target", adapter.device_adapter) is mock_adapter
+

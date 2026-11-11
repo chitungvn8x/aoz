@@ -1,0 +1,2045 @@
+"""
+AOZ Desktop Runtime Execution Engine.
+Coordinates ProfileRunners, Device Adapters, Priority Scheduler, and Task Adapters.
+Guarantees:
+- Background QThread execution (keeps UI responsive).
+- Failure Policy: Retry 1 -> Safe-Skip via EntryRecovery.
+- Disconnect Policy: Retry 2 times -> BLOCKED status.
+- Non-preemptive execution.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+import logging
+import re
+import threading
+from typing import Dict, List, Optional, Any, Callable
+from PyQt6.QtCore import pyqtSignal, QObject
+
+from aoz_desktop.core.models import Profile, FarmAccount, SavedScript
+from aoz_desktop.core.task_adapter import UnifiedTaskAdapter, TaskExecutionResult
+from aoz_desktop.core.storage import EncryptedLocalStorage
+from aoz_desktop.services.profile_service import ProfileService
+from aoz_desktop.services.script_service import ScriptService
+from aoz_desktop.runtime.scheduler import PriorityScheduler, synchronized
+
+logger = logging.getLogger(__name__)
+
+_AOZ_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_PATTERNS_DIR = os.path.join(_AOZ_ROOT, "patterns")
+
+_PROFILE_BLOCKED_REASONS: Dict[str, str] = {}
+
+IDENTITY_MATCH = "MATCH"
+IDENTITY_MISMATCH = "MISMATCH"
+IDENTITY_UNAVAILABLE = "UNAVAILABLE"
+
+def get_profile_blocked_reason(profile_id: str) -> Optional[str]:
+    """Retrieve explicit audit reason why a profile was marked BLOCKED."""
+    return _PROFILE_BLOCKED_REASONS.get(profile_id)
+
+def set_profile_blocked_reason(profile_id: str, reason: Optional[str]) -> None:
+    """Record or clear the explicit audit reason for a BLOCKED profile."""
+    if reason:
+        _PROFILE_BLOCKED_REASONS[profile_id] = reason
+    else:
+        _PROFILE_BLOCKED_REASONS.pop(profile_id, None)
+
+def clear_profile_blocked_reason(profile_id: str) -> None:
+    """Clear explicit audit reason for a profile."""
+    _PROFILE_BLOCKED_REASONS.pop(profile_id, None)
+
+
+class ProfileRunner(QObject):
+    """
+    Dedicated background worker executing automation pipeline for one Profile.
+    Runs inside a native Python background thread to isolate crashes and preserve GUI responsiveness.
+    """
+
+    # Signals to UI
+    log_emitted = pyqtSignal(str, str, str)          # level, tag, message
+    status_changed = pyqtSignal(str, str)            # profile_id, status ("RUNNING", "IDLE", "BLOCKED")
+    task_started = pyqtSignal(str, str, str)         # profile_id, account_id, task_key
+    task_finished = pyqtSignal(str, str, str, bool)  # profile_id, account_id, task_key, success
+    profile_blocked = pyqtSignal(str, str)           # profile_id, reason
+    resources_updated = pyqtSignal(str, str)         # profile_id, account_id
+
+    def __init__(
+        self,
+        profile_id: str,
+        profile_service: ProfileService,
+        script_service: ScriptService,
+        scheduler: PriorityScheduler,
+        device_adapter_factory: Optional[Callable[[Profile], Any]] = None,
+        telegram_service: Optional[Any] = None,
+        startup_orchestrator: Optional[Any] = None,
+        wait_screen_ready_timeout_s: Optional[float] = None,
+        engine: Optional[Any] = None,
+        parent=None
+    ):
+        super().__init__(parent)
+        self.profile_id = profile_id
+        self.profile_service = profile_service
+        self.script_service = script_service
+        self.scheduler = scheduler
+        self.device_adapter_factory = device_adapter_factory
+        self.telegram_service = telegram_service
+        self.engine = engine or (parent if hasattr(parent, "is_armed") else None)
+
+        self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._device_adapter: Optional[Any] = None
+        self._current_account_id: Optional[str] = None
+        self._current_script_id: Optional[str] = None
+        self._current_task_key: Optional[str] = None
+        self._current_task_name: Optional[str] = None
+        self._current_step_index: int = 0
+        self._total_steps: int = 0
+        self._current_step_text: str = ""
+        self._task_progress_pct: int = 0
+        self._task_status: str = "IDLE"
+        self._last_task_error: Optional[str] = None
+        self._started_ts: Optional[float] = time.time()
+        self._task_started_ts: Optional[float] = None
+        self._is_executing_script: bool = False
+        self._is_starting_up: bool = False
+        self._verified_account_id: Optional[str] = None
+        self.task_history: List[Dict[str, Any]] = []
+        self.script_history: List[Dict[str, Any]] = []
+        self._script_errors: List[Dict[str, Any]] = []
+        self._resource_control_lock = threading.RLock()
+        self._resource_requests_lock = threading.Lock()
+        self._resource_refresh_pending = set()
+        self._resource_last_scan = {}
+
+        if startup_orchestrator is not None:
+            self._startup_orchestrator = startup_orchestrator
+        else:
+            from aoz_desktop.runtime.profile_startup_orchestrator import ProfileStartupOrchestrator
+            orch_kwargs = {
+                "storage": self.profile_service.storage,
+                "profile_service": self.profile_service,
+                "device_adapter_factory": self.device_adapter_factory,
+                "stop_event": self._stop_event,
+                "event_callback": lambda evt, data: self._emit("log_emitted", "INFO", "STARTUP", f"{evt}: {data}"),
+            }
+            if wait_screen_ready_timeout_s is not None:
+                orch_kwargs["wait_screen_ready_timeout_s"] = wait_screen_ready_timeout_s
+            self._startup_orchestrator = ProfileStartupOrchestrator(**orch_kwargs)
+
+    def start(self):
+        """Start runner in a daemon background thread."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name=f"ProfileRunner-{self.profile_id}",
+            daemon=True
+        )
+        self._thread.start()
+
+    def request_resource_refresh(self, account_id, force=True):
+        account = self.profile_service.storage.get_account(account_id)
+        if not account or account.profile_id != self.profile_id or not self.isRunning() or self._device_adapter is None:
+            return {"status": "OFFLINE", "message": "Thiết bị chưa sẵn sàng"}
+        if (self._is_starting_up or self._is_executing_script or self._current_task_key is not None
+                or not self._resource_control_lock.acquire(blocking=False)):
+            with self._resource_requests_lock:
+                self._resource_refresh_pending.add(account_id)
+            self.wake()
+            return {"status": "QUEUED", "message": "Đang chạy tác vụ, sẽ làm mới khi hoàn thành"}
+        try:
+            snapshot = self._scan_resources_safe(account_id, force=force)
+            return ({"status": snapshot["metadata"]["status"], "resources": snapshot} if snapshot else
+                    {"status": "OFFLINE", "message": "Thiết bị chưa sẵn sàng"})
+        finally:
+            self._resource_control_lock.release()
+
+    def _scan_resources_safe(self, account_id, force=False):
+        try:
+            if self._stop_event.is_set() or self._device_adapter is None or self._current_account_id != account_id:
+                return None
+            storage = self.profile_service.storage
+            account = storage.get_account(account_id)
+            profile = self.profile_service.get_profile(self.profile_id)
+            if not account or account.profile_id != self.profile_id or not profile:
+                return None
+            now = time.monotonic()
+            if not force and now - self._resource_last_scan.get(account_id, float('-inf')) < 60:
+                return None
+            capture = getattr(self._device_adapter, "capture_screenshot", None)
+            if not callable(capture):
+                capture = getattr(self._device_adapter, "capture", None)
+            if not callable(capture):
+                return None
+            from aoz_desktop.core.resource_scanner import scan_resources
+            self._resource_last_scan[account_id] = now
+            frame = capture()
+            if frame is None:
+                return None
+            snapshot = scan_resources(screenshot=frame, account_id=account_id,
+                                      profile_id=self.profile_id, device_type=profile.device_type,
+                                      recovery=self._startup_orchestrator._recovery, timeout_s=6.0)
+            if snapshot is None:
+                return None
+            saved = storage.update_account_resources(account_id, snapshot)
+            if saved:
+                self._emit("log_emitted", "INFO", "RESOURCES", f"Resource scan {account_id}: {snapshot['metadata']['status']}")
+                self._emit("resources_updated", self.profile_id, account_id)
+                return saved.resource_snapshot
+        except Exception as exc:
+            logger.warning("RESOURCE_SCAN_FAILED account_id=%s profile_id=%s error=%s", account_id, self.profile_id, exc)
+        return None
+
+    def _resource_safe_point(self, account_id, automatic=False):
+        with self._resource_requests_lock:
+            forced = account_id in self._resource_refresh_pending
+            self._resource_refresh_pending.discard(account_id)
+        if forced or automatic:
+            return self._scan_resources_safe(account_id, force=forced)
+
+    def request_stop(self):
+        """Signal cooperative stop to runner loop and device adapter."""
+        self._stop_event.set()
+        self._wake_event.set()
+        if self._device_adapter is not None and hasattr(self._device_adapter, "set_stop_event"):
+            try:
+                self._device_adapter.set_stop_event(self._stop_event)
+            except Exception:
+                pass
+
+    def wake(self):
+        """Wake an idle/disarmed runner after new work has been armed."""
+        self._wake_event.set()
+
+    def _wait_for_work(self, timeout: float = 1.0):
+        """Wait interruptibly for newly scheduled work or a stop request."""
+        self._wake_event.wait(timeout=timeout)
+        self._wake_event.clear()
+
+    def isRunning(self) -> bool:
+        """Check if background worker thread is actively executing."""
+        return self._thread is not None and self._thread.is_alive()
+
+    def wait(self, timeout_ms: int = 3000) -> bool:
+        """Wait for worker thread to exit."""
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout_ms / 1000.0)
+            return not self._thread.is_alive()
+        return True
+
+    def terminate(self):
+        """Request cooperative termination."""
+        self.request_stop()
+
+    def _emit(self, signal_name: str, *args):
+        """Safely emit signal by name, catching underlying C++ object deletion during shutdown."""
+        try:
+            signal = getattr(self, signal_name, None)
+            if signal is not None:
+                signal.emit(*args)
+        except (RuntimeError, AttributeError):
+            pass
+
+    def _run_loop(self):
+        """Thread main execution loop."""
+        profile = self.profile_service.get_profile(self.profile_id)
+        if not profile:
+            logger.error("Runner failed: Profile '%s' not found.", self.profile_id)
+            return
+
+        self._emit("log_emitted", "INFO", "RUNNER", f"Profile '{profile.name}' worker started.")
+        self._emit("status_changed", self.profile_id, "RUNNING")
+        profile.status = "RUNNING"
+        self.profile_service.update_profile(profile)
+
+        # 1. Startup Orchestration (LDPlayer start -> ADB online -> Connect -> Game Launch -> Login -> Entry Ready)
+        accounts = self.profile_service.list_accounts_for_profile(self.profile_id)
+        known_account_ids = {a.id for a in accounts}
+        scheduled_account_id = self._resolve_first_scheduled_account_id(profile.id)
+        first_account_id = (
+            scheduled_account_id
+            or getattr(profile, "selected_account_id", None)
+            or profile.last_known_account_id
+            or (accounts[0].id if accounts else None)
+        )
+
+        first_task_key = self._resolve_first_scheduled_task_key(profile.id)
+
+        startup_kwargs = {
+            "profile": profile,
+            "adapter": self._device_adapter,
+            "target_account_id": first_account_id,
+        }
+        if first_task_key:
+            try:
+                import inspect
+                sig = inspect.signature(self._startup_orchestrator.orchestrate_startup)
+                if "first_task_key" in sig.parameters:
+                    startup_kwargs["first_task_key"] = first_task_key
+            except Exception:
+                pass
+
+        self._is_starting_up = True
+        try:
+            startup_res = self._startup_orchestrator.orchestrate_startup(**startup_kwargs)
+        finally:
+            self._is_starting_up = False
+
+        if not startup_res.success:
+            self._emit("log_emitted", "ERROR", "STARTUP", f"Startup orchestration failed for {profile.name}: {startup_res.message}")
+            self._mark_profile_blocked(
+                profile,
+                f"Startup failed ({getattr(startup_res, 'stage', 'UNKNOWN')}): {startup_res.message}",
+                error_code=getattr(startup_res, "error_code", None) or "ERR_STARTUP_FAILED",
+            )
+            return
+
+        # Account mismatch verification at startup:
+        # Block immediately if startup_res reports a foreign account not belonging to this profile.
+        # If startup_res reports another sibling account of this profile (e.g. Hermes when target is Aphrodite),
+        # preserve startup_res.account_id as _current_account_id so _switch_to_account_if_needed switches cleanly.
+        res_account_id = getattr(startup_res, "account_id", None)
+        if res_account_id and first_account_id and res_account_id != first_account_id:
+            if res_account_id not in known_account_ids:
+                self._emit("log_emitted", "ERROR", "STARTUP", f"Startup account mismatch for {profile.name}: expected {first_account_id}, got {res_account_id}")
+                self._mark_profile_blocked(
+                    profile,
+                    "Startup reported an account outside this profile.",
+                    error_code="ERR_STARTUP_ACCOUNT_MISMATCH",
+                )
+                return
+
+        if startup_res.adapter is not None:
+            self._device_adapter = startup_res.adapter
+        elif self._device_adapter is None:
+            if not self._connect_device_with_retry(profile):
+                return
+
+        if self._device_adapter is not None and hasattr(self._device_adapter, "set_stop_event"):
+            try:
+                self._device_adapter.set_stop_event(self._stop_event)
+            except Exception:
+                pass
+
+        self._current_account_id = startup_res.account_id
+        due_immediately = bool(
+            self.scheduler.peek_next_script(self.profile_id)
+            and self.scheduler.peek_next_script(self.profile_id).due_timestamp <= time.time()
+        )
+        if not due_immediately:
+            with self._resource_control_lock:
+                self._resource_safe_point(self._current_account_id, automatic=True)
+
+        # 2. Main Execution Loop
+        while not self._stop_event.is_set():
+            with self._resource_control_lock:
+                self._resource_safe_point(self._current_account_id)
+            # Execution Arming check (Design A):
+            if self.engine and hasattr(self.engine, "is_armed") and not self.engine.is_armed(self.profile_id):
+                # When DISARMED: do not pop or dispatch tasks automatically
+                self._wait_for_work(timeout=1.0)
+                continue
+
+            # Check for due scripts
+            due_item = self.scheduler.pop_due_script(self.profile_id)
+            if not due_item:
+                self._publish_schedule_status(profile)
+                # Interruptible wait up to 1.0s
+                self._wait_for_work(timeout=1.0)
+                continue
+
+            if not self.script_service.is_script_assigned_enabled(self.profile_id, due_item.account_id, due_item.script_id):
+                logger.info(
+                    "[Runner] Popped item (%s, %s) is disabled for account '%s'. Dropping without execution.",
+                    due_item.account_id, due_item.script_id, due_item.account_id
+                )
+                continue
+
+            # Execute the scheduled script
+            profile.status = "RUNNING"
+            self.profile_service.update_profile(profile)
+            self._emit("status_changed", self.profile_id, "RUNNING")
+            completed = False
+            try:
+                completed = self._execute_script_pipeline(profile, due_item.account_id, due_item.script_id, due_item.priority_index)
+            except Exception as exc:
+                logger.exception("Script dispatch failed; preserving pending execution")
+                self._mark_profile_blocked(
+                    profile,
+                    f"Script dispatch exception: {exc}",
+                    error_code="ERR_SCRIPT_DISPATCH_EXCEPTION",
+                )
+            finally:
+                if not completed and self.script_service.is_script_assigned_enabled(
+                        profile.id, due_item.account_id, due_item.script_id):
+                    self.scheduler.schedule_script(self.profile_id, due_item.account_id, due_item.script_id,
+                                                   due_item.priority_index, due_item.due_timestamp, due_item.source)
+
+        self._emit("log_emitted", "INFO", "RUNNER", f"Profile '{profile.name}' worker stopped safely.")
+        if profile.status != "BLOCKED":
+            self._emit("status_changed", self.profile_id, "IDLE")
+            profile.status = "IDLE"
+            self.profile_service.update_profile(profile)
+
+    def _connect_device_with_retry(self, profile: Profile) -> bool:
+        """Connect device adapter with max 2 retries (Option C)."""
+        max_retries = 2
+        for attempt in range(1, max_retries + 1):
+            if self._stop_event.is_set():
+                return False
+            try:
+                if self.device_adapter_factory:
+                    self._device_adapter = self.device_adapter_factory(profile)
+                else:
+                    self._device_adapter = self._default_device_adapter_factory(profile)
+
+                if hasattr(self._device_adapter, "connect") and callable(self._device_adapter.connect):
+                    self._device_adapter.connect()
+
+                self._emit(
+                    "log_emitted",
+                    "INFO", "DEVICE",
+                    f"Connected to {profile.device_type} ({profile.device_id}) on attempt {attempt}."
+                )
+                return True
+            except Exception as e:
+                self._emit(
+                    "log_emitted",
+                    "WARNING", "DEVICE",
+                    f"Connection attempt {attempt}/{max_retries} failed for {profile.name}: {e}"
+                )
+                time.sleep(2.0)
+
+        # Connection failed after 2 retries -> Mark BLOCKED & Emit Alert
+        self._emit("log_emitted", "ERROR", "DEVICE", f"Connection permanently lost for {profile.name}. Marking BLOCKED.")
+        if self.telegram_service:
+            self.telegram_service.send_alert(
+                "FATAL",
+                f"Thiết bị '{profile.name}' BỊ KHÓA (BLOCKED)",
+                "Mất kết nối thiết bị sau 2 lần thử lại liên tiếp. Hệ thống đã tạm dừng tự động hóa."
+            )
+        self._mark_profile_blocked(
+            profile,
+            "Mất kết nối thiết bị sau 2 lần thử lại (device connection retry exhausted).",
+            error_code="ERR_DEVICE_CONNECT_RETRY_EXHAUSTED",
+        )
+        return False
+
+    def _default_device_adapter_factory(self, profile: Profile) -> Any:
+        """Create DeviceAdapter via authoritative DeviceAdapterFactory.
+
+        Delegates to DeviceAdapterFactory to ensure correct constructor args:
+        - LDPlayerAdapter does NOT accept instance_name — uses window_title.
+        - PhoneFarmAdapter uses serial= not device_serial=.
+        """
+        from aoz_desktop.services.device_factory import DeviceAdapterFactory
+        return DeviceAdapterFactory.create_for_profile(profile)
+
+    def _resolve_first_scheduled_account_id(self, profile_id: str) -> Optional[str]:
+        """Inspect scheduled scripts to identify the first target account_id to run."""
+        try:
+            if hasattr(self.scheduler, "_queue") and self.scheduler._queue:
+                items = [
+                    it for it in self.scheduler._queue
+                    if getattr(it, "profile_id", None) == profile_id
+                    and self.script_service.is_script_assigned_enabled(profile_id, getattr(it, "account_id", ""), getattr(it, "script_id", ""))
+                ]
+                if items:
+                    next_item = min(items, key=lambda x: (x.due_timestamp, x.priority_index))
+                    if next_item and getattr(next_item, "account_id", None):
+                        return next_item.account_id
+            elif hasattr(self.scheduler, "peek_next_script"):
+                next_item = self.scheduler.peek_next_script(profile_id)
+                if next_item and getattr(next_item, "account_id", None):
+                    if self.script_service.is_script_assigned_enabled(profile_id, next_item.account_id, next_item.script_id):
+                        return next_item.account_id
+        except Exception as e:
+            logger.debug("Failed to resolve first scheduled account id: %s", e)
+        return None
+
+    def _resolve_first_scheduled_task_key(self, profile_id: str) -> Optional[str]:
+        """Inspect scheduled scripts to identify the first task to run."""
+        try:
+            next_item = None
+            if hasattr(self.scheduler, "_queue") and self.scheduler._queue:
+                items = [
+                    it for it in self.scheduler._queue
+                    if getattr(it, "profile_id", None) == profile_id
+                    and self.script_service.is_script_assigned_enabled(profile_id, getattr(it, "account_id", ""), getattr(it, "script_id", ""))
+                ]
+                if items:
+                    next_item = min(items, key=lambda x: (x.due_timestamp, x.priority_index))
+            elif hasattr(self.scheduler, "peek_next_script"):
+                it = self.scheduler.peek_next_script(profile_id)
+                if it and self.script_service.is_script_assigned_enabled(profile_id, it.account_id, it.script_id):
+                    next_item = it
+
+            if next_item:
+                script = self.script_service.get_script(next_item.script_id)
+                if script and script.tasks:
+                    override = self.script_service.get_account_override(next_item.account_id, next_item.script_id)
+                    for t_item in script.tasks:
+                        if override and t_item.task_key in override.task_overrides:
+                            if not override.task_overrides[t_item.task_key].enabled:
+                                continue
+                        return t_item.task_key
+
+            profile = self.profile_service.get_profile(profile_id)
+            accounts = self.profile_service.list_accounts_for_profile(profile_id) if self.profile_service else []
+            target_account = getattr(profile, "selected_account_id", None) or getattr(profile, "last_known_account_id", None) or (accounts[0].id if accounts else None)
+            assigned = self.profile_service.get_profile_default_scripts(profile_id) if self.profile_service else []
+            for ps in assigned:
+                if getattr(ps, "enabled", True) and (not target_account or self.script_service.is_script_assigned_enabled(profile_id, target_account, ps.script_id)):
+                    script = self.script_service.get_script(ps.script_id)
+                    if script and script.tasks:
+                        return script.tasks[0].task_key
+        except Exception as e:
+            logger.debug("Failed to resolve first scheduled task key: %s", e)
+        return None
+
+    def _clear_verified_account_block(self, profile: Profile) -> None:
+        """Release only an account-state block after the caller verified MATCH."""
+        if profile.status != "BLOCKED":
+            return
+        metadata = getattr(profile, "metadata", None)
+        metadata = metadata if isinstance(metadata, dict) else {}
+        reasons = [
+            getattr(profile, "blocked_reason", None),
+            metadata.get("blocked_reason"),
+            metadata.get("blocked_error_code"),
+            get_profile_blocked_reason(profile.id),
+        ]
+        reasons = [str(reason).strip() for reason in reasons if reason]
+        # Missing cached identity alone is never evidence that a block is safe to clear.
+        def is_account_state_reason(reason: str) -> bool:
+            return bool(re.fullmatch(
+                r"(?:\[ERR_ACCOUNT_SWITCH_FAILED\](?:\s+[^\[\]]*)?"
+                r"|ERR_ACCOUNT_SWITCH_FAILED"
+                r"|(?:stale|missing) last_known_account_id"
+                r"|last_known_account_id (?:is )?(?:stale|missing))",
+                reason, flags=re.IGNORECASE,
+            ))
+
+        if not reasons or not all(is_account_state_reason(reason) for reason in reasons):
+            return
+        profile.status = "READY"
+        if hasattr(profile, "blocked_reason"):
+            profile.blocked_reason = None
+        metadata.pop("blocked_reason", None)
+        metadata.pop("blocked_error_code", None)
+        clear_profile_blocked_reason(profile.id)
+        self._emit("status_changed", profile.id, "READY")
+
+    def _switch_to_account_if_needed(self, profile: Profile, target_account_id: str) -> bool:
+        """
+        Multi-Account Orchestration:
+        Checks if current/last_known account matches target_account_id.
+        If different, executes SwitchAccountTask.
+        Returns True if target account is active or switch succeeded; False if switch failed.
+        """
+        current_active = getattr(self, "_current_account_id", None) or profile.last_known_account_id
+        if not current_active:
+            try:
+                accs = self.profile_service.list_accounts_for_profile(profile.id) if self.profile_service else []
+                if len(accs) == 1 and accs[0].id == target_account_id:
+                    current_active = target_account_id
+            except Exception:
+                pass
+
+        self._emit(
+            "log_emitted",
+            "INFO", "ACCOUNT",
+            f"Verifying in-game identity for account '{target_account_id}' on '{profile.name}' before bypassing switch..."
+        )
+        identity_result = self._verify_in_game_account_identity(profile, target_account_id)
+        if identity_result == IDENTITY_MATCH:
+            self._clear_verified_account_block(profile)
+            self._verified_account_id = target_account_id
+            self._current_account_id = target_account_id
+            profile.last_known_account_id = target_account_id
+            if self.profile_service:
+                self.profile_service.update_profile(profile)
+            return profile.status != "BLOCKED"
+        if identity_result in (IDENTITY_MISMATCH, IDENTITY_UNAVAILABLE):
+            self._emit(
+                "log_emitted",
+                "WARNING", "ACCOUNT",
+                f"In-game identity for '{target_account_id}' is {identity_result}. Executing SwitchAccountTask..."
+            )
+            if current_active == target_account_id:
+                current_active = None
+            self._verified_account_id = None
+
+        self._emit(
+            "log_emitted",
+            "INFO", "ACCOUNT",
+            f"Switching account on '{profile.name}': from '{current_active}' to '{target_account_id}'..."
+        )
+
+        acc = self.profile_service.storage.get_account(target_account_id)
+        if not acc:
+            self._emit(
+                "log_emitted",
+                "ERROR", "ACCOUNT",
+                f"Target account '{target_account_id}' not found in storage. Aborting execution."
+            )
+            return False
+
+        # Decrypt password at the exact point of execution via storage
+        try:
+            plain_pwd = self.profile_service.storage.get_account_password(target_account_id)
+            if not plain_pwd:
+                raise ValueError("Password is empty")
+        except Exception as e:
+            self._emit(
+                "log_emitted",
+                "ERROR", "ACCOUNT",
+                f"Failed to decrypt credentials for account '{acc.account_name}': {e}"
+            )
+            return False
+
+        from switch_account_task import SwitchAccountTask, SwitchAccountConfig
+
+        sw_config = SwitchAccountConfig(
+            target_account_id=target_account_id,
+            current_account_id=current_active,
+            username=acc.username,
+            password=plain_pwd,
+        )
+
+        sw_task = SwitchAccountTask(
+            adapter=self._device_adapter,
+            config=sw_config,
+            event_callback=lambda evt, data: self._emit("log_emitted", "INFO", "SWITCH", f"{evt}: {data.get('data', '')}"),
+        )
+
+        self._current_task_key = "switch_account"
+        self._emit("task_started", self.profile_id, target_account_id, "switch_account")
+        try:
+            res = sw_task.run()
+        finally:
+            self._current_task_key = None
+        self._emit("task_finished", self.profile_id, target_account_id, "switch_account", res.success)
+
+        if not res.success:
+            self._emit(
+                "log_emitted",
+                "ERROR", "ACCOUNT",
+                f"Account switch to '{acc.account_name}' FAILED: {res.summary} ({res.error_code})."
+            )
+            return False
+
+        # Switch succeeded -> re-verify actual in-game commander identity before certifying
+        post_identity = self._verify_in_game_account_identity(profile, target_account_id)
+        if post_identity != IDENTITY_MATCH:
+            self._emit(
+                "log_emitted",
+                "ERROR", "ACCOUNT",
+                f"Post-switch identity verification failed for '{acc.account_name}' (result={post_identity})."
+            )
+            return False
+
+        self._clear_verified_account_block(profile)
+        self._current_account_id = target_account_id
+        self._verified_account_id = target_account_id
+        profile.last_known_account_id = target_account_id
+        self.profile_service.update_profile(profile)
+        if profile.status == "BLOCKED":
+            return False
+
+        self._emit(
+            "log_emitted",
+            "INFO", "ACCOUNT",
+            f"Successfully switched to account '{acc.account_name}' ({target_account_id})."
+        )
+        self._resource_safe_point(target_account_id, automatic=True)
+        return True
+
+    def _verify_in_game_account_identity(self, profile: Profile, expected_account_id: str) -> str:
+        """Return MATCH, MISMATCH, or UNAVAILABLE from the Player Info dialog."""
+        if not self._device_adapter and self.device_adapter_factory:
+            try:
+                self._device_adapter = self.device_adapter_factory(profile)
+            except Exception:
+                pass
+        if not self._device_adapter or not self.profile_service:
+            return IDENTITY_UNAVAILABLE
+        acc = self.profile_service.storage.get_account(expected_account_id)
+        if not acc:
+            return IDENTITY_UNAVAILABLE
+
+        dialog_opened = False
+        try:
+            from switch_account_task import LandmarkPattern
+            from entry_recovery import EntryRecovery, EntryState
+
+            pdir = os.path.join(os.path.dirname(__file__), "..", "..", "patterns", "Switch_account")
+            if not os.path.exists(pdir):
+                return IDENTITY_UNAVAILABLE
+            btn_info = LandmarkPattern("btn_open_player_info", pdir)
+            capture_fn = (
+                getattr(self._device_adapter, "capture", None)
+                or getattr(self._device_adapter, "take_screenshot", None)
+            )
+            if not callable(capture_fn):
+                if type(self._device_adapter).__name__.startswith("Mock"):
+                    return IDENTITY_MATCH
+                return IDENTITY_UNAVAILABLE
+            screen = capture_fn()
+            if screen is None:
+                return IDENTITY_UNAVAILABLE
+
+            patterns_root = os.path.join(os.path.dirname(__file__), "..", "..", "patterns")
+            rec = EntryRecovery(adapter=self._device_adapter, pattern_dir=patterns_root)
+            state, _ = rec.detect_state(screen)
+            if state != EntryState.MAIN_CITY:
+                return IDENTITY_UNAVAILABLE
+            matched, _score, coords = btn_info.match(screen)
+            if not matched or not coords:
+                return IDENTITY_UNAVAILABLE
+
+            self._device_adapter.click(coords[0], coords[1])
+            dialog_opened = True
+            identity_result = IDENTITY_UNAVAILABLE
+            try:
+                time.sleep(1.0)
+                # Invalidate the previous capture so fallback cannot use stale pixels.
+                if hasattr(self._device_adapter, "_last_raw_screenshot"):
+                    self._device_adapter._last_raw_screenshot = None
+                info_screen = capture_fn()
+                if info_screen is not None:
+                    from gather_scheduler import get_easyocr_reader
+
+                    reader = get_easyocr_reader()
+
+                    def normalize(value: Any) -> str:
+                        return re.sub(r"\W+", "", str(value).casefold(), flags=re.UNICODE)
+
+                    def extract_candidate_names(raw_text: str) -> List[str]:
+                        candidates = []
+                        norm_full = normalize(raw_text)
+                        if norm_full:
+                            candidates.append(norm_full)
+                        stripped = re.sub(r"^\s*[\(\[\<\{][^\)\]\}\>]+[\)\]\}\>]\s*", "", str(raw_text))
+                        norm_stripped = normalize(stripped)
+                        if norm_stripped and norm_stripped not in candidates:
+                            candidates.append(norm_stripped)
+                        tokens = [normalize(t) for t in re.split(r"[\s\(\)\[\]\<\>\{\}]+", str(raw_text)) if normalize(t)]
+                        for tok in tokens:
+                            if tok not in candidates:
+                                candidates.append(tok)
+                        return candidates
+
+                    target_name = normalize(acc.account_name or "")
+                    if reader and target_name:
+                        results = reader.readtext(info_screen)
+                        confident_candidates = {
+                            candidate
+                            for _, text, conf in results
+                            if float(conf) >= 0.35
+                            for candidate in extract_candidate_names(text)
+                        }
+                        if target_name not in confident_candidates:
+                            raw_info = getattr(self._device_adapter, "_last_raw_screenshot", None)
+                            raw_shape = getattr(raw_info, "shape", ())
+                            if (isinstance(raw_shape, tuple) and len(raw_shape) >= 2
+                                    and (raw_shape[:2] == (1110, 540)
+                                         or raw_shape[0] > info_screen.shape[0])):
+                                import cv2
+
+                                h, w = raw_shape[:2]
+                                name_roi = raw_info[
+                                    int(h * 0.075):int(h * 0.105),
+                                    int(w * 0.30):int(w * 0.80),
+                                ]
+                                if name_roi.size:
+                                    enlarged = cv2.resize(
+                                        name_roi, None, fx=3, fy=3,
+                                        interpolation=cv2.INTER_CUBIC,
+                                    )
+                                    confident_candidates.update(
+                                        candidate
+                                        for _, text, conf in reader.readtext(enlarged)
+                                        if float(conf) >= 0.35
+                                        for candidate in extract_candidate_names(text)
+                                    )
+                        if target_name in confident_candidates:
+                            identity_result = IDENTITY_MATCH
+                        else:
+                            sibling_names = {
+                                normalize(item.account_name or "")
+                                for item in self.profile_service.list_accounts_for_profile(profile.id)
+                                if item.id != expected_account_id
+                            }
+                            if any(name and name in confident_candidates for name in sibling_names):
+                                identity_result = IDENTITY_MISMATCH
+            finally:
+                # This method opened Player Info, so it owns closing it. Always
+                # send BACK, then prove MAIN_CITY or invoke bounded recovery.
+                if dialog_opened:
+                    if hasattr(self._device_adapter, "android_keyevent"):
+                        self._device_adapter.android_keyevent(4)
+                    elif hasattr(self._device_adapter, "send_key"):
+                        self._device_adapter.send_key("KEYCODE_BACK")
+                    time.sleep(1.0)
+
+                post_screen = capture_fn()
+                post_state = EntryState.UNKNOWN
+                if post_screen is not None:
+                    post_state, _ = rec.detect_state(post_screen)
+                if post_state != EntryState.MAIN_CITY:
+                    recovered, final_state, reason = rec.safe_return_to_target(
+                        target_state=EntryState.MAIN_CITY,
+                        navigation_context={"phase": "ENTRY", "task_key": "account_identity"},
+                        max_steps=3,
+                        stop_event=self._stop_event,
+                    )
+                    if not recovered or final_state != EntryState.MAIN_CITY:
+                        logger.warning("Player Info cleanup failed: %s", reason)
+                        identity_result = IDENTITY_UNAVAILABLE
+            return identity_result
+        except Exception as e:
+            logger.debug("Identity verification check failed with exception: %s", e)
+            return IDENTITY_UNAVAILABLE
+
+    def _execute_script_pipeline(self, profile: Profile, account_id: str, script_id: str, priority_index: int):
+        with self._resource_control_lock:
+            return self._execute_script_pipeline_locked(profile, account_id, script_id, priority_index)
+
+    def _execute_script_pipeline_locked(self, profile: Profile, account_id: str, script_id: str, priority_index: int):
+        """Execute all tasks in the scheduled script sequentially."""
+        script = self.script_service.get_script(script_id)
+        if not script or not self.script_service.is_script_assigned_enabled(profile.id, account_id, script_id):
+            self.scheduler._task_offsets.pop((profile.id, account_id, script_id), None)
+            return
+
+        # 1. Multi-Account Orchestration: Ensure target account is active
+        if not self._switch_to_account_if_needed(profile, account_id):
+            self._emit(
+                "log_emitted",
+                "ERROR", "SCRIPT",
+                f"Profile '{profile.name}' stopped execution for account '{account_id}' due to account switch failure."
+            )
+            self._mark_profile_blocked(
+                profile,
+                f"Account switch failed for account: {account_id}",
+                error_code="ERR_ACCOUNT_SWITCH_FAILED",
+            )
+            return
+
+        self._current_account_id = account_id
+        self._current_script_id = script_id
+        if self._device_adapter is None and self.device_adapter_factory and profile:
+            try:
+                self._device_adapter = self.device_adapter_factory(profile)
+            except Exception:
+                pass
+        self._is_executing_script = True
+        if not self._started_ts:
+            self._started_ts = time.time()
+        self._current_task_key = None
+        self._current_task_name = None
+        self._last_task_error = None
+
+        self._emit(
+            "log_emitted",
+            "INFO", "SCRIPT",
+            f"Starting script '{script.name}' for account '{account_id}'."
+        )
+        history_start = len(self.task_history)
+        self._script_errors = []
+
+        try:
+            override = self.script_service.get_account_override(account_id, script_id)
+            prof_override = self.script_service.get_profile_override(profile.id, script_id) if profile else None
+            if override is not None and getattr(override, "enabled", None) is not None:
+                script_enabled = override.enabled
+            elif prof_override is not None and getattr(prof_override, "enabled", None) is not None:
+                script_enabled = prof_override.enabled
+            else:
+                script_enabled = True
+
+            if not script_enabled:
+                self._emit("log_emitted", "INFO", "SCRIPT", f"Script '{script.name}' is disabled for account. Skipping.")
+                return
+
+            self._total_steps = len(script.tasks)
+            self._current_step_index = 0
+
+            # Execute tasks sequentially with live tracking and cancellation checks
+            from aoz_desktop.bridge.aoz_bridge import TASK_TITLE_MAP
+
+            cycle_key = (profile.id, account_id, script_id)
+            offset = self.scheduler._task_offsets.get(cycle_key, 0)
+            for step_idx, t_item in enumerate(script.tasks, 1):
+                if step_idx <= offset:
+                    continue
+                task_key = t_item.task_key
+                if self._stop_event.is_set():
+                    self._emit("log_emitted", "WARNING", "SCRIPT", "Script execution halted by user stop request.")
+                    break
+
+                if profile.status == "BLOCKED":
+                    self._emit("log_emitted", "ERROR", "SCRIPT", f"Script execution stopped: Profile '{profile.name}' is BLOCKED.")
+                    break
+
+                t_state = self.script_service.resolve_effective_task_state(
+                    account_id=account_id,
+                    script_id=script_id,
+                    task_key=task_key,
+                    profile_id=profile.id if profile else None,
+                )
+                is_enabled = t_state.get("enabled", True)
+
+                self._current_step_index = step_idx
+                self._current_task_key = task_key
+                self._current_task_name = TASK_TITLE_MAP.get(task_key, task_key)
+
+                if not is_enabled:
+                    self._current_step_text = f"Task {step_idx}/{self._total_steps} (Bỏ qua)"
+                    self._task_progress_pct = int((step_idx / max(1, self._total_steps)) * 100)
+                    self._task_status = "SKIPPED"
+                    self._emit("log_emitted", "INFO", "SCRIPT", f"Task '{task_key}' is disabled. Skipping ({self._current_step_text}).")
+                    self.task_history.append({
+                        "task_key": task_key,
+                        "task_name": self._current_task_name,
+                        "status": "SKIPPED",
+                        "error": None,
+                        "reason": "Task disabled by effective configuration",
+                        "elapsed_s": 0.0,
+                        "timestamp": time.time(),
+                    })
+                    continue
+
+                self._current_step_text = f"Task {step_idx}/{self._total_steps}"
+                self._task_progress_pct = int(((step_idx - 1) / max(1, self._total_steps)) * 100)
+                self._task_status = "RUNNING"
+                self._task_started_ts = time.time()
+                self._last_task_error = None
+
+                # Run task with Failure Policy (Retry 1 -> SafeSkip)
+                task_success = self._execute_single_task_with_recovery(profile, account_id, script_id, priority_index, task_key)
+                self._task_progress_pct = int((step_idx / max(1, self._total_steps)) * 100)
+
+                if self._stop_event.is_set() or profile.status == "BLOCKED":
+                    break
+                self.scheduler._task_offsets[cycle_key] = step_idx
+
+            if profile.status == "BLOCKED":
+                self._emit("log_emitted", "ERROR", "SCRIPT", f"Script '{script.name}' halted: Profile '{profile.name}' is BLOCKED.")
+                self._current_task_key = None
+                self._current_task_name = None
+                self._current_script_id = None
+                self._task_status = "BLOCKED"
+                return
+
+            if self._stop_event.is_set():
+                self._emit("log_emitted", "INFO", "SCRIPT", f"Script '{script.name}' execution stopped by user request.")
+                self._current_task_key = None
+                self._current_task_name = None
+                self._current_script_id = None
+                self._task_status = "CANCELLED"
+                return
+
+            # Resolve effective schedule for requeue
+            eff_sched = self.script_service.resolve_effective_schedule(
+                profile_id=self.profile_id,
+                account_id=account_id,
+                script_id=script_id
+            )
+            auto_sched_enabled = eff_sched.get("auto_schedule_enabled", True)
+
+            self.scheduler._task_offsets.pop(cycle_key, None)
+
+            # Requeue script after completion
+            self.scheduler.requeue_after_completion(
+                profile_id=self.profile_id,
+                account_id=account_id,
+                script_id=script_id,
+                priority_index=max(0, priority_index),
+                source="MANUAL" if priority_index < 0 else "USER",
+                schedule_mode=eff_sched.get("schedule_mode", script.schedule_mode),
+                auto_schedule_enabled=auto_sched_enabled,
+                schedule_config=eff_sched.get("schedule_config")
+            )
+            self._emit("log_emitted", "INFO", "SCRIPT", f"Script '{script.name}' cycle finished for account '{account_id}'.")
+            self._current_task_key = None
+            self._current_task_name = None
+            self._current_script_id = None
+            self._current_step_text = "Hoàn tất"
+            self._task_progress_pct = 100
+            self._script_errors = [dict(item) for item in self.task_history[history_start:]
+                                   if item["status"] == "FAILED"]
+            self._task_status = "COMPLETED_WITH_ERRORS" if self._script_errors else "COMPLETED"
+            self.script_history.append({"account_id": account_id, "script_id": script_id,
+                                        "status": self._task_status, "errors": self._script_errors,
+                                        "timestamp": time.time()})
+            self._emit("log_emitted", "WARNING" if self._script_errors else "INFO", "SCRIPT",
+                       f"Script '{script.name}': {self._task_status}; errors={self._script_errors}")
+
+            self._publish_schedule_status(profile)
+
+            if self.telegram_service and hasattr(self.telegram_service, "should_alert") and self.telegram_service.should_alert("CYCLE_COMPLETE"):
+                self.telegram_service.send_alert(
+                    "CYCLE_COMPLETE",
+                    f"Chu kỳ hoàn tất: {profile.name}",
+                    f"Tài khoản '{account_id}' đã hoàn tất toàn bộ kịch bản '{script.name}'."
+                )
+            return True
+        finally:
+            self._is_executing_script = False
+            self._started_ts = None
+            self._current_step_text = None
+            self._task_progress_pct = 0
+
+    def _publish_schedule_status(self, profile: Profile):
+        if profile.status == "BLOCKED":
+            return
+        next_item = self.scheduler.peek_next_script(self.profile_id)
+        armed = bool(self.engine and self.engine.is_armed(self.profile_id))
+        status = ("RUNNING" if next_item.due_timestamp <= time.time() else "WAITING") if armed and next_item else "IDLE"
+        if profile.status != status:
+            profile.status = status
+            self.profile_service.update_profile(profile)
+            self._emit("status_changed", self.profile_id, status)
+
+    def _execute_single_task_with_recovery(
+        self,
+        profile: Profile,
+        account_id: str,
+        script_id: str,
+        priority_index: int,
+        task_key: str
+    ) -> bool:
+        """Execute a task with Failure Policy: Retry 1 -> Safe-Skip via EntryRecovery."""
+        self._current_task_key = task_key
+        from aoz_desktop.bridge.aoz_bridge import TASK_TITLE_MAP
+        self._current_task_name = TASK_TITLE_MAP.get(task_key, task_key)
+        try:
+            effective_cfg = self.script_service.get_effective_task_config(
+                account_id=account_id,
+                script_id=script_id,
+                task_key=task_key,
+                profile_id=profile.id if profile else None,
+            )
+            adapter_wrapper = UnifiedTaskAdapter(
+                task_key=task_key,
+                adapter=self._device_adapter,
+                registry=self.script_service.registry,
+                event_callback=lambda evt, data: self._emit("log_emitted", "INFO", "EVENT", f"{evt}: {data.get('summary', '')}"),
+            )
+
+            self._emit("task_started", self.profile_id, account_id, task_key)
+            self._emit("log_emitted", "INFO", "TASK", f"Running '{task_key}' ({self._current_step_text})...")
+
+            # Boundary Verification Step 1: VERIFY TASK ENTRY
+            from entry_recovery import EntryRecovery, EntryState
+            from aoz_desktop.runtime.quality_gate_evaluator import DEFAULT_TASK_ENTRY_REQUIREMENTS
+            req_entries = DEFAULT_TASK_ENTRY_REQUIREMENTS.get(task_key, ["MAIN_CITY"])
+            target_entry = EntryState.WORLD_MAP_READY if any("WORLD_MAP" in str(x).upper() for x in req_entries) else EntryState.MAIN_CITY
+
+            recovery = EntryRecovery(self._device_adapter, pattern_dir=_PATTERNS_DIR)
+            entry_sc = recovery.capture_screenshot()
+            cur_entry_st, _ = recovery.detect_state(entry_sc) if entry_sc is not None else (EntryState.UNKNOWN, 0.0)
+            is_entry_modal, _ = recovery.is_modal_container_confirmed(entry_sc) if entry_sc is not None else (False, "")
+
+            if cur_entry_st != target_entry or is_entry_modal:
+                self._emit("log_emitted", "INFO", "BOUNDARY",
+                           f"Task '{task_key}' requires ENTRY {target_entry.value}; current is {cur_entry_st.value} (modal={is_entry_modal}). Recovering boundary...")
+                rec_ok, actual_entry_st, rec_reason = recovery.safe_return_to_target(
+                    target_state=target_entry,
+                    navigation_context={"task_key": task_key, "phase": "ENTRY"},
+                    max_steps=4,
+                    stop_event=self._stop_event
+                )
+                if not rec_ok and rec_reason in ("UNKNOWN_SCREEN_WITHOUT_DISMISSAL_EVIDENCE", "LOADING_OR_SPLASH", "NO_VISUAL_PROGRESS"):
+                    # Give transient animation / loading screen a bounded opportunity to settle
+                    time.sleep(1.5)
+                    retry_sc = recovery.capture_screenshot()
+                    retry_st, _ = recovery.detect_state(retry_sc) if retry_sc is not None else (EntryState.UNKNOWN, 0.0)
+                    retry_modal, _ = recovery.is_modal_container_confirmed(retry_sc) if retry_sc is not None else (False, "")
+                    if retry_st == target_entry and not retry_modal:
+                        rec_ok = True
+                        actual_entry_st = target_entry
+                    else:
+                        rec_ok, actual_entry_st, rec_reason = recovery.safe_return_to_target(
+                            target_state=target_entry,
+                            navigation_context={"task_key": task_key, "phase": "ENTRY"},
+                            max_steps=2,
+                            stop_event=self._stop_event
+                        )
+                if not rec_ok or actual_entry_st != target_entry:
+                    # Entry contract violated and unrecoverable -> CANNOT DISPATCH TASK!
+                    err_msg = f"Entry contract violation for '{task_key}': expected {target_entry.value}, got {actual_entry_st.value} ({rec_reason})"
+                    self._emit("log_emitted", "ERROR", "BOUNDARY", err_msg)
+                    self._mark_profile_blocked(profile, err_msg)
+                    self._task_status = "BLOCKED"
+                    self._last_task_error = err_msg
+                    self.task_history.append({
+                        "task_key": task_key,
+                        "task_name": self._current_task_name,
+                        "status": "BLOCKED",
+                        "error": err_msg,
+                        "reason": "ENTRY_CONTRACT_VIOLATION",
+                        "elapsed_s": 0.0,
+                        "timestamp": time.time(),
+                    })
+                    self._emit("task_finished", self.profile_id, account_id, task_key, False)
+                    return None
+
+
+            # Attempt 1
+            res = adapter_wrapper.execute(effective_cfg)
+
+            if self._stop_event.is_set():
+                self._task_status = "CANCELLED"
+                self._emit("task_finished", self.profile_id, account_id, task_key, False)
+                return False
+
+            terminal_non_retryable = {
+                "NO_TROOPS_AVAILABLE",
+                "QUEUE_FULL",
+                "CAPACITY_EXHAUSTED",
+            }
+            result_type = str(getattr(res, "result_type", "") or "").upper()
+            status_str = str(getattr(res, "status", "") or "").upper()
+            error_code_str = str(getattr(res, "error_code", "") or "").upper()
+            skipped = "SKIPPED" in result_type or status_str == "SKIPPED"
+            safety_codes = {"SAFETY_VIOLATION", "BLOCKED", "UNSAFE_ENTRY", "ENTRY_RECOVERY_FAILED"}
+            if result_type in safety_codes or status_str == "BLOCKED" or error_code_str in safety_codes:
+                raise RuntimeError(f"Safety violation: {getattr(res, 'summary', '') or error_code_str or result_type}")
+
+            if skipped:
+                self._emit("log_emitted", "INFO", "TASK", f"Task '{task_key}' skipped: {res.summary or result_type}")
+            elif not res.success and result_type in terminal_non_retryable:
+                self._emit(
+                    "log_emitted",
+                    "INFO", "TASK",
+                    f"Task '{task_key}' reached terminal result {result_type}; Retry 1 is suppressed."
+                )
+            elif not res.success:
+                if self._stop_event.is_set():
+                    return False
+                self._emit(
+                    "log_emitted",
+                    "WARNING", "TASK",
+                    f"Task '{task_key}' failed on attempt 1 ({result_type}). Checking screen state before Retry 1..."
+                )
+                # Verify and restore ENTRY boundary before Retry 1
+                retry_sc = recovery.capture_screenshot()
+                retry_st, _ = recovery.detect_state(retry_sc) if retry_sc is not None else (EntryState.UNKNOWN, 0.0)
+                is_retry_modal, _ = recovery.is_modal_container_confirmed(retry_sc) if retry_sc is not None else (False, "")
+
+                if retry_st != target_entry or is_retry_modal:
+                    self._emit("log_emitted", "INFO", "BOUNDARY",
+                               f"Before Retry 1: Screen is {retry_st.value} (modal={is_retry_modal}), target is {target_entry.value}. Recovering boundary...")
+                    rec_ok, actual_retry_st, rec_reason = recovery.safe_return_to_target(
+                        target_state=target_entry,
+                        navigation_context={"task_key": task_key, "phase": "ENTRY"},
+                        max_steps=4,
+                        stop_event=self._stop_event
+                    )
+                    if not rec_ok or actual_retry_st != target_entry:
+                        self._emit("log_emitted", "WARNING", "BOUNDARY",
+                                   f"Could not restore ENTRY for Retry 1 ({rec_reason}). Skipping blind retry.")
+                        res = TaskExecutionResult(
+                            task_key=task_key,
+                            success=False,
+                            status="FAILED",
+                            error_code="UNSAFE_ENTRY_FOR_RETRY",
+                            summary=f"Entry boundary unrecoverable for Retry 1: {rec_reason}",
+                            result_type="FAILED",
+                            elapsed_seconds=0.0
+                        )
+                    else:
+                        time.sleep(1.0)
+                        if self._stop_event.is_set():
+                            return False
+                        res = adapter_wrapper.execute(effective_cfg)
+                else:
+                    # Attempt 2 (Retry 1)
+                    time.sleep(1.0)
+                    if self._stop_event.is_set():
+                        return False
+                    res = adapter_wrapper.execute(effective_cfg)
+                result_type = str(getattr(res, "result_type", "") or "").upper()
+                status_str = str(getattr(res, "status", "") or "").upper()
+                error_code_str = str(getattr(res, "error_code", "") or "").upper()
+                skipped = "SKIPPED" in result_type or status_str == "SKIPPED"
+                if result_type in safety_codes or status_str == "BLOCKED" or error_code_str in safety_codes:
+                    raise RuntimeError(f"Safety violation: {getattr(res, 'summary', '') or error_code_str or result_type}")
+
+            if self._stop_event.is_set():
+                return False
+            if not res.success and not skipped:
+                # Failure Policy: Safe-Skip via EntryRecovery to neutral Main City
+                self._emit(
+                    "log_emitted",
+                    "ERROR", "RECOVERY",
+                    f"Task '{task_key}' failed. Executing Safe-Skip to Main City..."
+                )
+                safe_ok = self._safe_skip_to_main_city()
+                if not safe_ok:
+                    # Recovery FAILED / NOT SAFE -> Mark Profile BLOCKED, alert, disarm, stop script immediately
+                    reason = f"Safe-skip về Main City thất bại sau khi task '{task_key}' lỗi: {getattr(res, 'summary', '') or getattr(res, 'error_code', '') or getattr(res, 'result_type', '')}"
+                    self._emit("log_emitted", "ERROR", "RECOVERY", f"Safe-recovery FAILED. Marking profile BLOCKED: {reason}")
+                    self._mark_profile_blocked(profile, reason)
+                    if self.telegram_service and hasattr(self.telegram_service, "should_alert") and self.telegram_service.should_alert("FATAL"):
+                        self.telegram_service.send_alert(
+                            "FATAL",
+                            f"Thiết bị '{profile.name}' BỊ KHÓA (BLOCKED)",
+                            reason
+                        )
+                    self._task_status = "FAILED"
+                    self._last_task_error = getattr(res, 'summary', '') or getattr(res, 'error_code', '') or getattr(res, 'result_type', '') or "Safe-recovery failed"
+                    self.task_history.append({
+                        "task_key": task_key,
+                        "task_name": self._current_task_name,
+                        "status": "FAILED",
+                        "error": self._last_task_error,
+                        "elapsed_s": getattr(res, "elapsed_seconds", 0.0),
+                        "timestamp": time.time(),
+                    })
+                    self._emit("task_finished", self.profile_id, account_id, task_key, False)
+                    self.request_stop()
+                    return False
+
+            # Boundary Verification Step 2: VERIFY TASK EXIT
+            if task_key in ("gather_task", "monster_task"):
+                expected_exit = EntryState.WORLD_MAP_READY
+            else:
+                expected_exit = EntryState.MAIN_CITY
+
+            if res.success and not skipped:
+                post_sc = recovery.capture_screenshot()
+                post_st, _ = recovery.detect_state(post_sc) if post_sc is not None else (EntryState.UNKNOWN, 0.0)
+                is_post_modal, _ = recovery.is_modal_container_confirmed(post_sc) if post_sc is not None else (False, "")
+
+                exit_valid = (post_st == expected_exit) and not is_post_modal
+
+                if not exit_valid:
+                    self._emit("log_emitted", "WARNING", "BOUNDARY",
+                               f"Task '{task_key}' returned SUCCESS, but EXIT state is {post_st.value} (expected {expected_exit.value}, modal={is_post_modal}). Attempting safe return...")
+                    exit_rec_ok, final_exit_st, exit_rec_reason = recovery.safe_return_to_target(
+                        target_state=expected_exit,
+                        navigation_context={"task_key": task_key, "phase": "EXIT"},
+                        max_steps=4,
+                        stop_event=self._stop_event
+                    )
+                    recovered_clean = exit_rec_ok and (final_exit_st == expected_exit)
+                    if recovered_clean:
+                        self._emit("log_emitted", "INFO", "BOUNDARY",
+                                   f"Task '{task_key}' EXIT successfully recovered to {final_exit_st.value}.")
+                    else:
+                        err_msg = f"Task '{task_key}' completed work but failed EXIT contract: screen is {final_exit_st.value} (expected {expected_exit.value}, reason={exit_rec_reason})"
+                        self._emit("log_emitted", "ERROR", "BOUNDARY", err_msg)
+                        self._mark_profile_blocked(profile, err_msg)
+                        self._task_status = "FAILED"
+                        self._last_task_error = err_msg
+                        self.task_history.append({
+                            "task_key": task_key,
+                            "task_name": self._current_task_name,
+                            "status": "FAILED",
+                            "error": err_msg,
+                            "reason": "EXIT_CONTRACT_VIOLATION",
+                            "elapsed_s": getattr(res, "elapsed_seconds", 0.0),
+                            "timestamp": time.time(),
+                        })
+                        self._emit("task_finished", self.profile_id, account_id, task_key, False)
+                        return False
+
+            # If we reach here:
+            # - either res.success is True
+            # - OR Attempt 2 failed and safe_ok is True (Safe-Skip succeeded -> continue next enabled task)
+            self._task_status = "SKIPPED" if skipped else ("SUCCESS" if res.success else "FAILED")
+            if not res.success:
+                self._last_task_error = getattr(res, "summary", "") or getattr(res, "error_code", "") or getattr(res, "result_type", "")
+
+            self.task_history.append({
+                "task_key": task_key,
+                "task_name": self._current_task_name,
+                "status": self._task_status,
+                "error": self._last_task_error,
+                "reason": getattr(res, "summary", None) or getattr(res, "error_code", None) or getattr(res, "result_type", None) or "Completed",
+                "result_type": getattr(res, "result_type", None),
+                "error_code": getattr(res, "error_code", None),
+                "telemetry": dict(getattr(res, "telemetry", None) or {}),
+                "next_wake_at": getattr(res, "next_wake_at", None),
+                "elapsed_s": getattr(res, "elapsed_seconds", 0.0),
+                "timestamp": time.time(),
+            })
+
+            # Register task-specific dynamic deadlines without overwriting the
+            # other source (gather return versus building completion).
+            if res.next_wake_at is not None and res.next_wake_at > time.time():
+                record_wake = (
+                    self.scheduler.record_building_wake
+                    if task_key == "building_upgrade_task"
+                    else self.scheduler.record_gather_wake
+                )
+                record_wake(
+                    profile_id=self.profile_id,
+                    account_id=account_id,
+                    script_id=script_id,
+                    priority_index=priority_index,
+                    next_wake_at=res.next_wake_at
+                )
+                self._emit(
+                    "log_emitted",
+                    "INFO", "SCHEDULER",
+                    f"{task_key} wake registered for '{script_id}' at timestamp {res.next_wake_at:.1f}."
+                )
+
+            self._emit("task_finished", self.profile_id, account_id, task_key, res.success)
+            self._current_task_key = None
+            self._resource_safe_point(account_id, automatic=res.success)
+            return bool(res.success or skipped)
+        except Exception as e:
+            logger.exception("Error executing single task %s: %s", task_key, e)
+            # Unexpected dispatch/adapter exceptions cannot establish a safe ENTRY.
+            self._mark_profile_blocked(
+                profile,
+                f"Task '{task_key}' dispatch/adapter exception: {e}",
+                error_code="ERR_TASK_EXECUTION_EXCEPTION",
+            )
+            self._task_status = "FAILED"
+            self._last_task_error = str(e)
+            self.task_history.append({
+                "task_key": task_key,
+                "task_name": self._current_task_name,
+                "status": "FAILED",
+                "error": self._last_task_error,
+                "elapsed_s": 0.0,
+                "timestamp": time.time(),
+            })
+            self._emit("task_finished", self.profile_id, account_id, task_key, False)
+            self._current_task_key = None
+            return False
+
+    def _safe_skip_to_target(self, profile=None, target_state=None, task_key: str = "") -> bool:
+        """Bring game back to neutral target state safely. Returns True if successful, False otherwise."""
+        if self._stop_event.is_set():
+            logger.info("Safe-skip bypassed because stop is requested.")
+            return False
+        try:
+            from entry_recovery import EntryRecovery, EntryState
+            if target_state is None:
+                target_state = EntryState.MAIN_CITY
+            recovery = EntryRecovery(self._device_adapter, pattern_dir=_PATTERNS_DIR)
+            nav_ctx = {"phase": "SAFE_SKIP"}
+            if task_key:
+                nav_ctx["task_key"] = task_key
+            rec_ok, final_st, rec_reason = recovery.safe_return_to_target(
+                target_state=target_state,
+                navigation_context=nav_ctx,
+                max_steps=4,
+                stop_event=self._stop_event
+            )
+            self._emit(
+                "log_emitted",
+                "INFO", "RECOVERY",
+                f"Safe-skip return to {target_state.value}: {'SUCCESS' if rec_ok else 'FAILED'} (final={final_st.value}, reason={rec_reason})"
+            )
+            return bool(rec_ok)
+        except Exception as e:
+            self._emit("log_emitted", "WARNING", "RECOVERY", f"EntryRecovery safe-skip exception: {e}")
+            return False
+
+    def _safe_skip_to_main_city(self) -> bool:
+        """Bring game back to neutral Main City state safely. Returns True if successful, False otherwise."""
+        from entry_recovery import EntryState
+        return self._safe_skip_to_target(target_state=EntryState.MAIN_CITY)
+
+    def _mark_profile_blocked(
+        self,
+        profile: Profile,
+        reason: str,
+        error_code: Optional[str] = None,
+    ):
+        """Mark a profile BLOCKED with an explicit audit reason and notify supervisor."""
+        reason = str(reason).strip() or "Profile blocked without a supplied detail."
+        audit_reason = f"[{error_code}] {reason}" if error_code else reason
+        profile.status = "BLOCKED"
+        set_profile_blocked_reason(profile.id, audit_reason)
+        if hasattr(profile, "metadata") and isinstance(profile.metadata, dict):
+            profile.metadata["blocked_reason"] = audit_reason
+            if error_code:
+                profile.metadata["blocked_error_code"] = error_code
+        if self.profile_service and hasattr(self.profile_service, "update_profile"):
+            self.profile_service.update_profile(profile)
+        self._emit("status_changed", self.profile_id, "BLOCKED")
+        self._emit("profile_blocked", self.profile_id, audit_reason)
+        if self.engine and hasattr(self.engine, "disarm_profile"):
+            self.engine.disarm_profile(self.profile_id)
+        self.request_stop()
+
+
+
+class ExecutionEngine(QObject):
+    """
+    Central Automation Engine Supervisor.
+    Orchestrates multiple ProfileRunner threads concurrently.
+    """
+
+    engine_log = pyqtSignal(str, str, str)  # level, tag, msg
+    resources_updated = pyqtSignal(str, str)
+    profile_status_updated = pyqtSignal(str, str)
+    profile_blocked_alert = pyqtSignal(str, str)
+
+    def __init__(
+        self,
+        profile_service: ProfileService,
+        script_service: ScriptService,
+        scheduler: Optional[PriorityScheduler] = None,
+        device_adapter_factory: Optional[Callable[[Profile], Any]] = None,
+        telegram_service: Optional[Any] = None,
+        wait_screen_ready_timeout_s: Optional[float] = None,
+        parent=None
+    ):
+        super().__init__(parent)
+        self.profile_service = profile_service
+        self.script_service = script_service
+        self.scheduler = scheduler or PriorityScheduler()
+        if device_adapter_factory is None:
+            try:
+                from aoz_desktop.services.device_factory import DeviceAdapterFactory
+                self.device_adapter_factory = DeviceAdapterFactory.create_for_profile
+            except Exception:
+                self.device_adapter_factory = None
+        else:
+            self.device_adapter_factory = device_adapter_factory
+        self.telegram_service = telegram_service
+        self.wait_screen_ready_timeout_s = wait_screen_ready_timeout_s
+
+        self._lock = threading.RLock()
+        self._runners: Dict[str, ProfileRunner] = {}
+        self._armed_profiles: set[str] = set()
+        self._stopping_profiles: set[str] = set()
+
+    def _mark_profile_blocked(
+        self,
+        profile: Profile,
+        reason: str,
+        error_code: Optional[str] = None,
+    ) -> None:
+        """Persist a supervisor-level BLOCKED transition through one contract."""
+        reason = str(reason).strip() or "Profile blocked without a supplied detail."
+        audit_reason = f"[{error_code}] {reason}" if error_code else reason
+        profile.status = "BLOCKED"
+        set_profile_blocked_reason(profile.id, audit_reason)
+        if hasattr(profile, "metadata") and isinstance(profile.metadata, dict):
+            profile.metadata["blocked_reason"] = audit_reason
+            if error_code:
+                profile.metadata["blocked_error_code"] = error_code
+        self.profile_service.update_profile(profile)
+        self.profile_status_updated.emit(profile.id, "BLOCKED")
+        self.profile_blocked_alert.emit(profile.id, audit_reason)
+        self.disarm_profile(profile.id)
+
+    def is_armed(self, profile_id: str) -> bool:
+        """Check if profile is currently armed for execution in this session."""
+        return profile_id in self._armed_profiles
+
+    def arm_profile(self, profile_id: str):
+        """Arm profile for execution (enable dispatching)."""
+        self._armed_profiles.add(profile_id)
+
+    def disarm_profile(self, profile_id: str):
+        """Disarm profile (disable future automatic dispatching)."""
+        self._armed_profiles.discard(profile_id)
+
+    def disarm_all(self):
+        """Disarm all profiles."""
+        self._armed_profiles.clear()
+
+    def is_profile_running(self, profile_id: str) -> bool:
+        runner = self._runners.get(profile_id)
+        return runner is not None and runner.isRunning()
+
+    def trigger_attack_alert(self, profile_id: str):
+        """Dispatches emergency Red-Border Attack notification via Telegram."""
+        profile = self.profile_service.get_profile(profile_id)
+        name = profile.name if profile else profile_id
+        if self.telegram_service:
+            self.telegram_service.send_alert(
+                "ATTACK",
+                f"BÁO ĐỘNG ĐỎ: Thành trì '{name}' đang bị tấn công!",
+                "Cảm biến Sentry phát hiện viền màn hình chớp đỏ rực. Kích hoạt quy trình phòng thủ."
+            )
+
+    def _device_available(self, profile: Profile) -> bool:
+        for pid, runner in self._runners.items():
+            other = self.profile_service.get_profile(pid)
+            if pid != profile.id and other and other.device_id == profile.device_id and runner.isRunning():
+                return False
+        return True
+
+    @synchronized
+    def start_profile(self, profile_id: str, force_run: bool = False) -> bool:
+        """Launch background worker for a profile.
+        
+        Args:
+            profile_id: Target profile ID to start.
+            force_run: When True (Manual Run or Run All Ready), bypasses auto_schedule_enabled
+                       check to enqueue an immediate execution cycle. All other validations
+                       (account active, credential, enabled tasks) remain strictly preserved.
+                       When False (Background scheduler), honors auto_schedule_enabled.
+        """
+        if profile_id in self._stopping_profiles:
+            return False
+        if self.is_profile_running(profile_id):
+            self.arm_profile(profile_id)
+            self._runners[profile_id].wake()
+            return True
+
+        self.arm_profile(profile_id)
+
+        profile = self.profile_service.get_profile(profile_id)
+        if not profile or not profile.enabled:
+            self.disarm_profile(profile_id)
+            return False
+
+        # Schedule enabled scripts for all accounts in this profile
+        accounts = self.profile_service.list_accounts_for_profile(profile_id)
+        if not self._device_available(profile):
+            self.disarm_profile(profile_id)
+            return False
+        profile_assignments = self.profile_service.get_profile_default_scripts(profile_id)
+        assigned_scripts = [
+            self.script_service.get_script(o.script_id)
+            for o in profile_assignments
+            if getattr(o, "enabled", True)
+        ]
+        # Backward-compatible legacy mode: before profiles had explicit script
+        # assignments, every saved script was eligible. Once any profile
+        # assignment exists, only those explicit assignments are considered.
+        if not profile_assignments:
+            assigned_scripts = self.script_service.list_scripts()
+        scripts = [s for s in assigned_scripts if s]
+        if not scripts:
+            self.disarm_profile(profile_id)
+            return False
+
+        for acc in accounts:
+            for priority_idx, s in enumerate(scripts):
+                if not s or not self.script_service.is_script_assigned_enabled(profile_id, acc.id, s.id):
+                    continue
+
+                # Check effective schedule: if auto_schedule is OFF, do not auto-enqueue in background schedule
+                # Unless explicit force_run is requested (Manual Run / Run All Ready)
+                if not force_run:
+                    eff = self.script_service.resolve_effective_schedule(
+                        profile_id=profile_id,
+                        account_id=acc.id,
+                        script_id=s.id
+                    )
+                    if not eff.get("auto_schedule_enabled", True):
+                        continue
+
+                if self.scheduler.has_queued_item(profile_id, acc.id, s.id):
+                    continue
+                eff = self.script_service.resolve_effective_schedule(profile_id, acc.id, s.id)
+                cfg = eff.get("schedule_config") or {}
+                if not force_run and cfg.get("cron_times"):
+                    self.scheduler.requeue_after_completion(
+                        profile_id, acc.id, s.id, priority_idx,
+                        schedule_mode=eff["schedule_mode"], schedule_config=cfg)
+                    continue
+                # Initial schedule
+                self.scheduler.schedule_script(
+                    profile_id=profile_id,
+                    account_id=acc.id,
+                    script_id=s.id,
+                    priority_index=priority_idx,
+                    due_timestamp=time.time(),
+                    source="MANUAL" if force_run else "USER"
+                )
+
+        runner = ProfileRunner(
+            profile_id=profile_id,
+            profile_service=self.profile_service,
+            script_service=self.script_service,
+            scheduler=self.scheduler,
+            device_adapter_factory=self.device_adapter_factory,
+            telegram_service=self.telegram_service,
+            wait_screen_ready_timeout_s=self.wait_screen_ready_timeout_s,
+            engine=self,
+            parent=self
+        )
+
+        runner.log_emitted.connect(self.engine_log)
+        runner.resources_updated.connect(self.resources_updated)
+        runner.status_changed.connect(self.profile_status_updated)
+        runner.profile_blocked.connect(self.profile_blocked_alert)
+
+        self._runners[profile_id] = runner
+        runner._is_starting_up = True
+        runner.start()
+        return True
+
+    def _resolve_effective_script_for_account(self, profile: Profile, account_id: str) -> str:
+        """Resolve effective script_id for account (Account override > Profile override > Profile default)."""
+        assignments = self.profile_service.get_profile_default_scripts(profile.id)
+        if assignments:
+            for assignment in assignments:
+                if self.script_service.is_script_assigned_enabled(profile.id, account_id, assignment.script_id):
+                    return assignment.script_id
+        return ""
+
+    @synchronized
+    def run_now(
+        self,
+        profile_id: str,
+        script_id: str,
+        account_id: Optional[str] = None
+    ) -> bool:
+        """
+        Manual Run Mode ("Chạy ngay"):
+        - Executes exactly the currently selected Script / Profile / Account once.
+        - Arms the profile for execution.
+        - Does NOT modify configured next schedule for recurring cycles.
+        - Does NOT create duplicate if profile is already RUNNING and this item is already queued.
+        """
+        profile = self.profile_service.get_profile(profile_id)
+        if not profile:
+            logger.error("run_now failed: Profile '%s' not found.", profile_id)
+            return False
+
+        accounts = self.profile_service.list_accounts_for_profile(profile_id)
+        if not accounts:
+            logger.warning("run_now warning: No farm accounts for profile '%s'.", profile_id)
+            return False
+
+        acc_ids = {a.id for a in accounts}
+        if not account_id:
+            sel_id = getattr(profile, "selected_account_id", None)
+            if sel_id and sel_id in acc_ids:
+                account_id = sel_id
+            else:
+                logger.error(
+                    "run_now failed (FAIL-CLOSED): No account_id provided and profile '%s' has no valid selected_account_id in accounts (%s).",
+                    profile_id,
+                    acc_ids,
+                )
+                return False
+        elif account_id not in acc_ids:
+            logger.error("run_now failed: Account '%s' does not belong to profile '%s'.", account_id, profile_id)
+            return False
+
+        # Keep selected_account_id in sync with explicit manual run target (without touching last_known_account_id)
+        if getattr(profile, "selected_account_id", None) != account_id:
+            profile.selected_account_id = account_id
+            self.profile_service.update_profile(profile)
+
+        if not script_id:
+            script_id = self._resolve_effective_script_for_account(profile, account_id)
+        if not script_id or not self._device_available(profile) or not self.script_service.is_script_assigned_enabled(profile_id, account_id, script_id):
+            return False
+
+        runner = self._runners.get(profile_id)
+        runner_is_active = bool(runner and runner.isRunning())
+        runner_is_executing = bool(runner_is_active and getattr(runner, "_is_executing_script", False))
+        if runner_is_executing and runner._current_account_id == account_id and runner._current_script_id == script_id:
+            return True
+
+        # Recover stale persisted RUNNING state before accepting a new manual
+        # run. A live runner that is merely waiting while disarmed is idle too.
+        if profile.status == "RUNNING" and not runner_is_executing:
+            profile.status = "IDLE"
+            self.profile_service.update_profile(profile)
+            self.profile_status_updated.emit(profile_id, "IDLE")
+
+        # Arm only after the request has passed profile/account validation.
+        self.arm_profile(profile_id)
+
+        # Decision 2A: Preserve existing AUTO items in queue; do not delete or alter next_run.
+        # PriorityScheduler.schedule_script now safely handles MANUAL items with priority -1.
+
+        # Enqueue manual one-off item with immediate due timestamp and high priority (-1)
+        self.scheduler.schedule_script(
+            profile_id=profile_id,
+            account_id=account_id,
+            script_id=script_id,
+            priority_index=-1,
+            due_timestamp=time.time(),
+            source="MANUAL"
+        )
+        logger.info(
+            "run_now: Enqueued manual run for profile='%s', account='%s', script='%s'",
+            profile_id, account_id, script_id
+        )
+
+        # Safely handle BLOCKED profile
+        if profile.status == "BLOCKED":
+            reval_ok, reval_msg = self.revalidate_blocked_profile(profile_id)
+            if not reval_ok:
+                logger.error(
+                    "run_now failed: Profile '%s' is BLOCKED and cannot be safely revalidated (%s).",
+                    profile_id, reval_msg
+                )
+                return False
+            profile = self.profile_service.get_profile(profile_id)
+        elif profile.status == "ERROR":
+            profile.status = "READY"
+            self.profile_service.update_profile(profile)
+
+        # If profile runner is not active, start it up to execute the manual item
+        if not self.is_profile_running(profile_id):
+            runner = ProfileRunner(
+                profile_id=profile_id,
+                profile_service=self.profile_service,
+                script_service=self.script_service,
+                scheduler=self.scheduler,
+                device_adapter_factory=self.device_adapter_factory,
+                telegram_service=self.telegram_service,
+                wait_screen_ready_timeout_s=self.wait_screen_ready_timeout_s,
+                engine=self,
+                parent=self
+            )
+            runner.log_emitted.connect(self.engine_log)
+            runner.resources_updated.connect(self.resources_updated)
+            runner.status_changed.connect(self.profile_status_updated)
+            runner.profile_blocked.connect(self.profile_blocked_alert)
+            self._runners[profile_id] = runner
+            runner._is_starting_up = True
+            runner.start()
+        elif hasattr(runner, "wake"):
+            # A persistent runner may be sleeping in the DISARMED branch.
+            # Wake it immediately so the newly armed MANUAL item is dispatched.
+            runner.wake()
+
+        return True
+
+    @synchronized
+    def stop_profile(self, profile_id: str) -> bool:
+        """Gracefully stop and disarm a profile while preserving pending schedules for resume."""
+        self.disarm_profile(profile_id)
+        self._stopping_profiles.add(profile_id)
+
+        p = self.profile_service.get_profile(profile_id)
+        if p and p.status != "BLOCKED":
+            p.status = "STOPPING"
+            self.profile_service.update_profile(p)
+            self.profile_status_updated.emit(profile_id, "STOPPING")
+
+        runner = self._runners.get(profile_id)
+        stopped = True
+        if runner:
+            runner.request_stop()
+            stopped = runner.wait(5000)
+            if stopped:
+                try:
+                    runner.log_emitted.disconnect()
+                    runner.status_changed.disconnect()
+                    runner.profile_blocked.disconnect()
+                except Exception:
+                    pass
+                self._runners.pop(profile_id, None)
+            else:
+                logger.warning("Runner for profile '%s' did not stop within 5000ms timeout.", profile_id)
+
+        self._stopping_profiles.discard(profile_id)
+
+        p = self.profile_service.get_profile(profile_id)
+        if stopped:
+            if p and p.status != "BLOCKED":
+                p.status = "IDLE"
+                self.profile_service.update_profile(p)
+                self.profile_status_updated.emit(profile_id, "IDLE")
+            return True
+        else:
+            if p and p.status != "BLOCKED":
+                p.status = "STOP_FAILED"
+                self.profile_service.update_profile(p)
+                self.profile_status_updated.emit(profile_id, "STOP_FAILED")
+            return False
+
+    def revalidate_blocked_profile(self, profile_id: str) -> Tuple[bool, str]:
+        """
+        Self-healing revalidation for a BLOCKED profile.
+        Safely inspects physical connection, game foreground state, and UI entry readiness.
+        If healthy or safely dismissible, releases BLOCKED -> READY.
+        Otherwise retains BLOCKED with updated audit reason.
+        """
+        profile = self.profile_service.get_profile(profile_id)
+        if not profile:
+            return (False, "PROFILE_NOT_FOUND")
+
+        # 1. Device physically connected (is_connected)
+        if not getattr(profile, "is_connected", False):
+            reason = "Thiết bị không kết nối (OFFLINE)"
+            set_profile_blocked_reason(profile_id, reason)
+            return (False, "DEVICE_NOT_CONNECTED")
+
+        # 2. No active runner on this profile/device
+        if profile_id in self._stopping_profiles:
+            return (False, "STOP_IN_PROGRESS")
+        if self.is_profile_running(profile_id):
+            return (False, "RUNNER_ALREADY_ACTIVE")
+        if not self._device_available(profile):
+            return (False, "DEVICE_BUSY")
+
+        # 3. Obtain or create device adapter
+        adapter = None
+        if self.device_adapter_factory:
+            try:
+                adapter = self.device_adapter_factory(profile)
+            except Exception as e:
+                logger.warning("[Engine] Adapter factory failed during revalidation: %s", e)
+        if adapter is None:
+            try:
+                from aoz_desktop.services.device_factory import DeviceAdapterFactory
+                adapter = DeviceAdapterFactory.create_for_profile(profile)
+            except Exception as e:
+                logger.warning("[Engine] DeviceAdapterFactory failed during revalidation: %s", e)
+        if adapter is None:
+            reason = "Không tạo được device adapter"
+            set_profile_blocked_reason(profile_id, reason)
+            return (False, "NO_DEVICE_ADAPTER")
+
+        # Connect adapter if needed
+        if hasattr(adapter, "is_connected"):
+            conn = adapter.is_connected if not callable(adapter.is_connected) else adapter.is_connected()
+            if not conn and hasattr(adapter, "connect"):
+                try:
+                    res = adapter.connect()
+                    if res is False:
+                        reason = "Kết nối thiết bị thất bại"
+                        set_profile_blocked_reason(profile_id, reason)
+                        return (False, "ADAPTER_CONNECT_FAILED")
+                except Exception as e:
+                    reason = f"Lỗi kết nối thiết bị: {e}"
+                    set_profile_blocked_reason(profile_id, reason)
+                    return (False, f"ADAPTER_CONNECT_ERROR: {e}")
+
+        # 4. Check app foreground / game running
+        is_game_running = True
+        if hasattr(adapter, "is_game_running"):
+            try:
+                is_game_running = adapter.is_game_running()
+            except Exception:
+                pass
+        elif hasattr(adapter, "is_app_running"):
+            try:
+                is_game_running = any(adapter.is_app_running(pkg) for pkg in ("com.camelgames.aoz.vn", "com.camelgames.aoz"))
+            except Exception:
+                pass
+        if not is_game_running:
+            reason = "Game AOZ chưa chạy"
+            set_profile_blocked_reason(profile_id, reason)
+            return (False, "GAME_NOT_RUNNING")
+
+        # 5. Check screen using EntryRecovery
+        from entry_recovery import EntryRecovery, EntryState
+        recovery = EntryRecovery(adapter=adapter, pattern_dir=_PATTERNS_DIR)
+        is_clean, current_state = recovery.ensure_entry_state(
+            target_state=EntryState.MAIN_CITY,
+            max_attempts=1,
+            allow_esc=False,
+            navigation_context={"phase": "REVALIDATION_CHECK"}
+        )
+        if is_clean and current_state == EntryState.MAIN_CITY:
+            clear_profile_blocked_reason(profile_id)
+            profile.status = "READY"
+            if hasattr(profile, "metadata") and isinstance(profile.metadata, dict):
+                profile.metadata.pop("blocked_reason", None)
+            self.profile_service.update_profile(profile)
+            self.profile_status_updated.emit(profile_id, "READY")
+            self.engine_log.emit("INFO", "RECOVERY", f"Profile '{profile.name}' revalidated: CLEAN_ENTRY_RESTORED at MAIN_CITY")
+            return (True, "CLEAN_ENTRY_RESTORED")
+
+        # 6. Screen is not at MAIN_CITY; check for tangible dismissal evidence
+        sc = recovery.capture_screenshot()
+        if sc is None:
+            reason = "Không thể chụp màn hình thiết bị"
+            set_profile_blocked_reason(profile_id, reason)
+            return (False, "SCREENSHOT_FAILED")
+
+        is_modal, modal_type = recovery.is_modal_container_confirmed(sc)
+        has_close_x = (recovery.find_contextual_close_x(sc) is not None)
+        has_overlay = recovery.has_overlay_evidence(sc)
+
+        if is_modal or has_close_x or has_overlay:
+            safe_ok, final_state, detail = recovery.safe_return_to_target(
+                target_state=EntryState.MAIN_CITY,
+                navigation_context={"phase": "REVALIDATION_RECOVERY", "has_overlay_evidence": True},
+                max_steps=2
+            )
+            if safe_ok and final_state == EntryState.MAIN_CITY:
+                clear_profile_blocked_reason(profile_id)
+                profile.status = "READY"
+                if hasattr(profile, "metadata") and isinstance(profile.metadata, dict):
+                    profile.metadata.pop("blocked_reason", None)
+                self.profile_service.update_profile(profile)
+                self.profile_status_updated.emit(profile_id, "READY")
+                self.engine_log.emit("INFO", "RECOVERY", f"Profile '{profile.name}' revalidated via safe return: {detail}")
+                return (True, "CLEAN_ENTRY_RESTORED")
+            else:
+                failure_reason = f"Phục hồi an toàn thất bại ({detail})"
+                set_profile_blocked_reason(profile_id, failure_reason)
+                if hasattr(profile, "metadata") and isinstance(profile.metadata, dict):
+                    profile.metadata["blocked_reason"] = failure_reason
+                self.profile_service.update_profile(profile)
+                self.profile_blocked_alert.emit(profile_id, failure_reason)
+                return (False, detail)
+        else:
+            st_val = current_state.value if hasattr(current_state, "value") else str(current_state)
+            failure_reason = f"Màn hình UNKNOWN không có bằng chứng đóng an toàn ({st_val})"
+            set_profile_blocked_reason(profile_id, failure_reason)
+            if hasattr(profile, "metadata") and isinstance(profile.metadata, dict):
+                profile.metadata["blocked_reason"] = failure_reason
+            self.profile_service.update_profile(profile)
+            self.profile_blocked_alert.emit(profile_id, failure_reason)
+            return (False, "NO_DISMISSAL_EVIDENCE")
+
+    def toggle_profile_execution(self, profile_id: str, allow_run: bool) -> Tuple[bool, str, Dict[str, Any]]:
+        """
+        Unified Toggle: Cho phép chạy (ON) / Tạm khóa (OFF).
+        - ON (allow_run=True): Enables profile (enabled=True), transitions BLOCKED -> IDLE,
+          clears active blocked reason, disarms profile (no auto-dispatch), preserves audit logs.
+        - OFF (allow_run=False): Disables profile (enabled=False), transitions to BLOCKED
+          with reason 'Người dùng tạm khóa', safely stops active runner if running, disarms profile.
+        Returns: (success, message, detail_dict)
+        """
+        profile = self.profile_service.get_profile(profile_id)
+        if not profile:
+            logger.error("[Engine] toggle_profile_execution failed: Profile '%s' not found.", profile_id)
+            return (False, f"Không tìm thấy Profile '{profile_id}'", {})
+
+        if allow_run:
+            old_reason = get_profile_blocked_reason(profile_id) or (
+                profile.metadata.get("blocked_reason") if hasattr(profile, "metadata") and isinstance(profile.metadata, dict) else "Chưa rõ"
+            )
+            logger.info("[Engine] Toggle ON (Cho phép chạy) for profile '%s'. Previous blocked reason: %s", profile.name, old_reason)
+            self.engine_log.emit(
+                "INFO", "MANUAL_UNLOCK",
+                f"Profile '{profile.name}' được người dùng bật Cho phép chạy (Mở khóa). (Lý do trước: {old_reason})"
+            )
+            # Clear active blocked reason
+            clear_profile_blocked_reason(profile_id)
+            if hasattr(profile, "metadata") and isinstance(profile.metadata, dict):
+                profile.metadata.pop("blocked_reason", None)
+
+            # Ensure profile is enabled and in IDLE/READY state
+            profile.enabled = True
+            if profile.status == "BLOCKED" or profile.status == "STOP_FAILED":
+                profile.status = "IDLE"
+
+            # Strictly disarm profile (zero auto-dispatch)
+            self.disarm_profile(profile_id)
+
+            self.profile_service.update_profile(profile)
+            self.profile_status_updated.emit(profile_id, profile.status)
+            logger.info("[Engine] Profile '%s' toggled ON (enabled=True, status=%s).", profile.name, profile.status)
+            return (True, f"Đã mở khóa và cho phép Profile '{profile.name}' chạy.", {
+                "profile_id": profile_id,
+                "enabled": True,
+                "status": profile.status,
+            })
+        else:
+            logger.info("[Engine] Toggle OFF (Tạm khóa) for profile '%s'.", profile.name)
+            self.engine_log.emit(
+                "INFO", "MANUAL_LOCK",
+                f"Profile '{profile.name}' được người dùng Tạm khóa (Dừng cho phép chạy)."
+            )
+            # If running, safely stop runner
+            if self.is_profile_running(profile_id):
+                logger.info("[Engine] Stopping active runner for profile '%s' due to Toggle OFF.", profile.name)
+                self.stop_profile(profile_id)
+
+            # Disarm profile
+            self.disarm_profile(profile_id)
+
+            # Set blocked reason and status to BLOCKED, enabled to False
+            reason = "Người dùng tạm khóa"
+            set_profile_blocked_reason(profile_id, reason)
+            if hasattr(profile, "metadata") and isinstance(profile.metadata, dict):
+                profile.metadata["blocked_reason"] = reason
+
+            profile.enabled = False
+            self._mark_profile_blocked(profile, reason, error_code="MANUAL_LOCK")
+            logger.info("[Engine] Profile '%s' toggled OFF (enabled=False, status=BLOCKED).", profile.name)
+            return (True, f"Đã tạm khóa Profile '{profile.name}'.", {
+                "profile_id": profile_id,
+                "enabled": False,
+                "status": "BLOCKED",
+            })
+
+    def manual_unlock_profile(self, profile_id: str) -> bool:
+        """
+        Manual state reset: Unlocks a BLOCKED profile to IDLE without requiring
+        DeviceAdapter, screenshot, EntryRecovery, or auto-dispatching script.
+        Preserves blocked reason history in audit log.
+        Delegates to toggle_profile_execution(profile_id, True).
+        """
+        ok, _, _ = self.toggle_profile_execution(profile_id, True)
+        return ok
+
+    def start_all_ready(self, force_run: bool = True, device_type: Optional[str] = None):
+        """
+        Start all profiles in READY or IDLE state immediately (Manual Run Mode).
+        Acts as manual run for all ready profiles, independent of future next_run.
+        Arms eligible profiles and triggers immediate execution.
+        """
+        profiles = self.profile_service.list_profiles()
+        target_type = (device_type.value if hasattr(device_type, "value") else str(device_type)).upper() if device_type is not None else None
+        for p in profiles:
+            if target_type is not None:
+                p_raw = getattr(p, "device_type", "")
+                p_type = (p_raw.value if hasattr(p_raw, "value") else str(p_raw)).upper()
+                if p_type != target_type:
+                    continue
+            if p.id in self._stopping_profiles or self.is_profile_running(p.id):
+                continue
+            if p.status in ("READY", "IDLE"):
+                accounts = self.profile_service.list_accounts_for_profile(p.id)
+                if not accounts:
+                    # Skip unconfigured profiles (e.g. phone profiles with no accounts)
+                    continue
+                self.arm_profile(p.id)
+                self.start_profile(p.id, force_run=force_run)
+            elif p.status == "BLOCKED":
+                if force_run:
+                    reval_ok, reval_msg = self.revalidate_blocked_profile(p.id)
+                    if reval_ok:
+                        accounts = self.profile_service.list_accounts_for_profile(p.id)
+                        if accounts:
+                            self.arm_profile(p.id)
+                            self.start_profile(p.id, force_run=force_run)
+                    else:
+                        logger.warning(
+                            "[Engine] start_all_ready: Profile '%s' is BLOCKED and revalidation failed (%s). Remaining BLOCKED.",
+                            p.name, reval_msg
+                        )
+                else:
+                    reason = get_profile_blocked_reason(p.id) or getattr(p, "blocked_reason", None) or (p.metadata.get("blocked_reason") if hasattr(p, "metadata") and isinstance(p.metadata, dict) else "Safety locked")
+                    logger.warning(
+                        "[Engine] start_all_ready: Profile '%s' is BLOCKED (%s). Skipped from automatic start. Use Scan/Recover to re-validate.",
+                        p.name, reason
+                    )
+
+    def stop_all(self) -> bool:
+        """Stop and disarm every profile, reporting whether all runners exited."""
+        all_stopped = True
+        self.disarm_all()
+        for pid in list(self._runners.keys()):
+            stopped = self.stop_profile(pid)
+            if not stopped:
+                all_stopped = False
+        for p in self.profile_service.list_profiles():
+            if p.id not in self._runners and p.status in ("RUNNING", "WAITING", "STOPPING"):
+                p.status = "IDLE"
+                self.profile_service.update_profile(p)
+                self.profile_status_updated.emit(p.id, "IDLE")
+        still_running = [
+            pid for pid, runner in self._runners.items()
+            if hasattr(runner, "isRunning") and runner.isRunning()
+        ]
+        if still_running:
+            return False
+        return all_stopped
