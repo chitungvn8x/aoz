@@ -77,6 +77,11 @@ class GatherFrame:
         pickle_path = os.path.join(pattern_dir, f"frame_{name}.pickle")
 
         if not os.path.exists(pattern_path):
+            pattern_path = os.path.join(pattern_dir, f"{name}.png")
+        if not os.path.exists(pickle_path):
+            pickle_path = os.path.join(pattern_dir, f"{name}.pickle")
+
+        if not os.path.exists(pattern_path):
             raise FileNotFoundError(f"Pattern not found: {pattern_path}")
         if not os.path.exists(pickle_path):
             raise FileNotFoundError(f"Pickle not found: {pickle_path}")
@@ -139,10 +144,20 @@ class GatherFrame:
         if ref_region.size == 0:
             return False, 1.0
 
-        # Template match
+        # Template match with color conversion fallback
         try:
+            ph, pw = self.ref_pattern.shape[:2]
+            if ref_region.shape[0] < ph or ref_region.shape[1] < pw:
+                ref_region = cv2.resize(ref_region, (pw, ph))
+
             result = cv2.matchTemplate(ref_region, self.ref_pattern, cv2.TM_SQDIFF_NORMED)
-            min_score = result.min()
+            min_score = float(result.min())
+            if min_score > threshold and ref_region.ndim == 3 and ref_region.shape[2] == 3:
+                conv = cv2.cvtColor(ref_region, cv2.COLOR_RGB2BGR)
+                result_c = cv2.matchTemplate(conv, self.ref_pattern, cv2.TM_SQDIFF_NORMED)
+                min_c = float(result_c.min())
+                if min_c < min_score:
+                    min_score = min_c
             return min_score <= threshold, min_score
         except Exception:
             return False, 1.0
