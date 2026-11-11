@@ -1,0 +1,25 @@
+{
+  "serial": "R58M3717TZZ",
+  "normalized_viewport": [
+    400,
+    844
+  ],
+  "events": [
+    {
+      "timestamp": "2026-11-11T14:45:32+0700",
+      "action": "swipe_blocked",
+      "executed": false,
+      "task_state": "LOCATING_BIO_BUILDING",
+      "normalized": {
+        "x1": 200,
+        "y1": 590,
+        "x2": 200,
+        "y2": 354
+      },
+      "evidence": "fail_closed_no_city_search_swipe"
+    }
+  ],
+  "executed_click_count": 0,
+  "executed_key_count": 0,
+  "safety_violations": []
+}

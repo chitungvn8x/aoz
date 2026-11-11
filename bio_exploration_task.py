@@ -13,8 +13,8 @@ Automates the daily biochemical exploration and rewards collection in Age of Ori
    - STRICT SAFETY GUARD: NEVER clicks refresh if 'Miễn phí' is absent (no gold/diamond spending).
      When free refreshes run out, selects the highest available tier (Blue > Green).
    - Dispatches exploration (btn_bio_explore) -> waits 2.0s for mining animation (title_bio_mining)
-     -> clicks btn_bio_claim_reward -> dismisses congrats popup (header_congrats_vi) with ESC.
-6. Closes panel with ESC and verifies safe recovery to MAIN_CITY.
+     -> clicks btn_bio_claim_reward -> dismisses congrats popup (header_congrats_vi).
+6. Closes the panel through a detected Close-X landmark and verifies safe recovery to MAIN_CITY.
 7. Preserves True-color BGR without color channel swapping.
 
 Adheres strictly to ADR-0005 Programmatic Application Integration Contract:
@@ -42,7 +42,6 @@ except ImportError:
     _HAS_CV2 = False
 
 from entry_recovery import EntryRecovery, EntryState
-from roi_adapter import adapt_box_pixel, adapt_box_center, get_anchor_for_frame, AnchorType
 
 
 class BioExplorationState(Enum):
@@ -72,6 +71,7 @@ class BioExplorationResult(Enum):
     EXPLORE_CLICK_FAILED = "EXPLORE_CLICK_FAILED"
     ENTRY_RECOVERY_FAILED = "ENTRY_RECOVERY_FAILED"
     SCREEN_STABILIZATION_FAILED = "SCREEN_STABILIZATION_FAILED"
+    PREMIUM_SPEND_BLOCKED = "PREMIUM_SPEND_BLOCKED"
     CANCELLED = "CANCELLED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
 
@@ -95,6 +95,7 @@ class BioExplorationErrorCode(Enum):
     ERR_MINING_POPUP_FAILED = "ERR-BE-MINING_POPUP_FAILED"
     ERR_CLAIM_REWARD_FAILED = "ERR-BE-CLAIM_REWARD_FAILED"
     ERR_CLOSE_FAILED = "ERR-BE-CLOSE_FAILED"
+    ERR_PREMIUM_SPEND_BLOCKED = "ERR-BE-PREMIUM-SPEND-BLOCKED"
     ERR_CANCELLED = "ERR-BE-CANCELLED"
     ERR_TECHNICAL_FAILURE = "ERR-BE-TECHNICAL_FAILURE"
 
@@ -128,6 +129,11 @@ _RESULT_ERROR_INFO: Dict[BioExplorationResult, Tuple[Optional[str], Optional[boo
         BioExplorationErrorCode.ERR_SCREEN_STABILIZATION_FAILED.value,
         True,
         "MANUAL_MODAL_DISMISS_AND_RETRY",
+    ),
+    BioExplorationResult.PREMIUM_SPEND_BLOCKED: (
+        BioExplorationErrorCode.ERR_PREMIUM_SPEND_BLOCKED.value,
+        False,
+        "ABORT_WITHOUT_CONFIRMING_SPEND",
     ),
     BioExplorationResult.CANCELLED: (
         BioExplorationErrorCode.ERR_CANCELLED.value,
@@ -182,6 +188,24 @@ class BioExplorationConfig:
     def __post_init__(self):
         if self.max_rounds is not None:
             self.max_exploration_rounds = self.max_rounds
+        integer_limits = {
+            "max_stabilize_attempts": self.max_stabilize_attempts,
+            "max_exploration_rounds": self.max_exploration_rounds,
+            "max_refresh_attempts": self.max_refresh_attempts,
+        }
+        for name, value in integer_limits.items():
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        for name in ("mining_animation_delay_s", "post_click_delay_s", "timeout_s"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                raise ValueError(f"{name} must be a non-negative number")
+        for name in ("threshold", "tier_threshold"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} must be a number between 0 and 1")
+        if not isinstance(self.pattern_dir, str) or not self.pattern_dir.strip():
+            raise ValueError("pattern_dir must be a non-empty string")
 
 
 @dataclass
@@ -205,7 +229,7 @@ class BioExplorationTask:
       6. EVALUATING_TIERS: inspect 3 mission slots (Purple > Blue > Green).
       7. REFRESHING_FREE: refresh missions strictly when free ('Miễn phí').
       8. DISPATCHING_EXPLORE: click explore button, wait animation, claim, dismiss popup.
-      9. CLOSING_PANEL: send ESC and verify clean return to MAIN_CITY.
+      9. CLOSING_PANEL: click a detected Close-X landmark and verify MAIN_CITY.
       10. COMPLETE: terminal outcome.
     """
 
@@ -322,7 +346,6 @@ class BioExplorationTask:
         self._error_code: Optional[str] = None
         self._recoverable: Optional[bool] = None
         self._recovery_action: Optional[str] = None
-        self._last_match_pos: Optional[Tuple[int, int]] = None
 
         # Load patterns
         self.patterns: Dict[str, PatternData] = {}
@@ -400,6 +423,10 @@ class BioExplorationTask:
             "tier_item_blue",
             "tier_item_green",
             "header_congrats_vi",
+            # Optional safety landmarks. A deployment may add either template;
+            # if detected, execution aborts without clicking the prompt.
+            "prompt_bio_diamond_spend",
+            "prompt_bio_gold_spend",
         ]
 
         for name in pattern_names:
@@ -667,37 +694,23 @@ class BioExplorationTask:
         box: Tuple[Tuple[float, float], Tuple[float, float]],
         w: int,
         h: int,
-        anchor: Optional[AnchorType] = None,
     ) -> Tuple[int, int]:
-        """Convert normalized box to pixel center, using ROI Anchor adaptation when H != 652."""
-        if h != 652:
-            anc = anchor or AnchorType.CENTER
-            return adapt_box_center(box, w, h, anchor=anc)
+        """Convert normalized box to pixel center."""
         (x1, y1), (x2, y2) = box
         cx = int(((x1 + x2) / 2.0) * w)
         cy = int(((y1 + y2) / 2.0) * h)
         return cx, cy
 
-    def _click_box(
-        self,
-        box: Tuple[Tuple[float, float], Tuple[float, float]],
-        screenshot: Optional[np.ndarray],
-        anchor: Optional[AnchorType] = None,
-    ) -> None:
-        """Click the center of a normalized box."""
-        if self.adapter is None:
-            return
-        w, h = 400, 652
-        if screenshot is not None and len(screenshot.shape) >= 2:
-            h, w = screenshot.shape[:2]
-        cx, cy = self._box_to_pixel(box, w, h, anchor=anchor)
-        if self._last_match_pos is not None:
-            mx, my = self._last_match_pos
-            if abs(mx - cx) <= 50 and abs(my - cy) <= 50:
-                cx, cy = mx, my
-            self._last_match_pos = None
+    def _click_box(self, box: Tuple[Tuple[float, float], Tuple[float, float]], screenshot: Optional[np.ndarray]) -> bool:
+        """Click a pattern-defined box only when a current screenshot establishes scale."""
+        if self.adapter is None or screenshot is None or len(screenshot.shape) < 2:
+            return False
+        h, w = screenshot.shape[:2]
+        cx, cy = self._box_to_pixel(box, w, h)
         if hasattr(self.adapter, "click"):
             self.adapter.click(cx, cy)
+            return True
+        return False
 
     def _click(self, x: int, y: int) -> None:
         """Click at specific coordinates via adapter."""
@@ -723,43 +736,45 @@ class BioExplorationTask:
             elif hasattr(self.adapter, "send_key"):
                 self.adapter.send_key("{ESC}")
 
-    def _close_exploration_panel(self) -> None:
-        """Close exploration panel using top-right close 'X' button with ESC fallback."""
-        w, h = 400, 652
+    def _close_exploration_panel(self) -> bool:
+        """Retract the panel only through a visually detected Close-X landmark.
+
+        ESC is deliberately prohibited here: after a panel transition the game may
+        already be at MAIN_CITY, where an ESC would violate the drawer retraction
+        rule. If the landmark cannot be proven, the caller fails closed.
+        """
         screenshot = self._capture()
-        if screenshot is not None and len(screenshot.shape) >= 2:
-            h, w = screenshot.shape[:2]
+        if screenshot is None or self.entry_recovery is None:
+            return False
+        if not hasattr(self.entry_recovery, "find_close_x_button"):
+            return False
+        close_btn = self.entry_recovery.find_close_x_button(screenshot)
+        if not close_btn:
+            return False
+        self.entry_recovery.click(close_btn[0], close_btn[1])
+        self.sleep_fn(0.8)
+        return True
 
-        # 1. Try finding close X via EntryRecovery first
-        closed = False
-        if self.entry_recovery is not None and screenshot is not None:
-            close_btn = self.entry_recovery.find_close_x_button(screenshot)
-            if close_btn:
-                self.entry_recovery.click(close_btn[0], close_btn[1])
-                self.sleep_fn(0.8)
-                closed = True
+    def _premium_spend_prompt_visible(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Return True for any configured gold/diamond confirmation landmark."""
+        return any(
+            self._detect_pattern(name, screenshot)[0]
+            for name in ("prompt_bio_diamond_spend", "prompt_bio_gold_spend")
+        )
 
-        if not closed:
-            # Tap close 'X' at top-right of panel
-            if h != 652:
-                self._click(int(0.89 * w), int(140 / 822 * h))
-            else:
-                self._click(int(0.875 * w), int(0.1165 * h))
-            self.sleep_fn(0.8)
-
-        # 2. Check if panel is still open; if so, send ESC
-        screenshot = self._capture()
-        has_title, _ = self._detect_pattern("title_bio_exploration", screenshot)
-        if has_title:
-            self._press_esc()
-            self.sleep_fn(0.8)
-
-        # 3. Dismiss any modal/dialog close 'X' if found
-        if self.entry_recovery is not None and screenshot is not None:
-            close_btn = self.entry_recovery.find_close_x_button(screenshot)
-            if close_btn:
-                self.entry_recovery.click(close_btn[0], close_btn[1])
-                self.sleep_fn(0.8)
+    def _abort_for_premium_spend(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Fail closed without interacting when a premium-spend prompt appears."""
+        if not self._premium_spend_prompt_visible(screenshot):
+            return False
+        self._error = "Premium currency spend prompt detected; aborted without interaction"
+        self._result = BioExplorationResult.PREMIUM_SPEND_BLOCKED
+        self._set_state(BioExplorationState.FAILED)
+        self._emit_event(
+            BioExplorationEventType.WARNING.value,
+            message=self._error,
+            error_code=BioExplorationErrorCode.ERR_PREMIUM_SPEND_BLOCKED.value,
+        )
+        return True
 
     def _match_box(
         self,
@@ -767,49 +782,17 @@ class BioExplorationTask:
         pattern: np.ndarray,
         box: Tuple[Tuple[float, float], Tuple[float, float]],
         threshold: float = 0.15,
-        anchor: Optional[AnchorType] = None,
     ) -> Tuple[bool, float]:
         """Match pattern against a cropped normalized region using TM_SQDIFF_NORMED in BGR."""
         if not _HAS_CV2 or screenshot is None or pattern is None:
             return False, 1.0
 
         h, w = screenshot.shape[:2]
-        if h != 652:
-            anc = anchor or AnchorType.CENTER
-            (rx1, ry1), (rx2, ry2) = adapt_box_pixel(box, w, h, anchor=anc)
-            # Padded neighborhood search for sub-element alignment flexibility
-            pad_x = 12
-            pad_y = 30
-            sx1 = max(0, rx1 - pad_x)
-            sy1 = max(0, ry1 - pad_y)
-            sx2 = min(w, rx2 + pad_x)
-            sy2 = min(h, ry2 + pad_y)
-            search_roi = screenshot[sy1:sy2, sx1:sx2]
-            if search_roi.shape[0] >= pattern.shape[0] and search_roi.shape[1] >= pattern.shape[1]:
-                try:
-                    res1 = cv2.matchTemplate(search_roi, pattern, cv2.TM_SQDIFF_NORMED)
-                    min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(res1)
-                    score1 = float(min_val)
-                    if score1 <= threshold:
-                        self._last_match_pos = (sx1 + min_loc[0] + pattern.shape[1] // 2, sy1 + min_loc[1] + pattern.shape[0] // 2)
-                        return True, score1
-                    if len(search_roi.shape) == 3 and search_roi.shape[2] == 3:
-                        res1_sw = cv2.matchTemplate(cv2.cvtColor(search_roi, cv2.COLOR_BGR2RGB), pattern, cv2.TM_SQDIFF_NORMED)
-                        min_val_sw, max_val_sw, min_loc_sw, max_loc_sw = cv2.minMaxLoc(res1_sw)
-                        score1_sw = float(min_val_sw)
-                        if score1_sw <= threshold or score1_sw < score1:
-                            if score1_sw <= threshold:
-                                self._last_match_pos = (sx1 + min_loc_sw[0] + pattern.shape[1] // 2, sy1 + min_loc_sw[1] + pattern.shape[0] // 2)
-                            return score1_sw <= threshold, score1_sw
-                    return False, score1
-                except Exception:
-                    pass
-        else:
-            (x1, y1), (x2, y2) = box
-            rx1 = max(0, min(int(x1 * w), w - 1))
-            ry1 = max(0, min(int(y1 * h), h - 1))
-            rx2 = max(rx1 + 1, min(int(x2 * w), w))
-            ry2 = max(ry1 + 1, min(int(y2 * h), h))
+        (x1, y1), (x2, y2) = box
+        rx1 = max(0, min(int(x1 * w), w - 1))
+        ry1 = max(0, min(int(y1 * h), h - 1))
+        rx2 = max(rx1 + 1, min(int(x2 * w), w))
+        ry2 = max(ry1 + 1, min(int(y2 * h), h))
 
         region = screenshot[ry1:ry2, rx1:rx2]
         if region.size == 0:
@@ -838,11 +821,6 @@ class BioExplorationTask:
         except Exception:
             return False, 1.0
 
-    FRAME_THRESHOLDS: Dict[str, float] = {
-        "title_bio_exploration": 0.23,
-        "btn_bio_refresh_free": 0.20,
-    }
-
     def _detect_pattern(
         self,
         name: str,
@@ -855,14 +833,8 @@ class BioExplorationTask:
         pat = self.patterns[name]
         if pat.image is None or pat.ref_box is None:
             return False, 1.0
-        if threshold is not None:
-            th = threshold
-        elif name in self.FRAME_THRESHOLDS:
-            th = self.FRAME_THRESHOLDS[name]
-        else:
-            th = self.config.threshold
-        anchor = get_anchor_for_frame(name, pat.ref_box)
-        return self._match_box(screenshot, pat.image, pat.ref_box, threshold=th, anchor=anchor)
+        th = threshold if threshold is not None else self.config.threshold
+        return self._match_box(screenshot, pat.image, pat.ref_box, threshold=th)
 
     def _find_floating_radar(
         self,
@@ -939,8 +911,7 @@ class BioExplorationTask:
 
         candidates.sort(key=lambda c: c[0])
         best_score, best_x, best_y = candidates[0]
-        scan_th = min(th, 0.18) if threshold is None else th
-        if best_score <= scan_th:
+        if best_score <= th:
             return True, best_score, (best_x, best_y)
 
         return False, best_score, None
@@ -962,18 +933,6 @@ class BioExplorationTask:
             return self.TIER_UNKNOWN, 1.0
 
         box = self.SLOT_TIER_BOXES[slot_idx]
-        h, w = screenshot.shape[:2]
-        if h != 652:
-            (ax1, ay1), (ax2, ay2) = adapt_box_pixel(box, w, h, anchor=AnchorType.CENTER)
-            box_adapted = ((ax1 / w, ay1 / h), (ax2 / w, ay2 / h))
-        else:
-            box_adapted = box
-            (x1_box, y1_box), (x2_box, y2_box) = box
-            ax1 = max(0, min(int(x1_box * w), w - 1))
-            ay1 = max(0, min(int(y1_box * h), h - 1))
-            ax2 = max(ax1 + 1, min(int(x2_box * w), w))
-            ay2 = max(ay1 + 1, min(int(y2_box * h), h))
-
         tier_patterns = [
             (self.TIER_PURPLE, "tier_item_purple"),
             (self.TIER_BLUE, "tier_item_blue"),
@@ -987,7 +946,7 @@ class BioExplorationTask:
         for tier_name, pat_name in tier_patterns:
             pat = self.patterns.get(pat_name)
             if pat is not None and pat.image is not None:
-                _, score = self._match_box(screenshot, pat.image, box_adapted, threshold=self.config.tier_threshold, anchor=AnchorType.CENTER)
+                _, score = self._match_box(screenshot, pat.image, box, threshold=self.config.tier_threshold)
                 if score < best_score:
                     best_score = score
                     best_tier = tier_name
@@ -995,9 +954,11 @@ class BioExplorationTask:
         if best_tier in (self.TIER_PURPLE, self.TIER_BLUE, self.TIER_GREEN) and best_score <= self.config.tier_threshold:
             return best_tier, best_score
 
-        # 2. Text title / badge area color analysis (above items, y: [ay1 - 0.045*652 .. ay1], x: [0.13 .. 0.70])
-        ty1 = max(0, int(ay1 - 0.045 * (652 if h == 652 else 822)))
-        ty2 = max(0, ay1)
+        # 2. Text title / badge area color analysis (above items, y: [y1_box - 0.045 .. y1_box], x: [0.13 .. 0.70])
+        h, w = screenshot.shape[:2]
+        (x1_box, y1_box), (x2_box, y2_box) = box
+        ty1 = max(0, int((y1_box - 0.045) * h))
+        ty2 = max(0, int(y1_box * h))
         tx1 = max(0, int(0.13 * w))
         tx2 = min(w, int(0.70 * w))
         text_crop = screenshot[ty1:ty2, tx1:tx2]
@@ -1018,7 +979,7 @@ class BioExplorationTask:
                     return self.TIER_GREEN, 0.15
 
         # 3. Color/Hue analysis on primary tier item box (column 1, x: 13%..24.5%)
-        crop = screenshot[ay1:ay2, ax1:ax2]
+        crop = screenshot[max(0, int(y1_box * h)):min(h, int(y2_box * h)), max(0, int(x1_box * w)):min(w, int(x2_box * w))]
         if crop.size > 0:
             hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
             sat_mask = (hsv[:, :, 1] > 50) & (hsv[:, :, 2] > 50)
@@ -1052,7 +1013,7 @@ class BioExplorationTask:
             return True
         box = self.SLOT_EXPLORE_BOXES[slot_idx]
         th = max(self.config.threshold, 0.22)
-        is_match, _ = self._match_box(screenshot, pat.image, box, threshold=th, anchor=AnchorType.CENTER)
+        is_match, _ = self._match_box(screenshot, pat.image, box, threshold=th)
         return is_match
 
     # -- Execution Orchestration --------------------------------------------
@@ -1093,7 +1054,10 @@ class BioExplorationTask:
         self._set_state(BioExplorationState.STABILIZING_SCREEN)
         self._update_progress("STABILIZING_SCREEN", "Stabilizing screen and dismissing modal banners")
 
-        ok, entry_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+        ok, entry_state = self.entry_recovery.ensure_entry_state(
+            EntryState.MAIN_CITY,
+            allow_esc=False,
+        )
         if not ok or entry_state != EntryState.MAIN_CITY:
             self._error = f"Failed to ensure MAIN_CITY entry state (current: {entry_state})"
             self._result = BioExplorationResult.ENTRY_RECOVERY_FAILED
@@ -1148,14 +1112,7 @@ class BioExplorationTask:
         panel_opened = False
         for _ in range(3):
             screenshot = self._capture()
-            has_title, score = self._detect_pattern("title_bio_exploration", screenshot)
-            if not has_title and score <= 0.23:
-                has_title = True
-            if not has_title and screenshot is not None:
-                for i in range(len(self.SLOT_EXPLORE_BOXES)):
-                    if self._is_slot_explorable(screenshot, i):
-                        has_title = True
-                        break
+            has_title, _ = self._detect_pattern("title_bio_exploration", screenshot)
             if has_title:
                 panel_opened = True
                 break
@@ -1173,7 +1130,7 @@ class BioExplorationTask:
             self._set_state(BioExplorationState.CLAIMING_REWARDS)
             self._update_progress("CLAIMING_REWARDS", "Claiming previously completed rewards")
             pat_claim = self.patterns["btn_bio_claim_reward"]
-            self._click_box(pat_claim.ref_box, screenshot, anchor=AnchorType.CENTER)
+            self._click_box(pat_claim.ref_box, screenshot)
             self.sleep_fn(self.config.post_click_delay_s)
 
             # Dismiss congrats popup if shown
@@ -1269,10 +1226,13 @@ class BioExplorationTask:
                             f"Chưa có nhóm Tím, bấm làm mới miễn phí lần {refreshes_used + 1}/{self.config.max_refresh_attempts}",
                         )
                         pat_refresh = self.patterns["btn_bio_refresh_free"]
-                        self._click_box(pat_refresh.ref_box, screenshot, anchor=AnchorType.CENTER)
+                        self._click_box(pat_refresh.ref_box, screenshot)
                         refreshes_used += 1
                         # Wait for cards flip animation to finish
                         self.sleep_fn(1.8)
+                        screenshot = self._capture()
+                        if self._abort_for_premium_spend(screenshot):
+                            return self._result
                         self._set_state(BioExplorationState.EVALUATING_TIERS)
                         continue
                     else:
@@ -1313,7 +1273,7 @@ class BioExplorationTask:
             )
 
             box_explore = self.SLOT_EXPLORE_BOXES[selected_slot]
-            self._click_box(box_explore, screenshot, anchor=AnchorType.CENTER)
+            self._click_box(box_explore, screenshot)
             self.sleep_fn(self.config.post_click_delay_s)
 
             if self._cancelled:
@@ -1322,6 +1282,8 @@ class BioExplorationTask:
 
             # Mining animation and reward claiming
             screenshot = self._capture()
+            if self._abort_for_premium_spend(screenshot):
+                return self._result
             has_mining, _ = self._detect_pattern("title_bio_mining", screenshot)
             if has_mining:
                 self.sleep_fn(self.config.mining_animation_delay_s)
@@ -1331,7 +1293,7 @@ class BioExplorationTask:
             has_claim, _ = self._detect_pattern("btn_bio_claim_reward", screenshot)
             pat_claim = self.patterns.get("btn_bio_claim_reward")
             if pat_claim is not None and (has_claim or has_mining or pat_claim.image is None):
-                self._click_box(pat_claim.ref_box, screenshot, anchor=AnchorType.CENTER)
+                self._click_box(pat_claim.ref_box, screenshot)
                 self.sleep_fn(self.config.post_click_delay_s)
 
             # Close congrats modal using ESC
@@ -1354,29 +1316,31 @@ class BioExplorationTask:
                 screenshot = self._capture()
                 has_title, _ = self._detect_pattern("title_bio_exploration", screenshot)
                 if not has_title:
-                    # Dismiss any residual overlay/modal to restore exploration panel
-                    self._press_esc()
-                    self.sleep_fn(0.8)
+                    # Do not send ESC from this ambiguous state: the panel may
+                    # already have returned to MAIN_CITY.
+                    break
 
         # 6. CLOSING PANEL & RECOVERING TO MAIN_CITY
         self._set_state(BioExplorationState.CLOSING_PANEL)
         self._update_progress("CLOSING_PANEL", "Closing exploration panel and restoring MAIN_CITY")
 
-        self._close_exploration_panel()
+        close_clicked = self._close_exploration_panel()
         self.sleep_fn(1.0)
 
-        ok, entry_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+        ok, entry_state = self.entry_recovery.ensure_entry_state(
+            EntryState.MAIN_CITY,
+            allow_esc=False,
+        )
         if not ok or entry_state != EntryState.MAIN_CITY:
-            # Fallback retry with Close X, ESC, and popup dismissal
-            self._close_exploration_panel()
-            self._press_esc()
-            self.sleep_fn(0.8)
-            if hasattr(self.entry_recovery, "dismiss_all_popups"):
-                self.entry_recovery.dismiss_all_popups(max_attempts=2)
-            ok, entry_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+            # A missing/failed Close-X landmark is terminal. Never send ESC from
+            # this ambiguous state because the panel may already have retracted.
+            self._error = (
+                "Close-X landmark was not actionable; MAIN_CITY could not be verified"
+                if not close_clicked
+                else "MAIN_CITY could not be verified after Close-X retraction"
+            )
 
         if not ok or entry_state != EntryState.MAIN_CITY:
-            self._error = "Failed to restore MAIN_CITY entry state after closing panel"
             self._result = BioExplorationResult.ENTRY_RECOVERY_FAILED
             self._set_state(BioExplorationState.FAILED)
             return self._result

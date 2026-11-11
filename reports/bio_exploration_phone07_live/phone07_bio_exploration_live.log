@@ -1,0 +1,12 @@
+[LIVE] Starting Phone 07 BioExplorationTask acceptance
+[PhoneFarmAdapter] Dang tim kiem thiet bi R58M3717TZZ tren cac port [5037, 5038]...
+[PhoneFarmAdapter] [OK] Tim thay R58M3717TZZ tren port 5037 (status: device).
+[PhoneFarmAdapter] Ket noi thanh cong R58M3717TZZ: raw=1080x2280, norm=400x844, scale=0.370370
+[LIVE] Foreground verified: mCurrentFocus=Window{9886825 u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity} | mFocusedApp=ActivityRecord{df3ce94 u0 com.camelgames.aoz.vn/com.camelgames.UnityPlayerActivity t225}
+[PROGRESS] ENTRY: Verifying initial state at MAIN_CITY
+[PROGRESS] STABILIZING_SCREEN: Stabilizing screen and dismissing modal banners
+[PROGRESS] LOCATING_BIO_BUILDING: Scanning for floating radar on Biochemical Lab
+[PROGRESS] LOCATING_BIO_BUILDING: Radar not visible; gently swiping up to reveal lower buildings
+[AUDIT] {"timestamp": "2026-11-11T14:45:32+0700", "action": "swipe_blocked", "executed": false, "task_state": "LOCATING_BIO_BUILDING", "normalized": {"x1": 200, "y1": 590, "x2": 200, "y2": 354}, "evidence": "fail_closed_no_city_search_swipe"}
+[PROGRESS] COMPLETE: No floating radar found; exploration is not available
+[LIVE] Task result: NO_EXPLORATION_AVAILABLE

@@ -21,11 +21,13 @@ from unittest.mock import MagicMock, call
 
 import numpy as np
 
-# Ensure scratch/repo root is in sys.path
+# Ensure scratch and repo roots are in sys.path
 SCRATCH_DIR = os.path.dirname(os.path.abspath(__file__))
-REPO_DIR = SCRATCH_DIR
+REPO_DIR = r"D:\Automation AI Tool\AOZ_BIOCHEMICAL"
 if SCRATCH_DIR not in sys.path:
     sys.path.insert(0, SCRATCH_DIR)
+if REPO_DIR not in sys.path:
+    sys.path.insert(0, REPO_DIR)
 
 from bio_exploration_task import (
     BioExplorationConfig,
@@ -225,7 +227,7 @@ class TestBioExplorationTask(unittest.TestCase):
                     return BioExplorationTask.TIER_PURPLE, 0.02
                 return BioExplorationTask.TIER_BLUE, 0.05
 
-        def mock_click_box(box, screen, *args, **kwargs):
+        def mock_click_box(box, screen):
             if box == task.patterns["btn_bio_refresh_free"].ref_box:
                 refresh_called[0] += 1
             task.adapter.click(100, 100)
@@ -275,7 +277,7 @@ class TestBioExplorationTask(unittest.TestCase):
                 return BioExplorationTask.TIER_BLUE, 0.02
             return BioExplorationTask.TIER_GREEN, 0.04
 
-        def mock_click_box(box, screen, *args, **kwargs):
+        def mock_click_box(box, screen):
             clicked_boxes.append(box)
 
         task._detect_slot_tier = MagicMock(side_effect=mock_detect_tier)
@@ -502,7 +504,7 @@ class TestBioExplorationTask(unittest.TestCase):
                 return BioExplorationTask.TIER_BLUE, 0.05
             return BioExplorationTask.TIER_GREEN, 0.05
 
-        def mock_click_box(box, screen, *args, **kwargs):
+        def mock_click_box(box, screen):
             if box == task.patterns["btn_bio_refresh_free"].ref_box:
                 refresh_clicks[0] += 1
 
@@ -517,6 +519,65 @@ class TestBioExplorationTask(unittest.TestCase):
         # Exactly 3 refreshes must be used!
         self.assertEqual(refresh_clicks[0], 3)
         self.assertTrue(task.last_result().success)
+
+    def test_premium_spend_prompt_aborts_without_prompt_interaction(self):
+        """A diamond prompt is terminal and is never confirmed or dismissed."""
+        task = BioExplorationTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+
+        def mock_detect_pattern(name, screen, threshold=None):
+            visible = {
+                "icon_bio_radar_floating",
+                "title_bio_exploration",
+                "title_bio_mining",
+                "prompt_bio_diamond_spend",
+            }
+            return (name in visible, 0.05 if name in visible else 1.0)
+
+        task._detect_pattern = MagicMock(side_effect=mock_detect_pattern)
+        task._is_slot_explorable = MagicMock(return_value=True)
+        task._detect_slot_tier = MagicMock(
+            return_value=(BioExplorationTask.TIER_PURPLE, 0.02)
+        )
+
+        result = task.run()
+
+        self.assertEqual(result, BioExplorationResult.PREMIUM_SPEND_BLOCKED)
+        self.assertEqual(
+            task.last_result().error_code,
+            BioExplorationErrorCode.ERR_PREMIUM_SPEND_BLOCKED.value,
+        )
+        # Only the radar and selected free exploration action were clicked.
+        self.assertEqual(len(self.adapter.clicks), 2)
+        self.mock_recovery.press_esc.assert_not_called()
+
+    def test_panel_retraction_uses_close_landmark_without_esc(self):
+        """Drawer retraction uses the detected Close-X and never a blind coordinate/ESC."""
+        task = BioExplorationTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+        self.mock_recovery.find_close_x_button.return_value = (351, 77)
+
+        self.assertTrue(task._close_exploration_panel())
+
+        self.mock_recovery.find_close_x_button.assert_called_once_with(self.dummy_screen)
+        self.mock_recovery.click.assert_called_once_with(351, 77)
+        self.mock_recovery.press_esc.assert_not_called()
+        self.assertEqual(self.adapter.clicks, [])
+
+    def test_config_rejects_unsafe_values(self):
+        """Strong configuration validation rejects negative limits and invalid thresholds."""
+        with self.assertRaises(ValueError):
+            BioExplorationConfig(max_refresh_attempts=-1)
+        with self.assertRaises(ValueError):
+            BioExplorationConfig(threshold=1.01)
 
 
 if __name__ == "__main__":
