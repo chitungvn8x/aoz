@@ -40,6 +40,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from roi_adapter import adapt_box_center, adapt_box_pixel, get_anchor_for_frame
+
 try:
     from entry_recovery import EntryRecovery, EntryState
 except ImportError:
@@ -84,6 +86,7 @@ class AllianceTechState(Enum):
     DONATION_DETAIL_MODAL = "DONATION_DETAIL_MODAL"
     QUICK_DONATE_POPUP_SHOWN = "QUICK_DONATE_POPUP_SHOWN"
     COOLDOWN_POPUP_SHOWN = "COOLDOWN_POPUP_SHOWN"
+    DIAMOND_PROMPT_SHOWN = "DIAMOND_PROMPT_SHOWN"
     EXIT_RECOVERY = "EXIT_RECOVERY"
     COMPLETE = "COMPLETE"
     FAILED = "FAILED"
@@ -101,6 +104,7 @@ class AllianceTechResult(Enum):
     TECH_SCREEN_LOAD_FAILED = "TECH_SCREEN_LOAD_FAILED"
     DONATION_TARGET_NOT_FOUND = "DONATION_TARGET_NOT_FOUND"
     DETAIL_MODAL_LOAD_FAILED = "DETAIL_MODAL_LOAD_FAILED"
+    DIAMOND_PROMPT_ABORTED = "DIAMOND_PROMPT_ABORTED"
     EXIT_RECOVERY_FAILED = "EXIT_RECOVERY_FAILED"
     CANCELLED = "CANCELLED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
@@ -123,6 +127,7 @@ class AllianceTechErrorCode(Enum):
     ERR_TECH_SCREEN = "ERR-TECH_SCREEN"
     ERR_TARGET_NOT_FOUND = "ERR-TARGET_NOT_FOUND"
     ERR_DETAIL_MODAL = "ERR-DETAIL_MODAL"
+    ERR_DIAMOND_PROMPT = "ERR-DIAMOND-PROMPT"
     ERR_EXIT_FAILED = "ERR-EXIT_FAILED"
     ERR_CANCELLED = "ERR-CANCELLED"
     ERR_TECHNICAL = "ERR-TECHNICAL"
@@ -162,6 +167,11 @@ _RESULT_ERROR_INFO: Dict[AllianceTechResult, Tuple[Optional[str], Optional[bool]
         True,
         "ESC_AND_RETRY",
     ),
+    AllianceTechResult.DIAMOND_PROMPT_ABORTED: (
+        AllianceTechErrorCode.ERR_DIAMOND_PROMPT.value,
+        False,
+        "ABORT_PAID_DONATION",
+    ),
     AllianceTechResult.EXIT_RECOVERY_FAILED: (
         AllianceTechErrorCode.ERR_EXIT_FAILED.value,
         True,
@@ -180,17 +190,18 @@ _RESULT_ERROR_INFO: Dict[AllianceTechResult, Tuple[Optional[str], Optional[bool]
 }
 
 DEFAULT_THRESHOLDS: Dict[str, float] = {
-    "slot_alliance_donation": 0.80,
+    "slot_alliance_donation": 0.60,
     "badge_donation_zero_chances": 0.82,
-    "header_alliance_tech": 0.80,
-    "icon_tech_recommended_star": 0.80,
+    "header_alliance_tech": 0.30,
+    "icon_tech_recommended_star": 0.65,
     "top_item_donation_tech": 0.78,
-    "header_tech_donation_detail": 0.80,
-    "btn_alliance_donate_blue": 0.80,
-    "btn_quick_donate_confirm_green": 0.80,
+    "header_tech_donation_detail": 0.49,
+    "btn_alliance_donate_blue": 0.50,
+    "btn_quick_donate_confirm_green": 0.55,
     "popup_tech_cooldown_reset": 0.80,
-    "frame_quick_menu_arrow": 0.75,
-    "frame_main_city_island": 0.75,
+    "popup_diamond_donation": 0.80,
+    "frame_quick_menu_arrow": 0.60,
+    "frame_main_city_island": 0.60,
 }
 
 
@@ -311,48 +322,61 @@ class AllianceTechTemplate:
         if ih > sh or iw > sw:
             return False, 0.0, None, None
 
+        def _match_region(region):
+            res = cv2.matchTemplate(region, self.image, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            best_s = float(max_val)
+            best_l = max_loc
+            if region.ndim == 3 and region.shape[2] == 3 and best_s < th:
+                conv = cv2.cvtColor(region, cv2.COLOR_RGB2BGR)
+                res_c = cv2.matchTemplate(conv, self.image, cv2.TM_CCOEFF_NORMED)
+                _, max_c, _, max_lc = cv2.minMaxLoc(res_c)
+                if float(max_c) > best_s:
+                    best_s = float(max_c)
+                    best_l = max_lc
+            return best_s, best_l
+
         # 1. Bounded ROI search if ref_box is defined and requested
         if search_roi and self.ref_box is not None:
-            rx1 = max(0, int(self.ref_box[0][0] * sw) - 15)
-            ry1 = max(0, int(self.ref_box[0][1] * sh) - 15)
-            rx2 = min(sw, int(self.ref_box[1][0] * sw) + 15)
-            ry2 = min(sh, int(self.ref_box[1][1] * sh) + 15)
+            anchor = get_anchor_for_frame(self.name, self.ref_box)
+            ((ref_x1, ref_y1), (ref_x2, ref_y2)) = adapt_box_pixel(
+                self.ref_box, sw, sh, anchor=anchor
+            )
+            # Phone aspect ratios can move drawer/modal content a few dozen
+            # pixels relative to the legacy 400x652 reference. Keep matching
+            # bounded to the intended control while tolerating that shift.
+            rx1 = max(0, ref_x1 - 75)
+            ry1 = max(0, ref_y1 - 75)
+            rx2 = min(sw, ref_x2 + 75)
+            ry2 = min(sh, ref_y2 + 75)
 
             roi = screenshot[ry1:ry2, rx1:rx2]
             if roi.shape[0] >= ih and roi.shape[1] >= iw:
                 try:
-                    res = cv2.matchTemplate(roi, self.image, cv2.TM_CCOEFF_NORMED)
-                    _, max_val, _, max_loc = cv2.minMaxLoc(res)
-                    if max_val >= th:
-                        mx = rx1 + max_loc[0]
-                        my = ry1 + max_loc[1]
+                    score, loc = _match_region(roi)
+                    if score >= th:
+                        mx = rx1 + loc[0]
+                        my = ry1 + loc[1]
                         box = (mx, my, mx + iw, my + ih)
-                        # Center: if click_box present, calculate from click_box, else box center
-                        if self.click_box:
-                            cx = int((self.click_box[0][0] + self.click_box[1][0]) / 2 * sw)
-                            cy = int((self.click_box[0][1] + self.click_box[1][1]) / 2 * sh)
-                        else:
-                            cx = mx + iw // 2
-                            cy = my + ih // 2
-                        return True, float(max_val), (cx, cy), box
+                        # Click the pixels that actually matched. This avoids a
+                        # stale reference-box center becoming a blind click on
+                        # tall physical-phone viewports.
+                        cx = mx + iw // 2
+                        cy = my + ih // 2
+                        return True, score, (cx, cy), box
                 except Exception:
                     pass
 
         # 2. Full-screen search fallback
         try:
-            res = cv2.matchTemplate(screenshot, self.image, cv2.TM_CCOEFF_NORMED)
-            _, max_val, _, max_loc = cv2.minMaxLoc(res)
-            if max_val >= th:
-                mx, my = max_loc
+            score, loc = _match_region(screenshot)
+            if score >= th:
+                mx, my = loc
                 box = (mx, my, mx + iw, my + ih)
-                if self.click_box:
-                    cx = int((self.click_box[0][0] + self.click_box[1][0]) / 2 * sw)
-                    cy = int((self.click_box[0][1] + self.click_box[1][1]) / 2 * sh)
-                else:
-                    cx = mx + iw // 2
-                    cy = my + ih // 2
-                return True, float(max_val), (cx, cy), box
-            return False, float(max_val), None, None
+                cx = mx + iw // 2
+                cy = my + ih // 2
+                return True, score, (cx, cy), box
+            return False, score, None, None
         except Exception:
             return False, 0.0, None, None
 
@@ -409,6 +433,7 @@ class AllianceTechTask:
         "DONATION_DETAIL_MODAL": 70.0,
         "QUICK_DONATE_POPUP_SHOWN": 80.0,
         "COOLDOWN_POPUP_SHOWN": 85.0,
+        "DIAMOND_PROMPT_SHOWN": 85.0,
         "EXIT_RECOVERY": 90.0,
         "COMPLETE": 100.0,
     }
@@ -481,6 +506,7 @@ class AllianceTechTask:
             "btn_alliance_donate_blue",
             "btn_quick_donate_confirm_green",
             "popup_tech_cooldown_reset",
+            "popup_diamond_donation",
             "frame_quick_menu_arrow",
             "frame_main_city_island",
         ]
@@ -748,6 +774,16 @@ class AllianceTechTask:
             self.entry_recovery.click(x, y)
 
     def _press_esc(self) -> None:
+        # Drawer retraction rule: ESC is forbidden while the task is at MAIN_CITY.
+        # Main-city panels are closed only through detected UI landmarks.
+        if self._state in (
+            AllianceTechState.ENTRY,
+            AllianceTechState.MAIN_CITY,
+            AllianceTechState.QUICK_MENU_OPEN,
+            AllianceTechState.COMPLETE,
+            AllianceTechState.FAILED,
+        ):
+            return
         if self.entry_recovery is not None and hasattr(self.entry_recovery, "press_esc"):
             self.entry_recovery.press_esc()
         elif self.adapter is not None:
@@ -773,30 +809,31 @@ class AllianceTechTask:
 
     # Domain Action Methods
     def _open_quick_menu(self) -> bool:
-        """Locate and click quick menu arrow to expand left drawer."""
-        for attempt in range(3):
+        """Locate and click the quick-menu landmark; fail closed if absent."""
+        for _ in range(2):
             screenshot = self._capture_screenshot()
-            matched, score, center, _ = self._detect_template("frame_quick_menu_arrow", screenshot)
+            matched, _, center, _ = self._detect_template("frame_quick_menu_arrow", screenshot)
             if matched and center:
                 self._click(center[0], center[1])
+                self.sleep_fn(1.2)
                 return True
             self.sleep_fn(0.4)
         return False
 
-    def _close_quick_menu(self) -> None:
-        """Click island icon to close left drawer panel."""
+    def _close_quick_menu(self) -> bool:
+        """Retract the drawer only through the detected island landmark."""
         screenshot = self._capture_screenshot()
-        matched, score, center, _ = self._detect_template("frame_main_city_island", screenshot)
+        matched, _, center, _ = self._detect_template("frame_main_city_island", screenshot)
         if matched and center:
             self._click(center[0], center[1])
-        else:
-            # Fallback anchor from frame_main_city_island click box (bottom-left)
-            sh, sw = (652, 400)
-            if screenshot is not None:
-                sh, sw = screenshot.shape[:2]
-            cx = int(0.10 * sw)
-            cy = int(0.95 * sh)
-            self._click(cx, cy)
+            self.sleep_fn(1.5)
+            return True
+        self._emit_event(
+            AllianceTechEventType.WARNING.value,
+            message="Drawer landmark not detected; retraction skipped fail-closed",
+            operation="DRAWER_RETRACTION",
+        )
+        return False
 
     def _check_chances_remaining(self, screenshot: Optional[np.ndarray]) -> int:
         """Check if zero donation chances badge is present."""
@@ -839,6 +876,21 @@ class AllianceTechTask:
 
     def _dismiss_cooldown_popup(self) -> None:
         """Strictly dismiss cooldown popup via ESC to protect Gold."""
+        self._press_esc()
+
+    def _diamond_prompt_visible(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Return whether a paid diamond-donation confirmation is visible."""
+        matched, _, _, _ = self._detect_template("popup_diamond_donation", screenshot)
+        return matched
+
+    def _abort_diamond_prompt(self) -> None:
+        """Dismiss a paid prompt without confirming it."""
+        self._set_state(AllianceTechState.DIAMOND_PROMPT_SHOWN)
+        self._error = "Diamond donation prompt detected; paid donation aborted"
+        self._report_progress(
+            "DIAMOND_PROMPT_SHOWN",
+            "Diamond donation prompt detected; aborting without confirmation",
+        )
         self._press_esc()
 
     def _close_donation_detail(self) -> None:
@@ -942,7 +994,11 @@ class AllianceTechTask:
             chances = self._check_chances_remaining(screenshot)
             if chances == 0:
                 self._report_progress("QUICK_MENU_OPEN", "0 donation chances remaining; closing panel")
-                self._close_quick_menu()
+                if not self._close_quick_menu():
+                    self._set_state(AllianceTechState.FAILED)
+                    self._error = "Failed to retract drawer through island landmark"
+                    self._result = AllianceTechResult.EXIT_RECOVERY_FAILED
+                    return self._result
                 self.sleep_fn(0.5)
                 self._set_state(AllianceTechState.COMPLETE)
                 self._result = AllianceTechResult.NO_CHANCES_REMAINING
@@ -1055,8 +1111,15 @@ class AllianceTechTask:
 
                 sc = self._capture_screenshot()
 
+                # Absolute paid-currency guard. Never interact with a donate
+                # control while a diamond confirmation is present.
+                if self._diamond_prompt_visible(sc):
+                    self._abort_diamond_prompt()
+                    self._result = AllianceTechResult.DIAMOND_PROMPT_ABORTED
+                    return self._result
+
                 # Priority A: Check for Quick Donate popup (green confirm button)
-                quick_found, _, q_center, _ = self._detect_template("btn_quick_donate_confirm_green", sc)
+                quick_found, _, q_center, _ = self._detect_template("btn_quick_donate_confirm_green", sc, threshold=0.55)
                 if quick_found:
                     self._set_state(AllianceTechState.QUICK_DONATE_POPUP_SHOWN)
                     self._report_progress("QUICK_DONATE_POPUP_SHOWN", "Quick donate 12x popup detected")
@@ -1068,7 +1131,7 @@ class AllianceTechTask:
                     break
 
                 # Priority B: Check for Cooldown Reset popup
-                cd_found, _, _, _ = self._detect_template("popup_tech_cooldown_reset", sc)
+                cd_found, _, _, _ = self._detect_template("popup_tech_cooldown_reset", sc, threshold=0.72)
                 if cd_found:
                     self._set_state(AllianceTechState.COOLDOWN_POPUP_SHOWN)
                     self._report_progress("COOLDOWN_POPUP_SHOWN", "Cooldown popup detected; dismissing via ESC")
@@ -1077,43 +1140,56 @@ class AllianceTechTask:
                     self.sleep_fn(0.5)
                     break
 
-                # Priority C: Click Blue Donate Button
-                blue_found, _, b_center, _ = self._detect_template("btn_alliance_donate_blue", sc)
-                if blue_found and b_center:
-                    self._click(b_center[0], b_center[1])
-                    self._chances_donated += 1
+                # Priority C: click only a positively matched free-donate control.
+                blue_found, _, b_center, _ = self._detect_template("btn_alliance_donate_blue", sc, threshold=0.50)
+                if not (blue_found and b_center):
+                    self._emit_event(
+                        AllianceTechEventType.WARNING.value,
+                        message="Free donation button not detected; donation loop stopped fail-closed",
+                        operation="DONATION_DETAIL_MODAL",
+                    )
+                    break
+
+                self._report_progress("DONATION_DETAIL_MODAL", f"Executing donation click {click_idx + 1}/{self.config.max_individual_donations}")
+                self._click(b_center[0], b_center[1])
+                self._chances_donated += 1
+                self.sleep_fn(0.8)
+
+                # Post-click verification for immediate popups triggered by this click
+                post_sc = self._capture_screenshot()
+
+                # A diamond prompt can appear only after a free-donate attempt.
+                # The attempted click did not donate, so correct the metric and abort.
+                if self._diamond_prompt_visible(post_sc):
+                    self._chances_donated -= 1
+                    self._abort_diamond_prompt()
+                    self._result = AllianceTechResult.DIAMOND_PROMPT_ABORTED
+                    return self._result
+
+                # Immediate cooldown check (strict gold protection)
+                cd_post, _, _, _ = self._detect_template("popup_tech_cooldown_reset", post_sc, threshold=0.72)
+                if cd_post:
+                    self._set_state(AllianceTechState.COOLDOWN_POPUP_SHOWN)
+                    self._report_progress(
+                        "COOLDOWN_POPUP_SHOWN", "Cooldown popup detected post-click; dismissing via ESC"
+                    )
+                    self._cooldown_reached = True
+                    self._dismiss_cooldown_popup()
                     self.sleep_fn(0.5)
+                    break
 
-                    # Post-click verification for immediate popups
-                    post_sc = self._capture_screenshot()
-
-                    # Immediate cooldown check (strict gold protection)
-                    cd_post, _, _, _ = self._detect_template("popup_tech_cooldown_reset", post_sc)
-                    if cd_post:
-                        self._set_state(AllianceTechState.COOLDOWN_POPUP_SHOWN)
-                        self._report_progress(
-                            "COOLDOWN_POPUP_SHOWN", "Cooldown popup detected post-click; dismissing via ESC"
-                        )
-                        self._cooldown_reached = True
-                        self._dismiss_cooldown_popup()
-                        self.sleep_fn(0.5)
-                        break
-
-                    # Immediate quick donate check
-                    q_post, _, qp_center, _ = self._detect_template("btn_quick_donate_confirm_green", post_sc)
-                    if q_post:
-                        self._set_state(AllianceTechState.QUICK_DONATE_POPUP_SHOWN)
-                        self._report_progress(
-                            "QUICK_DONATE_POPUP_SHOWN", "Quick donate popup detected post-click"
-                        )
-                        if self.config.accept_quick_donate and qp_center:
-                            self._click(qp_center[0], qp_center[1])
-                            self._quick_donate_accepted = True
-                            self._chances_donated += 12
-                            self.sleep_fn(0.8)
-                        break
-                else:
-                    # Blue donate button is not found/disabled
+                # Immediate quick donate check
+                q_post, _, qp_center, _ = self._detect_template("btn_quick_donate_confirm_green", post_sc, threshold=0.55)
+                if q_post:
+                    self._set_state(AllianceTechState.QUICK_DONATE_POPUP_SHOWN)
+                    self._report_progress(
+                        "QUICK_DONATE_POPUP_SHOWN", "Quick donate popup detected post-click"
+                    )
+                    if self.config.accept_quick_donate and qp_center:
+                        self._click(qp_center[0], qp_center[1])
+                        self._quick_donate_accepted = True
+                        self._chances_donated += 12
+                        self.sleep_fn(0.8)
                     break
 
             # Step 7: Exit Recovery
@@ -1129,7 +1205,11 @@ class AllianceTechTask:
             self.sleep_fn(0.5)
 
             # 3. Close drawer panel via island icon
-            self._close_quick_menu()
+            if not self._close_quick_menu():
+                self._set_state(AllianceTechState.FAILED)
+                self._error = "Failed to retract drawer through island landmark"
+                self._result = AllianceTechResult.EXIT_RECOVERY_FAILED
+                return self._result
             self.sleep_fn(0.8)
 
             # 4. Verify clean MAIN_CITY return

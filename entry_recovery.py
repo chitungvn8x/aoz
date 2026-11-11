@@ -29,6 +29,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from roi_adapter import adapt_box_pixel, get_anchor_for_frame
+
 
 class EntryState(Enum):
     """Entry states supported across AOZ tasks."""
@@ -72,10 +74,12 @@ class SimpleFrame:
             return False, 1.0
 
         h, w = screenshot.shape[:2]
-        ref_x1 = max(0, min(int(self.ref_box[0][0] * w), w - 1))
-        ref_y1 = max(0, min(int(self.ref_box[0][1] * h), h - 1))
-        ref_x2 = max(ref_x1 + 1, min(int(self.ref_box[1][0] * w), w))
-        ref_y2 = max(ref_y1 + 1, min(int(self.ref_box[1][1] * h), h))
+        ((ref_x1, ref_y1), (ref_x2, ref_y2)) = adapt_box_pixel(
+            self.ref_box,
+            w,
+            h,
+            anchor=get_anchor_for_frame(f"frame_{self.name}", self.ref_box),
+        )
 
         region = screenshot[ref_y1:ref_y2, ref_x1:ref_x2]
         if region.shape[0] != self.pattern.shape[0] or region.shape[1] != self.pattern.shape[1]:
@@ -107,7 +111,7 @@ class EntryRecovery:
         # Load entry landmarks
         gather_dir = os.path.join(pattern_dir, "Gather")
         self.frames: Dict[str, SimpleFrame] = {}
-        for name in ["world_map_ready", "world_map_castle", "main_city_map_menu"]:
+        for name in ["world_map_ready", "world_map_castle", "main_city_map_menu", "main_city_island"]:
             try:
                 self.frames[name] = SimpleFrame(name, pattern_dir=gather_dir)
             except Exception as e:
@@ -196,6 +200,15 @@ class EntryRecovery:
             city_det, city_score = city_frame.detect(screenshot)
             if city_det:
                 return EntryState.MAIN_CITY, city_score
+
+        # Physical phones use a taller normalized viewport than the legacy
+        # 400x652 captures.  The anchored bottom-left island remains a stable,
+        # bounded Main City landmark even when the small map-menu crop changes.
+        island_frame = self.frames.get("main_city_island")
+        if island_frame is not None:
+            island_det, island_score = island_frame.detect(screenshot, threshold=0.65)
+            if island_det:
+                return EntryState.MAIN_CITY, island_score
 
         return EntryState.UNKNOWN, 1.0
 
