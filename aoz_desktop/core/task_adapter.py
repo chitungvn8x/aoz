@@ -10,6 +10,8 @@ from __future__ import annotations
 import time
 import threading
 import logging
+import importlib
+import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
@@ -17,6 +19,65 @@ from typing import Any, Callable, Dict, List, Optional
 from aoz_desktop.core.task_registry import TaskRegistry, normalize_task_key
 
 logger = logging.getLogger(__name__)
+
+
+GATHER_RESOURCE_MAP: Dict[str, str] = {
+    "food": "farmstead",
+    "oil": "oil_field",
+    "iron": "steel_mill",
+    "mineral": "mineral_mine",
+    "farmstead": "farmstead",
+    "oil_field": "oil_field",
+    "steel_mill": "steel_mill",
+    "mineral_mine": "mineral_mine",
+}
+
+ADR0005_CONFIG_MAPPING: Dict[str, tuple[str, str]] = {
+    "city_harvest_task": ("city_harvest_task", "CityHarvestConfig"),
+    "alliance_tech_task": ("alliance_tech_task", "AllianceTechConfig"),
+    "alliance_help_task": ("alliance_help_task", "AllianceHelpConfig"),
+    "daily_login_task": ("daily_login_task", "DailyLoginConfig"),
+    "commander_skill_task": ("commander_skill_task", "CommanderSkillConfig"),
+    "wounded_healing_task": ("wounded_healing_task", "WoundedHealingConfig"),
+    "officer_recruit_task": ("officer_recruit_task", "OfficerRecruitConfig"),
+    "bio_exploration_task": ("bio_exploration_task", "BioExplorationConfig"),
+}
+
+
+def _build_dataclass_config(config_cls: Any, cfg: Dict[str, Any]) -> Any:
+    """Build a typed config from the fields owned by its dataclass."""
+    if not dataclasses.is_dataclass(config_cls):
+        return None
+
+    valid_kwargs: Dict[str, Any] = {}
+    for item in dataclasses.fields(config_cls):
+        if item.name not in cfg:
+            continue
+        value = cfg[item.name]
+        if value is None:
+            if item.default is None or "Optional" in str(item.type):
+                valid_kwargs[item.name] = None
+            continue
+
+        type_name = str(item.type)
+        default = item.default if item.default is not dataclasses.MISSING else None
+        if item.type is bool or isinstance(default, bool) or type_name in ("bool", "Optional[bool]"):
+            value = value.strip().lower() in ("true", "1", "yes") if isinstance(value, str) else bool(value)
+        elif item.type is int or (isinstance(default, int) and not isinstance(default, bool)) or type_name in ("int", "Optional[int]"):
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                pass
+        elif item.type is float or isinstance(default, float) or type_name in ("float", "Optional[float]"):
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                pass
+        elif item.type is str or isinstance(default, str) or type_name in ("str", "Optional[str]"):
+            value = str(value)
+        valid_kwargs[item.name] = value
+
+    return config_cls(**valid_kwargs)
 
 
 class StandardTaskLifecycle(str, Enum):
@@ -57,6 +118,8 @@ class UnifiedTaskAdapter:
     - config_schema() -> dict
     - on_event callbacks
     """
+
+    GATHER_RESOURCE_MAP = GATHER_RESOURCE_MAP
 
     def __init__(
         self,
@@ -168,6 +231,19 @@ class UnifiedTaskAdapter:
         if config_dict:
             merged_config.update(config_dict)
 
+        if merged_config.get("enabled") is False:
+            result = TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=True,
+                status="SKIPPED_DISABLED",
+                result_type="SKIPPED_DISABLED",
+                summary=f"{self.canonical_key} is disabled",
+                elapsed_seconds=time.time() - self._start_time,
+            )
+            self._last_result = result
+            self.lifecycle_state = StandardTaskLifecycle.COMPLETED
+            return result
+
         result: TaskExecutionResult
         try:
             result = self._dispatch_execution(merged_config)
@@ -208,6 +284,9 @@ class UnifiedTaskAdapter:
         elif self.canonical_key == "quest_task":
             return self._run_quest_task(cfg)
 
+        elif self.canonical_key == "army_task":
+            return self._run_army_task(cfg)
+
         # 5. ADR-0005 Standard Tasks
         else:
             return self._run_adr0005_standard_task(cfg)
@@ -217,12 +296,24 @@ class UnifiedTaskAdapter:
         import gather_task as gt_mod
         from gather_task import GatherTask, GatherConfig, GatherResult
 
+        raw_resource = cfg.get("resource_type", "food")
+        resource_type = GATHER_RESOURCE_MAP.get(
+            str(raw_resource).lower(), str(raw_resource).lower()
+        )
+        fleet_count = cfg.get("fleet_count", 3)
         g_cfg = GatherConfig(
-            resource_type=cfg.get("resource_type", "food"),
+            resource_type=resource_type,
             max_scan_passes=cfg.get("max_scan_passes", 2),
             min_level=cfg.get("min_level", 1),
             max_level=cfg.get("max_level", 6),
-            fleet_count=cfg.get("fleet_count", 3),
+            fleet_count=fleet_count,
+            max_dispatches=(fleet_count if fleet_count is not None else cfg.get("max_dispatches", 0)),
+            poll_interval=cfg.get("poll_interval", 0.5),
+            transition_timeout=cfg.get("transition_timeout", 10.0),
+            screenshot_dir=cfg.get("screenshot_dir"),
+            use_preset=cfg.get("use_preset", True),
+            override_preset=cfg.get("override_preset", True),
+            estimated_gather_time=cfg.get("estimated_gather_time", ""),
         )
         self._task_instance = GatherTask(self.device_adapter, g_cfg)
         
@@ -249,7 +340,7 @@ class UnifiedTaskAdapter:
             summary=f"Gather completed with result: {res_str}",
             elapsed_seconds=elapsed,
             next_wake_at=next_wake_at,
-            telemetry={"travel_seconds": travel_sec},
+            telemetry={"travel_seconds": travel_sec, "resource_type": resource_type},
         )
 
     def _run_monster_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
@@ -259,6 +350,22 @@ class UnifiedTaskAdapter:
         m_cfg = MonsterConfig(
             configured_level=int(cfg.get("configured_level", 15)),
         )
+        from entry_recovery import EntryRecovery, EntryState
+        entry_ok, _ = EntryRecovery(self.device_adapter).ensure_entry_state(
+            target_state=EntryState.WORLD_MAP_READY,
+            max_attempts=3,
+            allow_esc=True,
+            allow_task_esc_fallback=True,
+        )
+        if not entry_ok:
+            return TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=False,
+                status="FAILED",
+                result_type="ENTRY_FAILED",
+                summary="Could not reach WORLD_MAP_READY",
+                elapsed_seconds=time.time() - self._start_time,
+            )
         self._task_instance = MonsterTask(self.device_adapter, m_cfg)
         raw_res = self._task_instance.run()
         elapsed = time.time() - self._start_time
@@ -274,6 +381,27 @@ class UnifiedTaskAdapter:
             summary=f"Monster attack result: {res_str}",
             elapsed_seconds=elapsed,
         )
+
+    def _run_army_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
+        """Run ArmyTask with its required typed config and initialize phase."""
+        from army_task import ArmyTask, ArmyConfig
+
+        army_cfg = _build_dataclass_config(ArmyConfig, cfg)
+        self._task_instance = ArmyTask(self.device_adapter, army_cfg)
+        if hasattr(self._task_instance, "initialize") and not self._task_instance.initialize():
+            return TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=False,
+                status="FAILED",
+                result_type="INITIALIZE_FAILED",
+                summary="ArmyTask initialization failed",
+                elapsed_seconds=time.time() - self._start_time,
+            )
+        raw_res = self._task_instance.run(
+            target_level=army_cfg.target_level,
+            troop_slot=army_cfg.troop_slot,
+        )
+        return self._coerce_task_result(raw_res)
 
     def _run_read_email_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run ReadEmailTask."""
@@ -326,17 +454,30 @@ class UnifiedTaskAdapter:
     def _run_adr0005_standard_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run fully standardized ADR-0005 task."""
         from aoz_desktop.core.task_registry import TASK_CLASS_MAPPING
-        import importlib
 
         mod_name, cls_name = TASK_CLASS_MAPPING[self.canonical_key]
         mod = importlib.import_module(mod_name)
+        mod = importlib.reload(mod)
         cls_obj = getattr(mod, cls_name)
 
-        # Instantiate task
-        try:
-            self._task_instance = cls_obj(self.device_adapter)
-        except Exception:
-            self._task_instance = cls_obj(self.device_adapter, **cfg)
+        config_module_name, config_cls_name = ADR0005_CONFIG_MAPPING[self.canonical_key]
+        config_module = importlib.import_module(config_module_name)
+        config_cls = getattr(config_module, config_cls_name)
+        task_cfg = _build_dataclass_config(config_cls, cfg)
+
+        self._task_instance = cls_obj(self.device_adapter, task_cfg)
+
+        if hasattr(self._task_instance, "initialize"):
+            initialized = self._task_instance.initialize()
+            if initialized is False:
+                return TaskExecutionResult(
+                    task_key=self.canonical_key,
+                    success=False,
+                    status="FAILED",
+                    result_type="INITIALIZE_FAILED",
+                    summary=f"{self.canonical_key} initialization failed",
+                    elapsed_seconds=time.time() - self._start_time,
+                )
 
         raw_res = None
         if hasattr(self._task_instance, "run"):
@@ -344,7 +485,37 @@ class UnifiedTaskAdapter:
         elif hasattr(self._task_instance, "execute_request"):
             raw_res = self._task_instance.execute_request(cfg)
 
+        return self._coerce_task_result(raw_res)
+
+    def _coerce_task_result(self, raw_res: Any) -> TaskExecutionResult:
+        """Normalize dict, dataclass, enum, and boolean task results."""
         elapsed = time.time() - self._start_time
+
+        if isinstance(raw_res, dict):
+            success = bool(raw_res.get("success", False))
+            result_type = raw_res.get("result_type", "SUCCESS" if success else "FAILED")
+            return TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=success,
+                status="COMPLETED" if success else "FAILED",
+                result_type=str(getattr(result_type, "value", result_type)),
+                summary=str(raw_res.get("summary", f"{self.canonical_key} executed")),
+                elapsed_seconds=elapsed,
+                error_code=raw_res.get("error_code"),
+            )
+
+        if raw_res is not None and hasattr(raw_res, "success"):
+            success = bool(getattr(raw_res, "success"))
+            result_type = getattr(raw_res, "result_type", "SUCCESS" if success else "FAILED")
+            return TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=success,
+                status="COMPLETED" if success else "FAILED",
+                result_type=str(getattr(result_type, "value", result_type)),
+                summary=str(getattr(raw_res, "summary", f"{self.canonical_key} executed")),
+                elapsed_seconds=elapsed,
+                error_code=getattr(raw_res, "error_code", None),
+            )
 
         # Extract structured result
         if hasattr(self._task_instance, "last_result"):

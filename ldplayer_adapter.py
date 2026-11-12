@@ -24,7 +24,8 @@ from device_adapter import DeviceAdapter
 class LDPlayerAdapter(EmulatorAdapter, DeviceAdapter):
     """LDPlayer 9 adapter - da xac minh process name sau khi test."""
 
-    def __init__(self, process_name=None, window_title=None, window_size=None):
+    def __init__(self, process_name=None, window_title=None, window_size=None,
+                 serial=None, adb_path=None, **kwargs):
         """
         Args:
             process_name: Ten process LDPlayer (e.g. 'dnplayer.exe').
@@ -35,6 +36,8 @@ class LDPlayerAdapter(EmulatorAdapter, DeviceAdapter):
                          Neu None, khong resize.
         """
         import json, os
+        self.serial = serial
+        self.adb_path = adb_path
         # Doc tu config neu khong truyen tham so
         if process_name is None and window_title is None:
             try:
@@ -55,6 +58,24 @@ class LDPlayerAdapter(EmulatorAdapter, DeviceAdapter):
         self._render_offset_x = 0  # RenderWindow left offset from window
         self._render_offset_y = 0  # RenderWindow top offset from window
         self._ldconsole_path = None  # Resolved lazily by _resolve_ldconsole_path()
+
+    def _resolve_adb_path(self) -> str:
+        """Resolve the configured ADB executable without selecting another device."""
+        if self.adb_path:
+            return self.adb_path
+        return shutil.which("adb.exe") or shutil.which("adb") or "adb"
+
+    def _resolve_serial(self):
+        """Return the explicitly bound device serial, if one was configured."""
+        return self.serial
+
+    def android_tap(self, x: int, y: int) -> None:
+        """Dispatch an Android tap strictly to this adapter's bound serial."""
+        cmd = [self._resolve_adb_path()]
+        if self.serial:
+            cmd.extend(["-s", str(self.serial)])
+        cmd.extend(["shell", "input", "tap", str(int(x)), str(int(y))])
+        subprocess.run(cmd, capture_output=True, text=True, timeout=5, shell=False)
 
     def _resolve_ldconsole_path(self) -> str:
         """Resolve ldconsole.exe path.
@@ -636,6 +657,10 @@ class LDPlayerAdapter(EmulatorAdapter, DeviceAdapter):
         Adapter tu dong chuyen thanh toa do Windows screen.
         Accepts int, numpy.int32, numpy.int64 coordinates.
         """
+        if self.serial:
+            self.android_tap(x, y)
+            return
+
         import ctypes
         # Chuyen game coordinate -> screen coordinate (native Python int)
         screen_x, screen_y = self.game_to_screen(x, y)

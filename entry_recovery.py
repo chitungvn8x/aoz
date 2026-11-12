@@ -456,6 +456,138 @@ class EntryRecovery:
 
         return None
 
+    def has_overlay_evidence(self, screen: Optional[np.ndarray] = None) -> bool:
+        """Return whether *screen* contains tangible, dismissible overlay evidence."""
+        if screen is None:
+            try:
+                device = getattr(self, "device", None)
+                if device is not None and hasattr(device, "capture_screenshot"):
+                    screen = device.capture_screenshot()
+                else:
+                    screen = self.capture_screenshot()
+            except Exception:
+                return False
+
+        if screen is None or not isinstance(screen, np.ndarray) or screen.size == 0:
+            return False
+
+        try:
+            modal_detector = getattr(self, "is_modal_active", None)
+            if callable(modal_detector):
+                modal_result = modal_detector(screen)
+                modal_active = modal_result[0] if isinstance(modal_result, tuple) else modal_result
+                if bool(modal_active):
+                    return True
+        except Exception:
+            pass
+
+        try:
+            is_modal, reason = self.is_modal_container_confirmed(screen)
+            if is_modal and reason != "EXIT_GAME_MODAL":
+                return True
+        except Exception:
+            pass
+
+        try:
+            if self.is_event_takeover_banner_present(screen):
+                return True
+            if self.is_account_registration_modal_present(screen)[0]:
+                return True
+            if self.find_contextual_close_x(screen) is not None:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def safe_return_to_target(
+        self,
+        target_state: EntryState = EntryState.MAIN_CITY,
+        navigation_context: Optional[dict] = None,
+        max_steps: int = 4,
+        stop_event=None,
+    ) -> Tuple[bool, EntryState, str]:
+        """Boundedly retract from a task screen without acting on protected screens."""
+        final_state = EntryState.UNKNOWN
+        max_steps = max(0, int(max_steps))
+
+        for _ in range(max_steps):
+            if stop_event is not None and getattr(stop_event, "is_set", lambda: False)():
+                return False, final_state, "USER_STOP_REQUESTED"
+
+            screen = self.capture_screenshot()
+            if screen is None:
+                self.sleep_fn(0.25)
+                continue
+
+            final_state, _ = self.detect_state(screen)
+            if final_state == target_state:
+                return True, target_state, "REACHED_TARGET"
+
+            protected, protected_reason = self._is_protected_state(
+                screen, current_state=final_state
+            )
+            if protected and "CLEAN_ENTRY_STATE" not in protected_reason:
+                return False, final_state, f"PROTECTED_STATE: {protected_reason}"
+
+            if final_state in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY):
+                if self.toggle_entry_state(final_state, target_state):
+                    reason = (
+                        "TOGGLED_TO_WORLD_MAP"
+                        if target_state == EntryState.WORLD_MAP_READY
+                        else "TOGGLED_TO_MAIN_CITY"
+                    )
+                    return True, target_state, reason
+                continue
+
+            # An exit confirmation is never dismissed with another ESC.
+            if self.handle_exit_game_modal(screen):
+                continue
+            if self.handle_account_registration_modal(screen):
+                continue
+
+            overlay_evidence = self.has_overlay_evidence(screen)
+            context_allows_retraction = bool(navigation_context)
+            if not overlay_evidence and not context_allows_retraction:
+                continue
+
+            # Safe retraction is attempted once first. If an overlay persists, use
+            # its contextual close control instead of issuing repeated blind ESCs.
+            self.press_esc()
+            self.sleep_fn(0.5)
+            if not overlay_evidence:
+                # Context-authorized nested screens are re-evaluated on the next
+                # bounded step, so one observed state corresponds to one ESC.
+                continue
+            fresh = self.capture_screenshot()
+            if fresh is None:
+                continue
+            final_state, _ = self.detect_state(fresh)
+            if final_state == target_state:
+                return True, target_state, "REACHED_TARGET"
+
+            fresh_protected, fresh_reason = self._is_protected_state(
+                fresh, current_state=final_state
+            )
+            if fresh_protected and "CLEAN_ENTRY_STATE" not in fresh_reason:
+                return False, final_state, f"PROTECTED_STATE: {fresh_reason}"
+
+            close_pos = self.find_close_x_button(fresh, threshold=0.12)
+            if close_pos is None:
+                close_pos = self.find_contextual_close_x(fresh, threshold=0.15)
+            if close_pos is not None:
+                self.click(*close_pos)
+                self.sleep_fn(0.5)
+
+        if stop_event is not None and getattr(stop_event, "is_set", lambda: False)():
+            return False, final_state, "USER_STOP_REQUESTED"
+
+        final_screen = self.capture_screenshot()
+        if final_screen is not None:
+            final_state, _ = self.detect_state(final_screen)
+            if final_state == target_state:
+                return True, target_state, "REACHED_TARGET"
+        return False, final_state, "MAX_STEPS_EXCEEDED"
+
     def press_esc(self) -> None:
         """Send a single ESC keyevent to emulator safely."""
         if self.adapter is None:
@@ -1154,6 +1286,7 @@ class EntryRecovery:
         allow_esc: bool = False,
         is_post_login_verify: bool = False,
         allow_task_esc_fallback: bool = True,
+        navigation_context: Optional[dict] = None,
     ) -> Tuple[bool, EntryState]:
         """
         Ensure emulator reaches target_state safely without sending blind ESC at Entry.
