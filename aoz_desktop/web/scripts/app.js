@@ -40,6 +40,8 @@ window.AOZApp = {
   _dashboardTickerTimer: null,
   _dashboardSyncTimer: null,
   _toastTimer: null,
+  _deviceDiscoveryScanning: false,
+  _manualDeviceRefresh: false,
 
   showToast: function(msg, type = 'info') {
     const toast = document.getElementById('toast');
@@ -345,6 +347,33 @@ window.AOZApp = {
       });
     }
 
+    if (this.bridges.profile_bridge && this.bridges.profile_bridge.discoveryStatusChanged) {
+      this.bridges.profile_bridge.discoveryStatusChanged.connect((statusJson) => {
+        try {
+          const status = (typeof statusJson === 'string') ? JSON.parse(statusJson) : statusJson;
+          this._deviceDiscoveryScanning = status.status === 'scanning';
+          if (status.status === 'completed') {
+            this.loadDeviceInventory();
+            this.loadProfiles();
+            this.refreshDashboard(false);
+            if (this._manualDeviceRefresh && typeof showToast === 'function') {
+              showToast('Device status refresh completed');
+            }
+            this._manualDeviceRefresh = false;
+          } else if (status.status === 'error') {
+            console.error('[AOZApp] Device discovery failed:', status.error || status);
+            if (this._manualDeviceRefresh && typeof showToast === 'function') {
+              showToast(`Device scan failed: ${status.error || 'Unknown error'}`);
+            }
+            this._manualDeviceRefresh = false;
+          }
+        } catch (e) {
+          this._deviceDiscoveryScanning = false;
+          console.error('[AOZApp] Error parsing discovery status:', e);
+        }
+      });
+    }
+
     if (this.bridges.profile_bridge && this.bridges.profile_bridge.cloneProgress) {
       this.bridges.profile_bridge.cloneProgress.connect((percent, statusText) => {
         console.log('[AOZApp] Signal: cloneProgress', percent, statusText);
@@ -438,18 +467,12 @@ window.AOZApp = {
   },
 
   loadInitialData: function() {
+    // Render storage-backed data before starting potentially slow hardware I/O.
     this.loadAvailableTasks();
-    if (this.bridges.profile_bridge && this.bridges.profile_bridge.syncDiscoveredClones) {
-      this.bridges.profile_bridge.syncDiscoveredClones(() => {
-        this.loadProfiles();
-        this.refreshDashboard(false);
-      });
-    } else {
-      this.loadProfiles();
-      this.refreshDashboard(false);
-    }
+    this.loadProfiles();
     this.loadScripts();
     this.refreshSchedulerQueue();
+    this.refreshDashboard(false);
     this.renderAvailableTasksWarehouse();
 
     // Start Real-Time Farm Monitoring Dashboard countdown ticker and sync timer
@@ -458,9 +481,12 @@ window.AOZApp = {
 
     // Background connection check to update online/offline status without user interaction
     if (this.bridges.profile_bridge && typeof this.bridges.profile_bridge.refreshDeviceStatus === 'function') {
-      this.bridges.profile_bridge.refreshDeviceStatus(() => {
-        this.loadProfiles();
-        this.refreshDashboard(false);
+      this.bridges.profile_bridge.refreshDeviceStatus((resultJson) => {
+        try {
+          JSON.parse(resultJson);
+        } catch (e) {
+          console.error('[AOZApp] Error parsing initial discovery response:', e);
+        }
       });
 
       // Periodic background auto-sync every 30s when idle
@@ -468,10 +494,13 @@ window.AOZApp = {
         this._deviceStatusTimer = setInterval(() => {
           const hasRunning = (this.profiles || []).some(p => p.status === 'RUNNING' || p.status === 'BUSY');
           const hasCloning = this.activeCloningTasks && Object.keys(this.activeCloningTasks).length > 0;
-          if (!hasRunning && !hasCloning) {
-            this.bridges.profile_bridge.refreshDeviceStatus(() => {
-              this.loadProfiles();
-              this.refreshDashboard(false);
+          if (!hasRunning && !hasCloning && !this._deviceDiscoveryScanning) {
+            this.bridges.profile_bridge.refreshDeviceStatus((resultJson) => {
+              try {
+                JSON.parse(resultJson);
+              } catch (e) {
+                console.error('[AOZApp] Error parsing periodic discovery response:', e);
+              }
             });
           }
         }, 30000);
@@ -624,11 +653,12 @@ window.AOZApp = {
       showToast('Đang làm mới trạng thái thiết bị...');
     }
     if (this.bridges.profile_bridge && typeof this.bridges.profile_bridge.refreshDeviceStatus === 'function') {
-      this.bridges.profile_bridge.refreshDeviceStatus(() => {
-        this.loadProfiles();
-        this.loadDeviceInventory();
-        if (typeof showToast === 'function') {
-          showToast('Đã đồng bộ trạng thái thiết bị thành công');
+      this._manualDeviceRefresh = true;
+      this.bridges.profile_bridge.refreshDeviceStatus((resultJson) => {
+        try {
+          JSON.parse(resultJson);
+        } catch (e) {
+          this._manualDeviceRefresh = false;
         }
       });
     } else {

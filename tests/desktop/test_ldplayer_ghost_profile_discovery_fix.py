@@ -41,7 +41,17 @@ def profile_service(temp_storage):
 
 @pytest.fixture
 def profile_bridge(profile_service):
-    return ProfileBridge(profile_service)
+    bridge = ProfileBridge(profile_service)
+    yield bridge
+    bridge.shutdown()
+
+
+def _wait_for_scan(bridge, timeout=2.0):
+    import time
+    deadline = time.perf_counter() + timeout
+    while bridge._is_scanning and time.perf_counter() < deadline:
+        time.sleep(0.005)
+    assert bridge._is_scanning is False
 
 
 def _make_ld_desc(name: str, idx: int = 0, is_running: bool = True) -> DeviceDescriptor:
@@ -91,6 +101,7 @@ class TestLdplayerGhostProfileDiscoveryFix:
 
         with patch.object(profile_bridge.discovery_service, "discover_all", return_value=[desc_online]):
             profile_bridge.scanNewDevices()
+            _wait_for_scan(profile_bridge)
             profs_raw = profile_bridge.getProfiles()
             profs = json.loads(profs_raw)
             assert len(profs) == 1
@@ -110,6 +121,7 @@ class TestLdplayerGhostProfileDiscoveryFix:
 
         with patch.object(profile_bridge.discovery_service, "discover_all", return_value=[desc_stopped]):
             profile_bridge.scanNewDevices()
+            _wait_for_scan(profile_bridge)
             profs = json.loads(profile_bridge.getProfiles())
             assert len(profs) == 1
             assert profs[0]["is_connected"] is False
@@ -143,6 +155,7 @@ class TestLdplayerGhostProfileDiscoveryFix:
 
         with patch.object(profile_bridge.discovery_service, "discover_all", return_value=[desc_actual]):
             scan_raw = profile_bridge.scanDevices()
+            _wait_for_scan(profile_bridge)
             scanned = json.loads(scan_raw)
 
             scanned_ids = {d.get("device_id") or d.get("serial") for d in scanned}
@@ -182,6 +195,7 @@ class TestLdplayerGhostProfileDiscoveryFix:
         # Physical discovery returns empty (VM deleted in LDPlayer)
         with patch.object(profile_bridge.discovery_service, "discover_all", return_value=[]):
             profile_bridge.scanNewDevices()
+            _wait_for_scan(profile_bridge)
 
             profs = json.loads(profile_bridge.getProfiles())
             assert len(profs) == 1
@@ -210,7 +224,9 @@ class TestLdplayerGhostProfileDiscoveryFix:
         with patch.object(profile_bridge.discovery_service, "discover_all", return_value=[desc]):
             for _ in range(5):
                 profile_bridge.scanNewDevices()
+                _wait_for_scan(profile_bridge)
                 profile_bridge.scanDevices()
+                _wait_for_scan(profile_bridge)
 
             devices = profile_service.storage.list_devices()
             assert len(devices) == 1
@@ -235,6 +251,7 @@ class TestLdplayerGhostProfileDiscoveryFix:
 
         with patch.object(profile_bridge.discovery_service, "discover_all", return_value=[]):
             profile_bridge.scanNewDevices()
+            _wait_for_scan(profile_bridge)
 
             profs = json.loads(profile_bridge.getProfiles())
             assert len(profs) == 1

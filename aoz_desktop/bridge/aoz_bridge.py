@@ -910,6 +910,7 @@ class ProfileBridge(QObject):
     """Bridge for profile and account management."""
     profilesChanged = Signal()
     devicesChanged = Signal()
+    discoveryStatusChanged = Signal(str)
     cloneFinished = Signal(str)
     cloneProgress = Signal(int, str)
 
@@ -931,6 +932,14 @@ class ProfileBridge(QObject):
         self.discovery_service = DeviceDiscoveryService()
         self._active_clones: Dict[str, Dict[str, Any]] = {}
         self._clone_workers: List[Any] = []
+        self._scan_lock = threading.Lock()
+        self._is_scanning = False
+        self._scan_thread: Optional[threading.Thread] = None
+        self._shutdown_event = threading.Event()
+        if hasattr(self, "destroyed"):
+            self.destroyed.connect(lambda *_: self.shutdown())
+        if parent is not None and hasattr(parent, "destroyed"):
+            parent.destroyed.connect(lambda *_: self.shutdown())
 
     @staticmethod
     def _get_account_assigned_script_ids(account) -> set:
@@ -1056,35 +1065,36 @@ class ProfileBridge(QObject):
 
     @Slot(result=str)
     def syncDiscoveredClones(self) -> str:
-        """Scan LDPlayer instances and auto-import any unmapped clones into ProfileService."""
-        try:
-            profiles = self.profile_service.list_profiles()
-            existing_names = {p.name.strip().lower() for p in profiles}
-            existing_devices = {p.device_id.strip().lower() for p in profiles if p.device_id}
-            ld_instances = self.discovery_service.discover_ldplayer_instances()
-            imported = []
-            for d in ld_instances:
-                d_name = d.instance_name.strip()
-                if "_clone" in d_name.lower():
-                    if d_name.lower() not in existing_names and (not d.serial or d.serial.strip().lower() not in existing_devices):
-                        logger.info("Auto-importing unmapped LDPlayer clone profile: %s (%s)", d_name, d.serial)
-                        self.profile_service.create_profile(
-                            name=d_name,
-                            device_type="LDPLAYER",
-                            device_id=d.serial or "",
-                            resolution=d.resolution or "540x960",
-                            dpi=d.dpi or 240,
-                        )
-                        existing_names.add(d_name.lower())
-                        if d.serial:
-                            existing_devices.add(d.serial.strip().lower())
-                        imported.append(d_name)
-            if imported:
-                self.profilesChanged.emit()
-            return json.dumps({"success": True, "imported": imported}, ensure_ascii=False)
-        except Exception as exc:
-            logger.warning("Error checking unmapped LDPlayer clone instances: %s", exc)
-            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+        """Schedule clone discovery without blocking the Qt/WebChannel thread."""
+        return self._start_device_scan(import_clones=True)
+
+    def _import_discovered_clones(self, discovered: List[Any]) -> List[str]:
+        """Import unmapped clone descriptors already collected by the scan worker."""
+        profiles = self.profile_service.list_profiles()
+        existing_names = {p.name.strip().lower() for p in profiles}
+        existing_devices = {p.device_id.strip().lower() for p in profiles if p.device_id}
+        imported: List[str] = []
+        for descriptor in discovered:
+            instance_name = (getattr(descriptor, "instance_name", None) or "").strip()
+            kind = getattr(getattr(descriptor, "device_kind", None), "value", "")
+            serial = (getattr(descriptor, "serial", None) or "").strip()
+            if kind != "LDPLAYER" or "_clone" not in instance_name.lower():
+                continue
+            if instance_name.lower() in existing_names or (serial and serial.lower() in existing_devices):
+                continue
+            logger.info("Auto-importing unmapped LDPlayer clone profile: %s (%s)", instance_name, serial)
+            self.profile_service.create_profile(
+                name=instance_name,
+                device_type="LDPLAYER",
+                device_id=serial,
+                resolution=getattr(descriptor, "resolution", None) or "540x960",
+                dpi=getattr(descriptor, "dpi", None) or 240,
+            )
+            existing_names.add(instance_name.lower())
+            if serial:
+                existing_devices.add(serial.lower())
+            imported.append(instance_name)
+        return imported
 
     @Slot(result=str)
     def getDeviceInventory(self) -> str:
@@ -1123,8 +1133,7 @@ class ProfileBridge(QObject):
             logger.error("getDeviceInventory error: %s", e)
             return json.dumps([], ensure_ascii=False)
 
-    @Slot(result=str)
-    def scanNewDevices(self) -> str:
+    def _reconcile_discovered_devices(self, discovered: List[Any]) -> Dict[str, Any]:
         """
         Scan all connected devices and emulators.
         Adds newly discovered devices to Inventory (status=ONLINE, profile_id=None).
@@ -1134,7 +1143,6 @@ class ProfileBridge(QObject):
         try:
             from datetime import datetime, timezone
             now_iso = datetime.now(timezone.utc).isoformat()
-            discovered = self.discovery_service.discover_all()
             self._last_discovered = discovered
             inventory = {d.device_id: d for d in self.profile_service.storage.list_devices()}
             profiles = self.profile_service.list_profiles()
@@ -1312,22 +1320,96 @@ class ProfileBridge(QObject):
                                 dev.status = "OFFLINE"
                                 self.profile_service.storage.save_device(dev)
 
-            self.devicesChanged.emit()
-            self.profilesChanged.emit()
-            return json.dumps({
+            return {
                 "success": True,
                 "new_count": new_count,
                 "updated_count": updated_count,
                 "total_count": len(inventory),
-            }, ensure_ascii=False)
+            }
         except Exception as e:
             logger.error("scanNewDevices error: %s", e)
-            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
+            raise
+
+    def _run_device_scan(self, import_clones: bool = False) -> None:
+        """Worker entry point. No Qt UI work or WebChannel slot runs here."""
+        try:
+            discovered = self.discovery_service.discover_all()
+            if self._shutdown_event.is_set():
+                return
+            imported = self._import_discovered_clones(discovered) if import_clones else []
+            result = self._reconcile_discovered_devices(discovered)
+            result["imported"] = imported
+            if not self._shutdown_event.is_set():
+                self.devicesChanged.emit()
+                self.profilesChanged.emit()
+                self.discoveryStatusChanged.emit(json.dumps({
+                    "status": "completed",
+                    "count": len(discovered),
+                    **result,
+                }, ensure_ascii=False))
+        except Exception as exc:
+            logger.exception("Background device discovery failed")
+            if not self._shutdown_event.is_set():
+                self.discoveryStatusChanged.emit(json.dumps({
+                    "status": "error",
+                    "error": str(exc),
+                }, ensure_ascii=False))
+        finally:
+            with self._scan_lock:
+                self._is_scanning = False
+                self._scan_thread = None
+
+    @Slot(result=str)
+    def scanNewDevices(self) -> str:
+        """Start one background device scan and return to Qt immediately."""
+        return self._start_device_scan(import_clones=False)
+
+    def _start_device_scan(self, import_clones: bool) -> str:
+        """Atomically start the shared discovery worker."""
+        with self._scan_lock:
+            if self._is_scanning:
+                return json.dumps({
+                    "success": True,
+                    "status": "scanning",
+                    "already_running": True,
+                })
+            if self._shutdown_event.is_set():
+                return json.dumps({"success": False, "status": "shutdown"})
+            self._is_scanning = True
+            worker = threading.Thread(
+                target=self._run_device_scan,
+                args=(import_clones,),
+                name="aoz-device-discovery",
+                daemon=True,
+            )
+            self._scan_thread = worker
+
+        self.discoveryStatusChanged.emit(json.dumps({"status": "scanning"}))
+        try:
+            worker.start()
+        except Exception as exc:
+            with self._scan_lock:
+                self._is_scanning = False
+                self._scan_thread = None
+            self.discoveryStatusChanged.emit(json.dumps({"status": "error", "error": str(exc)}))
+            return json.dumps({"success": False, "status": "error", "error": str(exc)})
+        return json.dumps({"success": True, "status": "started"})
 
     @Slot(result=str)
     def refreshDeviceStatus(self) -> str:
         """Background refresh of device inventory online/offline status."""
         return self.scanNewDevices()
+
+    @Slot()
+    def shutdown(self) -> None:
+        """Stop accepting scans and suppress signals from an in-flight worker."""
+        self._shutdown_event.set()
+        with self._scan_lock:
+            worker = self._scan_thread
+        if worker and worker is not threading.current_thread():
+            worker.join(timeout=0.25)
+
+    cleanup = shutdown
 
     @Slot(str, str, result=str)
     def renameProfile(self, profile_id: str, new_name: str) -> str:
@@ -3663,10 +3745,16 @@ class ExecutionBridge(QObject):
 class DeviceBridge(QObject):
     """Bridge for device screen preview, capture, and device inventory."""
     devicesChanged = Signal()
+    discoveryStatusChanged = Signal(str)
 
     def __init__(self, profile_service: ProfileService, parent: Optional[QObject] = None):
         super().__init__(parent)
         self.profile_service = profile_service
+        self._profile_bridge = ProfileBridge(profile_service, parent=self)
+        self._profile_bridge.devicesChanged.connect(self.devicesChanged.emit)
+        self._profile_bridge.discoveryStatusChanged.connect(self.discoveryStatusChanged.emit)
+        if hasattr(self, "destroyed"):
+            self.destroyed.connect(lambda *_: self.shutdown())
 
     @Slot(str, result=str)
     def captureScreen(self, profile_id: str) -> str:
@@ -3694,24 +3782,25 @@ class DeviceBridge(QObject):
 
     @Slot(result=str)
     def getDeviceInventory(self) -> str:
-        bridge = ProfileBridge(self.profile_service)
-        return bridge.getDeviceInventory()
+        return self._profile_bridge.getDeviceInventory()
 
     @Slot(result=str)
     def scanNewDevices(self) -> str:
-        bridge = ProfileBridge(self.profile_service)
-        res = bridge.scanNewDevices()
-        self.devicesChanged.emit()
-        return res
+        return self._profile_bridge.scanNewDevices()
 
     @Slot(result=str)
     def scanDevices(self) -> str:
-        bridge = ProfileBridge(self.profile_service)
-        return bridge.scanDevices()
+        return self._profile_bridge.scanDevices()
 
     @Slot(result=str)
     def refreshDeviceStatus(self) -> str:
         return self.scanNewDevices()
+
+    @Slot()
+    def shutdown(self) -> None:
+        self._profile_bridge.shutdown()
+
+    cleanup = shutdown
 
 
 class DashboardBridge(QObject):

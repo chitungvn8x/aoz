@@ -93,6 +93,7 @@ class DeviceDiscoveryService:
         self._adb_path: Optional[str] = None
         self._ldconsole_path: Optional[str] = None
         self._phone_info_cache: dict = {}
+        self.last_port_errors: dict = {}
 
     def _get_ldconsole(self) -> Optional[str]:
         if self._ldconsole_path is None:
@@ -116,7 +117,7 @@ class DeviceDiscoveryService:
         try:
             result = subprocess.run(
                 [ldconsole, "list2"],
-                capture_output=True, text=True, timeout=15, shell=False,
+                capture_output=True, text=True, timeout=5, shell=False,
                 creationflags=_SUBPROCESS_FLAGS,
             )
         except Exception as e:
@@ -236,7 +237,12 @@ class DeviceDiscoveryService:
             return False
 
     def _get_all_adb_states(self, port: int = 5037, allow_retry: bool = True) -> dict:
-        """Fetch all ADB devices and their states for a port in one call with auto-server start."""
+        """Fetch ADB states once; never restart a server owned by another subsystem.
+
+        ``allow_retry`` remains in the signature for compatibility, but discovery
+        deliberately does not retry. In particular, port 5038 belongs to Phone
+        Farm and must never be killed, started, or otherwise reconfigured here.
+        """
         adb = self._get_adb()
         if not adb:
             return {}
@@ -247,34 +253,22 @@ class DeviceDiscoveryService:
                 creationflags=_SUBPROCESS_FLAGS,
             )
             if result.returncode == 0:
+                self.last_port_errors.pop(port, None)
                 return self._parse_adb_devices_output(result.stdout)
-
-            # If returncode != 0, verify/start server and retry once
-            if allow_retry:
-                logger.info("Attempting to verify/start ADB server on port %d...", port)
-                self._ensure_adb_server(port)
-                retry_res = subprocess.run(
-                    [adb, "-P", str(port), "devices"],
-                    capture_output=True, text=True, timeout=3, shell=False,
-                    creationflags=_SUBPROCESS_FLAGS,
-                )
-                if retry_res.returncode == 0:
-                    return self._parse_adb_devices_output(retry_res.stdout)
+            self.last_port_errors[port] = "unavailable"
+            logger.warning("ADB states query port %d returned rc=%d", port, result.returncode)
+            return {}
+        except subprocess.TimeoutExpired:
+            self.last_port_errors[port] = "timeout"
+            logger.warning("ADB states query port %d timed out after 3 seconds", port)
+            return {}
+        except (OSError, subprocess.SubprocessError) as e:
+            self.last_port_errors[port] = "unavailable"
+            logger.warning("ADB states query port %d failed: %s", port, e)
             return {}
         except Exception as e:
-            logger.warning("ADB states query port %d failed: %s", port, e)
-            if allow_retry:
-                try:
-                    self._ensure_adb_server(port)
-                    retry_res = subprocess.run(
-                        [adb, "-P", str(port), "devices"],
-                        capture_output=True, text=True, timeout=3, shell=False,
-                        creationflags=_SUBPROCESS_FLAGS,
-                    )
-                    if retry_res.returncode == 0:
-                        return self._parse_adb_devices_output(retry_res.stdout)
-                except Exception as retry_e:
-                    logger.warning("ADB retry port %d failed: %s", port, retry_e)
+            self.last_port_errors[port] = "unavailable"
+            logger.warning("Unexpected ADB states query failure on port %d: %s", port, e)
             return {}
 
     def discover_phone_devices(self) -> List[DeviceDescriptor]:
@@ -344,10 +338,11 @@ class DeviceDiscoveryService:
                 return c_model, c_res, c_dpi
 
         model = resolution = dpi = None
+        combined_timed_out = False
         try:
             r = subprocess.run(
                 [adb, "-P", str(port), "-s", serial, "shell", "getprop ro.product.model; wm size; wm density"],
-                capture_output=True, text=True, timeout=3, shell=False,
+                capture_output=True, text=True, timeout=2, shell=False,
                 creationflags=_SUBPROCESS_FLAGS,
             )
             if r.returncode == 0:
@@ -374,11 +369,16 @@ class DeviceDiscoveryService:
                             dpi = int(m.group(1))
                     elif not model and not any(l_lower.startswith(x) for x in ['physical', 'override', 'size', 'density', '*', 'error', 'failed', 'cannot', 'warning']):
                         model = l
+        except subprocess.TimeoutExpired as e:
+            combined_timed_out = True
+            logger.warning("Phone info scan timed out for %s after 2 seconds: %s", serial, e)
         except Exception as e:
             logger.warning("Failed fast phone info scan for %s: %s", serial, e)
 
         # Fallback to individual calls if fast combined call didn't capture needed values
-        if not model:
+        # A combined timeout means the transport/device is already unhealthy;
+        # do not stack three more timeouts onto this discovery cycle.
+        if not combined_timed_out and not model:
             try:
                 r = subprocess.run(
                     [adb, "-P", str(port), "-s", serial, "shell", "getprop", "ro.product.model"],
@@ -390,7 +390,7 @@ class DeviceDiscoveryService:
             except Exception:
                 pass
 
-        if not resolution:
+        if not combined_timed_out and not resolution:
             try:
                 r = subprocess.run(
                     [adb, "-P", str(port), "-s", serial, "shell", "wm", "size"],
@@ -407,7 +407,7 @@ class DeviceDiscoveryService:
             except Exception:
                 pass
 
-        if not dpi:
+        if not combined_timed_out and not dpi:
             try:
                 r = subprocess.run(
                     [adb, "-P", str(port), "-s", serial, "shell", "wm", "density"],

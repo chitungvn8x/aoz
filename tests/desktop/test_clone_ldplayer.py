@@ -166,7 +166,11 @@ def test_sync_discovered_clones_auto_imports_unmapped_clone(profile_bridge, prof
     with patch.object(profile_bridge.discovery_service, "discover_ldplayer_instances", return_value=[mock_unmapped_clone]):
         sync_res = json.loads(profile_bridge.syncDiscoveredClones())
         assert sync_res["success"] is True
-        assert "Farm_1_Clone_091" in sync_res["imported"]
+        assert sync_res["status"] == "started"
+        deadline = time.perf_counter() + 2.0
+        while profile_bridge._is_scanning and time.perf_counter() < deadline:
+            time.sleep(0.005)
+        assert profile_bridge._is_scanning is False
 
         profiles = json.loads(profile_bridge.getProfiles())
         assert len(profiles) == 1

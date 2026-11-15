@@ -10,6 +10,7 @@ Validates:
 """
 
 import json
+import time
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -34,7 +35,16 @@ def profile_service(mock_storage):
 
 @pytest.fixture
 def profile_bridge(profile_service):
-    return ProfileBridge(profile_service)
+    bridge = ProfileBridge(profile_service)
+    yield bridge
+    bridge.shutdown()
+
+
+def _wait_for_scan(bridge, timeout=2.0):
+    deadline = time.perf_counter() + timeout
+    while bridge._is_scanning and time.perf_counter() < deadline:
+        time.sleep(0.005)
+    assert bridge._is_scanning is False
 
 
 def test_ldplayer_stopped_marked_offline(profile_bridge, profile_service):
@@ -62,6 +72,7 @@ def test_ldplayer_stopped_marked_offline(profile_bridge, profile_service):
         res_json = profile_bridge.scanNewDevices()
         res = json.loads(res_json)
         assert res["success"] is True
+        _wait_for_scan(profile_bridge)
 
         # Check inventory device status
         dev = profile_service.storage.get_device("emulator-5554")
@@ -114,6 +125,7 @@ def test_phone_farm_multiple_phones_same_model_no_collision(profile_bridge, prof
 
     with patch.object(profile_bridge.discovery_service, "discover_all", return_value=phones):
         devices_json = profile_bridge.scanDevices()
+        _wait_for_scan(profile_bridge)
         devices = json.loads(devices_json)
 
         assert len(devices) == 3
@@ -153,6 +165,7 @@ def test_creating_phone_profile_preserves_remaining_phones(profile_bridge, profi
     with patch.object(profile_bridge.discovery_service, "discover_all", return_value=phones):
         # 1. First scan discovers both phones
         devices_json = profile_bridge.scanDevices()
+        _wait_for_scan(profile_bridge)
         devices = json.loads(devices_json)
         assert len(devices) == 2
 
@@ -167,6 +180,7 @@ def test_creating_phone_profile_preserves_remaining_phones(profile_bridge, profi
 
         # 3. Rescan: phone 1 must be excluded, but phone 2 MUST STILL BE DISCOVERED!
         devices_json_2 = profile_bridge.scanDevices()
+        _wait_for_scan(profile_bridge)
         devices_2 = json.loads(devices_json_2)
         assert len(devices_2) == 1
         assert devices_2[0]["serial"] == "phone_serial_02"
@@ -195,6 +209,7 @@ def test_phone_farm_reboot_disconnect_and_reconnect_sync(profile_bridge, profile
     with patch.object(profile_bridge.discovery_service, "discover_all", return_value=[phone_online]):
         res = json.loads(profile_bridge.refreshDeviceStatus())
         assert res["success"] is True
+        _wait_for_scan(profile_bridge)
         profs = json.loads(profile_bridge.getProfiles())
         assert profs[0]["is_connected"] is True
         assert profs[0]["status"] == "READY"
@@ -203,6 +218,7 @@ def test_phone_farm_reboot_disconnect_and_reconnect_sync(profile_bridge, profile
     with patch.object(profile_bridge.discovery_service, "discover_all", return_value=[]):
         res = json.loads(profile_bridge.refreshDeviceStatus())
         assert res["success"] is True
+        _wait_for_scan(profile_bridge)
         profs = json.loads(profile_bridge.getProfiles())
         assert profs[0]["is_connected"] is False
         assert profs[0]["status"] == "OFFLINE"
@@ -213,6 +229,7 @@ def test_phone_farm_reboot_disconnect_and_reconnect_sync(profile_bridge, profile
     with patch.object(profile_bridge.discovery_service, "discover_all", return_value=[phone_online]):
         res = json.loads(profile_bridge.refreshDeviceStatus())
         assert res["success"] is True
+        _wait_for_scan(profile_bridge)
         profs = json.loads(profile_bridge.getProfiles())
         assert profs[0]["is_connected"] is True
         assert profs[0]["status"] == "READY"
