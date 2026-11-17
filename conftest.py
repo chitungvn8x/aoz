@@ -7,7 +7,7 @@ collect_ignore = [
     "navigator_flow_test.py",
     "phase1_test.py",
     "run_live_dependency_resolver_test.py",
-    "template_test.py",
-    "test_main_debug.py",
+    "tools/legacy/template_test.py",
+    "tools/legacy/test_main_debug.py",
     "test_tkinter.py",
 ]
