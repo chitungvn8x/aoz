@@ -28,7 +28,12 @@ import pytest
 from aoz_desktop.core.models import FarmAccount, Profile
 from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.core.task_registry import TaskRegistry
-from aoz_desktop.runtime.engine import ExecutionEngine, ProfileRunner
+from aoz_desktop.runtime.engine import (
+    IDENTITY_MATCH,
+    IDENTITY_UNAVAILABLE,
+    ExecutionEngine,
+    ProfileRunner,
+)
 from aoz_desktop.runtime.scheduler import PriorityScheduler
 from aoz_desktop.services.profile_service import ProfileService
 from aoz_desktop.services.script_service import ScriptService
@@ -411,7 +416,9 @@ class TestMultiAccountRuntimeOrchestration:
         runner.task_started.connect(lambda pid, acc_id, task_key: tasks_started.append((acc_id, task_key)))
 
         # Patch SwitchAccountTask.run to simulate switch failure
-        with patch("switch_account_task.SwitchAccountTask.run") as mock_sw_run:
+        with patch.object(
+            runner, "_verify_in_game_account_identity", return_value=IDENTITY_UNAVAILABLE
+        ), patch("switch_account_task.SwitchAccountTask.run") as mock_sw_run:
             mock_sw_run.return_value = SwitchAccountTaskResult(
                 success=False,
                 result_type="LOGIN_FAILED",
@@ -444,7 +451,11 @@ class TestMultiAccountRuntimeOrchestration:
         runner.task_started.connect(lambda pid, acc_id, task_key: tasks_started.append((acc_id, task_key)))
 
         # Mock successful switch
-        with patch("switch_account_task.SwitchAccountTask.run") as mock_sw_run:
+        with patch.object(
+            runner,
+            "_verify_in_game_account_identity",
+            side_effect=[IDENTITY_UNAVAILABLE, IDENTITY_MATCH],
+        ), patch("switch_account_task.SwitchAccountTask.run") as mock_sw_run:
             mock_sw_run.return_value = SwitchAccountTaskResult(
                 success=True,
                 result_type="SUCCESS",
@@ -463,7 +474,9 @@ class TestMultiAccountRuntimeOrchestration:
         assert runner._current_account_id == acc1.id
 
         # Now run again for same acc1 -> should be ALREADY_ACTIVE and bypass SwitchAccountTask
-        with patch("switch_account_task.SwitchAccountTask.run") as mock_sw_run_2:
+        with patch.object(
+            runner, "_verify_in_game_account_identity", return_value=IDENTITY_MATCH
+        ), patch("switch_account_task.SwitchAccountTask.run") as mock_sw_run_2:
             with patch.object(runner, "_execute_single_task_with_recovery") as mock_exec_task_2:
                 runner._execute_script_pipeline(updated_prof, acc1.id, script.id, priority_index=0)
                 # Switch task NOT invoked because acc1 is already active
@@ -494,7 +507,9 @@ class TestMultiAccountRuntimeOrchestration:
         )
 
         # Profile 1 fails switch
-        with patch("switch_account_task.SwitchAccountTask.run", return_value=SwitchAccountTaskResult(
+        with patch.object(
+            runner1, "_verify_in_game_account_identity", return_value=IDENTITY_UNAVAILABLE
+        ), patch("switch_account_task.SwitchAccountTask.run", return_value=SwitchAccountTaskResult(
             success=False,
             result_type="LOGIN_FAILED",
             payload={},
@@ -505,7 +520,11 @@ class TestMultiAccountRuntimeOrchestration:
             assert ok1 is False
 
         # Profile 2 succeeds switch independently
-        with patch("switch_account_task.SwitchAccountTask.run", return_value=SwitchAccountTaskResult(
+        with patch.object(
+            runner2,
+            "_verify_in_game_account_identity",
+            side_effect=[IDENTITY_UNAVAILABLE, IDENTITY_MATCH],
+        ), patch("switch_account_task.SwitchAccountTask.run", return_value=SwitchAccountTaskResult(
             success=True,
             result_type="SUCCESS",
             payload={},

@@ -1,0 +1,2262 @@
+{
+  "manifest_version": "1.0.0",
+  "total_assets": 273,
+  "components": {
+    "SwitchAccount": {
+      "base_path": "patterns/Switch_account",
+      "asset_count": 12,
+      "required_asset_count": 12
+    },
+    "AllianceTech": {
+      "base_path": "patterns/AllianceTech",
+      "asset_count": 18,
+      "required_asset_count": 18
+    },
+    "Army": {
+      "base_path": "patterns/Army",
+      "asset_count": 26,
+      "required_asset_count": 26
+    },
+    "Gather": {
+      "base_path": "patterns/Gather",
+      "asset_count": 22,
+      "required_asset_count": 22
+    },
+    "Hospital": {
+      "base_path": "patterns/Hospital",
+      "asset_count": 12,
+      "required_asset_count": 12
+    },
+    "Monster": {
+      "base_path": "patterns/Monster",
+      "asset_count": 13,
+      "required_asset_count": 13
+    },
+    "Navigator": {
+      "base_path": "patterns/Navigator",
+      "asset_count": 28,
+      "required_asset_count": 28
+    },
+    "NewTasks": {
+      "base_path": "patterns/NewTasks",
+      "asset_count": 34,
+      "required_asset_count": 34
+    },
+    "OfficerRecruit": {
+      "base_path": "patterns/OfficerRecruit",
+      "asset_count": 16,
+      "required_asset_count": 16
+    },
+    "Quest": {
+      "base_path": "patterns/Quest",
+      "asset_count": 24,
+      "required_asset_count": 24
+    },
+    "ReadEmailTask": {
+      "base_path": "patterns/ReadEmailTask",
+      "asset_count": 20,
+      "required_asset_count": 20
+    },
+    "Shared": {
+      "base_path": "patterns/Shared",
+      "asset_count": 38,
+      "required_asset_count": 38
+    },
+    "WebEngineFrontend": {
+      "base_path": "aoz_desktop/web",
+      "asset_count": 8,
+      "required_asset_count": 8
+    },
+    "Config": {
+      "base_path": "config",
+      "asset_count": 2,
+      "required_asset_count": 2
+    }
+  },
+  "assets": [
+    {
+      "path": "patterns/Switch_account/btn_login.pickle",
+      "component": "SwitchAccount",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "c3c549427ba15616e64f18ed13a1fd288829d3129084ba1c0b670c3dbe3b6c85",
+      "size_bytes": 92
+    },
+    {
+      "path": "patterns/Switch_account/btn_login.png",
+      "component": "SwitchAccount",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f2c88f1bce1a984d77b95159bfa20f3043532bfe81deac3838e113fc39af6351",
+      "size_bytes": 10603
+    },
+    {
+      "path": "patterns/Switch_account/btn_open_player_info.pickle",
+      "component": "SwitchAccount",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "49089a3c71440f523a3e7b843b32f74430359e864fb52ae34d2d8b406280e762",
+      "size_bytes": 103
+    },
+    {
+      "path": "patterns/Switch_account/btn_open_player_info.png",
+      "component": "SwitchAccount",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c1e1dc892b549cf607deb84274328e3a5d042c9c46337c1bd549387446d01151",
+      "size_bytes": 5239
+    },
+    {
+      "path": "patterns/Switch_account/btn_switch_account.pickle",
+      "component": "SwitchAccount",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "ae7d0f11273d84a68e506e8e79f2c1ab423b3dcdf947b7a43cb5aaba72f2bd1d",
+      "size_bytes": 101
+    },
+    {
+      "path": "patterns/Switch_account/btn_switch_account.png",
+      "component": "SwitchAccount",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "5e5fb2056c0fe6e1a68cdbd302a28427a8c886ebb48f9e7e2f009cecd86c85c2",
+      "size_bytes": 8872
+    },
+    {
+      "path": "patterns/Switch_account/input_password.pickle",
+      "component": "SwitchAccount",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "2763b84af864ede708bd44f2957c5e6f4d77b5568b67c7fef16414c7369f0d98",
+      "size_bytes": 97
+    },
+    {
+      "path": "patterns/Switch_account/input_password.png",
+      "component": "SwitchAccount",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "d067c376b2fb7920714a8e4fa14c0fbe3d9af5cbc20c439be502c8d507350704",
+      "size_bytes": 5017
+    },
+    {
+      "path": "patterns/Switch_account/input_username.pickle",
+      "component": "SwitchAccount",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "41fe8faa6f62dbe39442cb734e7062a7a5f688ee7dfa74f4e0e3d5e2c42b2d87",
+      "size_bytes": 97
+    },
+    {
+      "path": "patterns/Switch_account/input_username.png",
+      "component": "SwitchAccount",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "304089f71f52412fbd802afd305b3ed010a780b65ddd0cba73e7d89bca3f98b4",
+      "size_bytes": 5609
+    },
+    {
+      "path": "patterns/Switch_account/tab_account.pickle",
+      "component": "SwitchAccount",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "b3d85a597b8cb3013b70976c86dbe7aa0a240b58e3b9c6b1d3c7e3e964e7325f",
+      "size_bytes": 94
+    },
+    {
+      "path": "patterns/Switch_account/tab_account.png",
+      "component": "SwitchAccount",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c1eada242bd907cb27a66977af46211119f0288445504a8467c4f086274a90c5",
+      "size_bytes": 6323
+    },
+    {
+      "path": "patterns/AllianceTech/badge_donation_zero_chances.pickle",
+      "component": "AllianceTech",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "46236a950334b2ed4a9b8f587f8c518d141f5e3b9b49fd66c787c47e36fdae53",
+      "size_bytes": 110
+    },
+    {
+      "path": "patterns/AllianceTech/badge_donation_zero_chances.png",
+      "component": "AllianceTech",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "db6a3341bf729a77a525d62043b1d0af4992a5334a8e19b1a8657b3dde6fdf3d",
+      "size_bytes": 2662
+    },
+    {
+      "path": "patterns/AllianceTech/btn_alliance_donate_blue.pickle",
+      "component": "AllianceTech",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "c91db26d52295396aa7977ac6f395a441097a30481386a5fdceab70eba63a519",
+      "size_bytes": 107
+    },
+    {
+      "path": "patterns/AllianceTech/btn_alliance_donate_blue.png",
+      "component": "AllianceTech",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "8546b027b2ef4e01503a87d84d8e9045e87642b45369b91d98649811f60e873c",
+      "size_bytes": 6465
+    },
+    {
+      "path": "patterns/AllianceTech/btn_quick_donate_confirm_green.pickle",
+      "component": "AllianceTech",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "ec35d09cb97aa662374d51f541f38016913942809fef3e6cdb6a2b1deae1d548",
+      "size_bytes": 113
+    },
+    {
+      "path": "patterns/AllianceTech/btn_quick_donate_confirm_green.png",
+      "component": "AllianceTech",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "6ce1089c1362c6a4e4784895357dc871194fcb5f1093be377dda1913548ff5d1",
+      "size_bytes": 9227
+    },
+    {
+      "path": "patterns/AllianceTech/header_alliance_tech.pickle",
+      "component": "AllianceTech",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "80186b9ab49f83cfd84ede9b5df3eb64ec8556fdf9609dc49e7309e292704ce9",
+      "size_bytes": 103
+    },
+    {
+      "path": "patterns/AllianceTech/header_alliance_tech.png",
+      "component": "AllianceTech",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "748a9a8613e375c3c407428eda7733273a3367eeacd9d6d28b6b3723464bee2a",
+      "size_bytes": 7364
+    },
+    {
+      "path": "patterns/AllianceTech/header_tech_donation_detail.pickle",
+      "component": "AllianceTech",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "2acfbbc3970667e42a9fbb621d6ee07abee9c2b89aa82584b8712c0550c4508e",
+      "size_bytes": 110
+    },
+    {
+      "path": "patterns/AllianceTech/header_tech_donation_detail.png",
+      "component": "AllianceTech",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c266322a99373025ccdb67c3ddc99910ef7c5d2d65f1a2b3956e28b3f5aadd07",
+      "size_bytes": 4399
+    },
+    {
+      "path": "patterns/AllianceTech/icon_tech_recommended_star.pickle",
+      "component": "AllianceTech",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "c4e71129a11a9547840234a8e55a8ad4dec152ac2af7e91a9c4c7fc5cc6fd585",
+      "size_bytes": 109
+    },
+    {
+      "path": "patterns/AllianceTech/icon_tech_recommended_star.png",
+      "component": "AllianceTech",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c3f670210826f690a5cdf27c5b196895e27841fb9b5ff092b7cb3dd203842f75",
+      "size_bytes": 935
+    },
+    {
+      "path": "patterns/AllianceTech/popup_tech_cooldown_reset.pickle",
+      "component": "AllianceTech",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "f721ba0063078d0a0a70d7f622a5e601b3d4ac404e90f26d748445e6c17a79d0",
+      "size_bytes": 108
+    },
+    {
+      "path": "patterns/AllianceTech/popup_tech_cooldown_reset.png",
+      "component": "AllianceTech",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "bb0399e8046f893e478f7863dc14f3267d929a68e929d3f2bbcbba57e0482402",
+      "size_bytes": 10028
+    },
+    {
+      "path": "patterns/AllianceTech/slot_alliance_donation.pickle",
+      "component": "AllianceTech",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "0d77b0f625ca22df77b26a3a7c60b58efd621ef09807c33c07f71e35bd77c254",
+      "size_bytes": 105
+    },
+    {
+      "path": "patterns/AllianceTech/slot_alliance_donation.png",
+      "component": "AllianceTech",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "246b949c41ea3dc5336be54c75eb6fe97dcef93ccf38927aa440c360573c57f8",
+      "size_bytes": 2875
+    },
+    {
+      "path": "patterns/AllianceTech/top_item_donation_tech.pickle",
+      "component": "AllianceTech",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "4f2df2d7cded1a3e903752e979d1e73460a40ab399b05cf35a1d4927f72389ba",
+      "size_bytes": 105
+    },
+    {
+      "path": "patterns/AllianceTech/top_item_donation_tech.png",
+      "component": "AllianceTech",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c8e46a63bbfdbdb757dc30672264672e2ab23fe0e1dc0d9d9109a07fd5005099",
+      "size_bytes": 16957
+    },
+    {
+      "path": "patterns/Army/frame_barracks_label.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "92fa0fb185dddebdf19ea5ce469158fd3e8f5867527e49ddb3d992b62d4e2354",
+      "size_bytes": 122
+    },
+    {
+      "path": "patterns/Army/frame_barracks_label.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f23588672230ef88c3dd176554e04987d744cdd2ca8c10f0aac4b2f96a0e50f4",
+      "size_bytes": 3198
+    },
+    {
+      "path": "patterns/Army/frame_collect_button.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "10e187280381d1cf07bd6b9e48f19a65958aabf9e8d11b1d0718f99d7424bee3",
+      "size_bytes": 122
+    },
+    {
+      "path": "patterns/Army/frame_collect_button.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "a3dbeb932683e043f95fae04c15764fe1afefc7c106bd78019cbf8b574732bd4",
+      "size_bytes": 1841
+    },
+    {
+      "path": "patterns/Army/frame_detail_back_button.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "5f0349b6498320556842ddab04d423a35433caee23ab80e82ee73ec4522a2b17",
+      "size_bytes": 130
+    },
+    {
+      "path": "patterns/Army/frame_detail_back_button.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "b81d7e1f8d84ba763fc6e407009727b20bafba421472e6486af9fea040774fc1",
+      "size_bytes": 3175
+    },
+    {
+      "path": "patterns/Army/frame_level_tab_strip.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "6911429bc48c35f816d4b25384ffa269336835bfb6b32c37822d95849583d2b3",
+      "size_bytes": 124
+    },
+    {
+      "path": "patterns/Army/frame_level_tab_strip.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "9a1e23ddaf87bc49541620f29cb4e2e42169284b9484945fcfe90945f9c8564f",
+      "size_bytes": 12926
+    },
+    {
+      "path": "patterns/Army/frame_mech_workshop_label.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "3e2e478e9cfd2e878d7eaaf76dc20fa9993591f6a16181fa1f9525876ec9b2f6",
+      "size_bytes": 132
+    },
+    {
+      "path": "patterns/Army/frame_mech_workshop_label.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "187e969dd73f154dea8fa42d4148c6ec1edd8832c84018bebcd0ee307498298d",
+      "size_bytes": 2847
+    },
+    {
+      "path": "patterns/Army/frame_quick_menu_arrow.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "5f33636de423ebb197ea7748b019c5a9d72f0d28a5c7950d6be4b026078c82c5",
+      "size_bytes": 126
+    },
+    {
+      "path": "patterns/Army/frame_quick_menu_arrow.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "582f7925d2b025e480d50152ac35bd1d54a151afb13702ff32e53987ea069ca3",
+      "size_bytes": 2706
+    },
+    {
+      "path": "patterns/Army/frame_recruit_button.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "94380d673ed44c93b7303ac725a9c263603f18ee45ee187aea11197b3effedf0",
+      "size_bytes": 122
+    },
+    {
+      "path": "patterns/Army/frame_recruit_button.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "bcbed503c947d35c1b6cf65e3fc174204b5a579fa7c17dc2cc877e01beebc7d1",
+      "size_bytes": 7974
+    },
+    {
+      "path": "patterns/Army/frame_recruit_panel_header.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "3be912b54e54ca4538df4c6cbad27b2197006c04dc286538995c1ba912b9ec40",
+      "size_bytes": 134
+    },
+    {
+      "path": "patterns/Army/frame_recruit_panel_header.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "ce4e5674b867b1ec424eb369d0207baad5a0eb1e66c918857c68594dbe5060bc",
+      "size_bytes": 2100
+    },
+    {
+      "path": "patterns/Army/frame_resource_popup.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "82fac77dd3649983a8d4ad5230b350d5d41da0af67268a326e6219f1d3b89a1e",
+      "size_bytes": 122
+    },
+    {
+      "path": "patterns/Army/frame_resource_popup.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "db376515f9206d0cea0cad924a0d0490b0c2689259be2705e6dd048385e309ea",
+      "size_bytes": 10068
+    },
+    {
+      "path": "patterns/Army/frame_resource_popup_confirm.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "298c3a06990a84fa3b108ae471bbf8a59209219d651ff00689b019ac9ca66785",
+      "size_bytes": 138
+    },
+    {
+      "path": "patterns/Army/frame_resource_popup_confirm.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "8e8fdec8670053f0e53082f18a6561ee92f8bff88e871f0d4443eafb57a2eff8",
+      "size_bytes": 8733
+    },
+    {
+      "path": "patterns/Army/frame_slot_idle.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "a08c69b7cbc24bdfd07ecbd37cbc5b6c7090d1210a42ecbee083789602cd0059",
+      "size_bytes": 112
+    },
+    {
+      "path": "patterns/Army/frame_slot_idle.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "be037ffb23cdacc2918b614998b0de2f93bcf18e7a99840fe3fd3e8d13546a74",
+      "size_bytes": 2459
+    },
+    {
+      "path": "patterns/Army/frame_troop_type_strip_even.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "f49e6b0e9d984fcb0bc16883bfc427419a7d5beff749f187882f9d7a591d4b6a",
+      "size_bytes": 136
+    },
+    {
+      "path": "patterns/Army/frame_troop_type_strip_even.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "8ab5fe98172fc248cbd0b414a85b874ce397e0c49585a42ab0c22fe0844f0283",
+      "size_bytes": 10472
+    },
+    {
+      "path": "patterns/Army/frame_troop_type_strip_odd.pickle",
+      "component": "Army",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "05dc0a241306fe0163718ba34324e5b1dc2c1a54a0b4b35a5b71db4f9b5c4e23",
+      "size_bytes": 134
+    },
+    {
+      "path": "patterns/Army/frame_troop_type_strip_odd.png",
+      "component": "Army",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "db9801ab892d7987e53b09accc2ecb016479f4800021db706bb3a3b434bc8fea",
+      "size_bytes": 10063
+    },
+    {
+      "path": "patterns/Gather/frame_action_menu_gather.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "810ba23cbbf04b4087eb0004d678647d835598ba354a8b96e12c3149c43fb619",
+      "size_bytes": 78
+    },
+    {
+      "path": "patterns/Gather/frame_action_menu_gather.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "924f1b33139f5cdb64335aa66487d27d0a0b3a85da463d4dbe20b2330e409ac2",
+      "size_bytes": 4258
+    },
+    {
+      "path": "patterns/Gather/frame_gather_formation.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "10b6222f3781827b30a3dbb7feeb313d3e267c81421f34f432a153ad181b3ec0",
+      "size_bytes": 197
+    },
+    {
+      "path": "patterns/Gather/frame_gather_formation.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "e812c70c84306c3e1cd9b83d02855e8a206e84044930c628b903f4f74145f07b",
+      "size_bytes": 12272
+    },
+    {
+      "path": "patterns/Gather/frame_main_city_island.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "b65091effde33f18a9f1cdf143f55d9aeb118eee588fee03e265012317d35cec",
+      "size_bytes": 139
+    },
+    {
+      "path": "patterns/Gather/frame_main_city_island.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "798b84e2a130c2b09b47c453d876837a89fd17cd97f2891ef73dc68932bcc51c",
+      "size_bytes": 11386
+    },
+    {
+      "path": "patterns/Gather/frame_main_city_map_menu.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "cb0d3d6fe146c82b7a116ee073242933ef0ad540500111a7ee752b4fabc06400",
+      "size_bytes": 78
+    },
+    {
+      "path": "patterns/Gather/frame_main_city_map_menu.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "47eaae7acd60e12b0e91a37785f5666875a15b56c098720acea2718a888e5ea5",
+      "size_bytes": 1764
+    },
+    {
+      "path": "patterns/Gather/frame_no_troops_available.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "8cc8c02798783d88fcfd9b45e659ef2bb0a6af3ce929527f0c44d7f92f18ee5a",
+      "size_bytes": 80
+    },
+    {
+      "path": "patterns/Gather/frame_no_troops_available.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "2acafdb6ec86efa23cedf94e6840a33e5a4f81506bcfbdffd7edadf61aaf5585",
+      "size_bytes": 6243
+    },
+    {
+      "path": "patterns/Gather/frame_queue_full.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "652e6e1c844757ee001e56a666b0605358bda98aa98cef659f46c849ee68f6aa",
+      "size_bytes": 180
+    },
+    {
+      "path": "patterns/Gather/frame_queue_full.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "67c278582980f43a700bdb39cb04db92c59d0fc06af1b08930866a9c4beefaff",
+      "size_bytes": 3654
+    },
+    {
+      "path": "patterns/Gather/frame_resource_action_menu.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "d25fc924f8c115ba8fed162152fb9970a6f51f29b3c6e353c15b4dbc73cf6ef2",
+      "size_bytes": 92
+    },
+    {
+      "path": "patterns/Gather/frame_resource_action_menu.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c74ac06b2b3a39f6fc46829fba82f5e7c81045544baebf9ca50ab6d9ca93e5fd",
+      "size_bytes": 4245
+    },
+    {
+      "path": "patterns/Gather/frame_resource_search.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "814692ec6adbd55b39c25605c336a754369fa49092d82c4b2b05d278e03e6e5f",
+      "size_bytes": 533
+    },
+    {
+      "path": "patterns/Gather/frame_resource_search.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f2276c39a82e4ab73510f3bd3996e1284a4b6ae350dff26aae9cc2f9d0219133",
+      "size_bytes": 4535
+    },
+    {
+      "path": "patterns/Gather/frame_resource_search_failed.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "a010c6004da572767edcb3a6a579d28e9c2652f7840745a7a7dfad26e29997ad",
+      "size_bytes": 122
+    },
+    {
+      "path": "patterns/Gather/frame_resource_search_failed.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "1b8ad7c730a52b205d75d3ace64977db1032676530bd8311f9d904f8a83c76c3",
+      "size_bytes": 46186
+    },
+    {
+      "path": "patterns/Gather/frame_world_map_castle.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "ec55236960b3a6f18c42d57e99257f160a81ce506280c8c72c82f075f7fc7ea3",
+      "size_bytes": 139
+    },
+    {
+      "path": "patterns/Gather/frame_world_map_castle.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "47143ef3835daea05f80813baf982f61c369e8ced09d60b6c1e25947e6cc6642",
+      "size_bytes": 10231
+    },
+    {
+      "path": "patterns/Gather/frame_world_map_ready.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "7fc37c7a87294bfab6be27b2846bd1269c0aaba8248f57fddd002b596a568624",
+      "size_bytes": 133
+    },
+    {
+      "path": "patterns/Gather/frame_world_map_ready.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "5c5dd285df9688a2c69aab127183f95f1cf2ce3582521bf60fc6f008ea13f5e4",
+      "size_bytes": 4275
+    },
+    {
+      "path": "patterns/Hospital/btn_hospital_recover_green.pickle",
+      "component": "Hospital",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "d7a1832d7fcea411a8be91f61022c4a1c4df79bcf978f0664c368250351490ac",
+      "size_bytes": 109
+    },
+    {
+      "path": "patterns/Hospital/btn_hospital_recover_green.png",
+      "component": "Hospital",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "fe0292e6f7832102905f0e5d865d61a2611cd1d74982029bbf2fc148da3f10a4",
+      "size_bytes": 6177
+    },
+    {
+      "path": "patterns/Hospital/btn_logistics_collect_blue.pickle",
+      "component": "Hospital",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "0a091b245df65e67b433559041bc358cdcf9873cb1ca4f7787feba461952ae0a",
+      "size_bytes": 109
+    },
+    {
+      "path": "patterns/Hospital/btn_logistics_collect_blue.png",
+      "component": "Hospital",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "ea3c63b10d0b08b248f2e7858f2b9494ac8dea5320dc3dada035198ce4079d8d",
+      "size_bytes": 1865
+    },
+    {
+      "path": "patterns/Hospital/header_hospital_recovery.pickle",
+      "component": "Hospital",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "2731887727f46af2a27f9882f05724dbec8067b609ee14373843b70d00de6064",
+      "size_bytes": 107
+    },
+    {
+      "path": "patterns/Hospital/header_hospital_recovery.png",
+      "component": "Hospital",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f6a7d559c80c83e3a0048231580d3dda4a2a7fa4b71cb46d4445cca07eba13bf",
+      "size_bytes": 3919
+    },
+    {
+      "path": "patterns/Hospital/icon_hospital_floating_help.pickle",
+      "component": "Hospital",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "1dcaa777692b9dee20182e3b6684a85791101ba5f83fe2bb1c7f0ed932280d20",
+      "size_bytes": 110
+    },
+    {
+      "path": "patterns/Hospital/icon_hospital_floating_help.png",
+      "component": "Hospital",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c5978d10eaf7d328405c72ed3553dd514391afe07eeb7605d138accecfff413a",
+      "size_bytes": 3558
+    },
+    {
+      "path": "patterns/Hospital/label_logistics_heal_wounded_red.pickle",
+      "component": "Hospital",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "bc85bf978ef4d74661b1b11bbca77c475d20c1b5d3b72bd1fb37a05dd04c4e79",
+      "size_bytes": 115
+    },
+    {
+      "path": "patterns/Hospital/label_logistics_heal_wounded_red.png",
+      "component": "Hospital",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "05e40090d91f457059bec4917a954304cf60f39aec9a8f5fcb79ea5acbe8b6e9",
+      "size_bytes": 3113
+    },
+    {
+      "path": "patterns/Hospital/slot_logistics_center.pickle",
+      "component": "Hospital",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "db3e64494b5aad7d0e3492155e9f00e9f1a7b688444c6a85d0b3849bdb45821d",
+      "size_bytes": 104
+    },
+    {
+      "path": "patterns/Hospital/slot_logistics_center.png",
+      "component": "Hospital",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "6ea21d0f610a8e68a9cbd6653b98cbb7a471bb1e3af235670d2bc61a9c6a3acb",
+      "size_bytes": 3083
+    },
+    {
+      "path": "patterns/Monster/digit_1_more.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "dfd95e81b2522b60685a2572f765d985b934c73216fa58b550e29933f2024883",
+      "size_bytes": 406
+    },
+    {
+      "path": "patterns/Monster/dropdown_triangle.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "0506391b85a95557c61c6fad7820782f389c769e914d39a8ca98944af54b66ba",
+      "size_bytes": 233
+    },
+    {
+      "path": "patterns/Monster/frame_monster_search_base.pickle",
+      "component": "Monster",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "7cacc1c518aa88df4d50e047b1724144574bd0c442c47e718b5ec6f3d33ec780",
+      "size_bytes": 357
+    },
+    {
+      "path": "patterns/Monster/frame_monster_search_base.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "6c5062aa4008f023a2c84cffef6a527594a9a28c82d7ad7c15d6e457c1d7c7c6",
+      "size_bytes": 2729
+    },
+    {
+      "path": "patterns/Monster/frame_monster_search_found.pickle",
+      "component": "Monster",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "738bc0b8614135e37e488b3b0845e7fb606f4a64c2daeba6886be7754deabd97",
+      "size_bytes": 228
+    },
+    {
+      "path": "patterns/Monster/frame_monster_search_found.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "b8162e9f1bbc89cbcc848e69f8384e60a5934e93c2602f8cc6f0f1e42bb1055e",
+      "size_bytes": 1002
+    },
+    {
+      "path": "patterns/Monster/landmark_auto_kill_skull.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "1a76b1a901c83ea1b56f88eaa19eeac94cc47be7ae12a38509237d4ebca71be1",
+      "size_bytes": 6285
+    },
+    {
+      "path": "patterns/Monster/monster_attack_button.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "369ada430508907ec1b530178f6497b78f64a08c5db2c597b319e9206c37cdc7",
+      "size_bytes": 4738
+    },
+    {
+      "path": "patterns/Monster/monster_report_icon.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "e7963ea1251ad341dec22bef2551e4184e9fdfcf98ebc339fffa8ae9ec4cb050",
+      "size_bytes": 3142
+    },
+    {
+      "path": "patterns/Monster/speed_up_button.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "3b527ab61d9216fccc1e54067f485bbc458ca5af70d39e895a560dcf3e024d47",
+      "size_bytes": 2207
+    },
+    {
+      "path": "patterns/Monster/toast_exact.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "16e27a0ae572f8e2cbb64a6f22706b82f9284f70c98fcfe80b6457a50204078e",
+      "size_bytes": 3736
+    },
+    {
+      "path": "patterns/Monster/toast_not_enough_mobility.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f2ca50cf795728df740901d938dcc553aec8d9e7440d60cfbfc6f2cd0cbd9111",
+      "size_bytes": 3803
+    },
+    {
+      "path": "patterns/Monster/wheel_icon_exact.png",
+      "component": "Monster",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "6fee0dbaaa08d54c94863b47d01e7eefba088b830104fe5d60490c4c24ca35e0",
+      "size_bytes": 1302
+    },
+    {
+      "path": "patterns/Navigator/back_arrow_pattern.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c2dd0f9739dbf5dd62dc75b6d2e4446d0534640864d16d86c4337f50ff608642",
+      "size_bytes": 1500
+    },
+    {
+      "path": "patterns/Navigator/bak_my_info/frame_my_info.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "79c9fffd8e2eab505c8bc543eea2e0f7f707c83641410ca65f669ea59ccd384e",
+      "size_bytes": 334
+    },
+    {
+      "path": "patterns/Navigator/bak_my_info/frame_my_info.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "37e8ffecd0024f33739c637a2b75af3ed59e2016cc1b78d6ef511022dd280967",
+      "size_bytes": 395476
+    },
+    {
+      "path": "patterns/Navigator/bak_phase4c/frame_main_city.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "2a6e313ea08e0316a71cf986242e127231401aa5e7f7550db05c409fdf291a46",
+      "size_bytes": 242
+    },
+    {
+      "path": "patterns/Navigator/bak_phase4c/frame_main_city.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "73f53690a66ff88f1ec6acb57c1d4c3483768935a89af6af3c74582399505590",
+      "size_bytes": 5955
+    },
+    {
+      "path": "patterns/Navigator/bak_phase4c/frame_main_city_old.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "2c40d7ff736696e6b6612978d367cb0f92160a76043322933214607afaabd8e5",
+      "size_bytes": 989931
+    },
+    {
+      "path": "patterns/Navigator/bak_phase4c/frame_ranking_globe.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "b839f3c272fdbf716014ffe30bab3e216d10b39f4c180ce79d34f5dd39c106db",
+      "size_bytes": 203
+    },
+    {
+      "path": "patterns/Navigator/bak_phase4c/frame_ranking_globe.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "ebf0ac599d4bdca42f2e29173d1e5146b46135e6057704f88f41c41b3f1324de",
+      "size_bytes": 6724
+    },
+    {
+      "path": "patterns/Navigator/bak_phase4c/frame_ranking_globe_old.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "44134b4331cb6cb8df46aa9334336a7dc187905a2c9ebab2e2520342f834297f",
+      "size_bytes": 564580
+    },
+    {
+      "path": "patterns/Navigator/bak_ranking_nation/frame_ranking_nation.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "3618cd5c0208268e0cd48091abd1f1a5b21cd2aa5df1ef7619e185655341faca",
+      "size_bytes": 204
+    },
+    {
+      "path": "patterns/Navigator/bak_ranking_nation/frame_ranking_nation.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "67bdbd3173513442d3bb0d4a307589a9747e56cf4d95f514735066cad0e3bfe9",
+      "size_bytes": 499307
+    },
+    {
+      "path": "patterns/Navigator/frame_account.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "257a809b232f3f53c3d1073ae9de5a40b988492ea4f1bf210574322b9780cb1f",
+      "size_bytes": 429462
+    },
+    {
+      "path": "patterns/Navigator/frame_account_change.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "dbc36b92d822a79e85d43e6911ccd21396fb8263716174c9d357b901e8287964",
+      "size_bytes": 289253
+    },
+    {
+      "path": "patterns/Navigator/frame_event_menu.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "2a3c3fe562dbb08ba18c2d855abd058406cecfb11c4ff66c230d58a44255786f",
+      "size_bytes": 208
+    },
+    {
+      "path": "patterns/Navigator/frame_event_menu.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "3214331c40847970d9cd55671da3cbbb61d5098a96cc59ff5a988742ac627995",
+      "size_bytes": 347371
+    },
+    {
+      "path": "patterns/Navigator/frame_exit.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "6df6307f872f7f8ebd04c4a3f5171cf45d8115a5befa55d9fc5f2430e1f71e19",
+      "size_bytes": 135
+    },
+    {
+      "path": "patterns/Navigator/frame_exit.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "5baad2553a8706873c7f12b4f977627da30152ba149231c11939670ba17f1dc2",
+      "size_bytes": 174898
+    },
+    {
+      "path": "patterns/Navigator/frame_main_city.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "81c4eeecc97bfceb3fc103fbf89419117cd730956efc9a07929dcc46e5ec4140",
+      "size_bytes": 192
+    },
+    {
+      "path": "patterns/Navigator/frame_main_city.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "820f5814f663c626d9c4fc27a73395525e424e1c0ee4879d41abc4162dc226cf",
+      "size_bytes": 619429
+    },
+    {
+      "path": "patterns/Navigator/frame_main_city_old.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "2c40d7ff736696e6b6612978d367cb0f92160a76043322933214607afaabd8e5",
+      "size_bytes": 989931
+    },
+    {
+      "path": "patterns/Navigator/frame_my_info.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "bea3a1cba236444b56cf35230d5dd0fb9854787f27dea391d00d0061200ca1a7",
+      "size_bytes": 341
+    },
+    {
+      "path": "patterns/Navigator/frame_my_info.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "d205d1202a85b2403791fc2458e4ddba8f1773d26637bee2ff3260073027aea5",
+      "size_bytes": 417307
+    },
+    {
+      "path": "patterns/Navigator/frame_ranking_globe.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "495cdcdfe889fd5092b330dda3a924b5c11482773cade06d3307ded940d2d5c5",
+      "size_bytes": 204
+    },
+    {
+      "path": "patterns/Navigator/frame_ranking_globe.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "2b5bf3cc24cfb0ed63abe413f67283f719052786d87ef6aab11f1df7d1a7bfc2",
+      "size_bytes": 407194
+    },
+    {
+      "path": "patterns/Navigator/frame_ranking_globe_old.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "44134b4331cb6cb8df46aa9334336a7dc187905a2c9ebab2e2520342f834297f",
+      "size_bytes": 564580
+    },
+    {
+      "path": "patterns/Navigator/frame_ranking_nation.pickle",
+      "component": "Navigator",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "4e5cc8f1ddf04f56801fb4f44237c50d3053a947e5eacf0fa2cd154578de7697",
+      "size_bytes": 204
+    },
+    {
+      "path": "patterns/Navigator/frame_ranking_nation.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "0b363b6c101c13cde4a5d5f80a4922a60bf2839406ac96cb9e7be0b042a1288e",
+      "size_bytes": 380165
+    },
+    {
+      "path": "patterns/Navigator/frame_switch_account.png",
+      "component": "Navigator",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "a99696972c300c52d9d9453168bee2cca947aa244e8b84bda57f6832d8ee40d6",
+      "size_bytes": 181230
+    },
+    {
+      "path": "patterns/NewTasks/badge_alliance_help.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "b50230ffd08a8937dc55257dbbe973fbf1086e820a4fb1e101fa07c6b10127bf",
+      "size_bytes": 102
+    },
+    {
+      "path": "patterns/NewTasks/badge_alliance_help.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "4625742f7df5881cffa2d22eae8d8a1a58c6d2ac16fb3d34e675f6180360bf16",
+      "size_bytes": 2599
+    },
+    {
+      "path": "patterns/NewTasks/btn_bio_claim_reward.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "6e47e0f0db6be6b22770b393dfe12210c695a59cbf84ee63d6bbd797e824da62",
+      "size_bytes": 103
+    },
+    {
+      "path": "patterns/NewTasks/btn_bio_claim_reward.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "da19f8f29007a8f8f334373bb4020963567b519ce63eeebd2bf97e092acd9e53",
+      "size_bytes": 8278
+    },
+    {
+      "path": "patterns/NewTasks/btn_bio_explore.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "d0bea286ac800aa404187b898770f0dd35010996b4204db32ce76a4694c16526",
+      "size_bytes": 98
+    },
+    {
+      "path": "patterns/NewTasks/btn_bio_explore.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c4c49674de4ed5b6d988947ee4d9d522b207035eb84c07563d99cf4cbbe13c6a",
+      "size_bytes": 5407
+    },
+    {
+      "path": "patterns/NewTasks/btn_bio_refresh_free.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "026202468edc0f55029920ecde92d5a64358c6a28c1ce73748681a4b2a28a33a",
+      "size_bytes": 103
+    },
+    {
+      "path": "patterns/NewTasks/btn_bio_refresh_free.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "2972a01dd1ee3002c294aa3f48d6983f0841e11b3fa4e9fd8d5bd661021de68e",
+      "size_bytes": 9394
+    },
+    {
+      "path": "patterns/NewTasks/btn_commander_skill_ready.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "9980c2096d6a23ce1a27d8afd99ce81ac971c4efe710e77cc3556741c7683e27",
+      "size_bytes": 108
+    },
+    {
+      "path": "patterns/NewTasks/btn_commander_skill_ready.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "024a438e9eb54d8b8e89979324aed9d58eb087ce8df88b4c6881a21f6787a11a",
+      "size_bytes": 5554
+    },
+    {
+      "path": "patterns/NewTasks/btn_daily_claim_green.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "b1cdc705d7a9f0e3f99a486636075aa20e4d84a9779b7a7bfca9db865a400661",
+      "size_bytes": 104
+    },
+    {
+      "path": "patterns/NewTasks/btn_daily_claim_green.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "4587be38807479cc39b624e0403425eb0c5b49428a40b9e848453af6ed9b72d6",
+      "size_bytes": 8204
+    },
+    {
+      "path": "patterns/NewTasks/btn_skill_use.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "eeb9a6ef8ffac4e21b9424706d163d47072106ce3939255ea858d8f48f44f2e7",
+      "size_bytes": 96
+    },
+    {
+      "path": "patterns/NewTasks/btn_skill_use.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "9e6b2da701ef65e4e0420d1c450b4450e50416598d8e38868e54a67546747eb9",
+      "size_bytes": 6011
+    },
+    {
+      "path": "patterns/NewTasks/header_congrats_vi.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "70d59ad489a4053ec69b00008eada7fcc11dd820c8ca63428975eba4d7c7c297",
+      "size_bytes": 101
+    },
+    {
+      "path": "patterns/NewTasks/header_congrats_vi.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c8352b46bc55a5ae2378010424d97d13b75bb2769d0afcfd7c3e6c69c81c0d32",
+      "size_bytes": 10148
+    },
+    {
+      "path": "patterns/NewTasks/header_daily_login_vi.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "c125ce3efc29a54d4c03b991713b7495eec8b655efdf32ebf6aed0ab79a32077",
+      "size_bytes": 104
+    },
+    {
+      "path": "patterns/NewTasks/header_daily_login_vi.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "671fa301c52398bc42376b12ac93d68b18194ae28fa64b6e016e14d0834f0cbc",
+      "size_bytes": 10365
+    },
+    {
+      "path": "patterns/NewTasks/icon_bio_radar_floating.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "54c64ada53b930c28b0de10dccf7388c4fcdd6f46625c4175d16316972613670",
+      "size_bytes": 106
+    },
+    {
+      "path": "patterns/NewTasks/icon_bio_radar_floating.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "18238fdcfe51212f8fc6a44d7e4058059f356de6b0d30d07ab8830cc335d7071",
+      "size_bytes": 2850
+    },
+    {
+      "path": "patterns/NewTasks/icon_skill_harvest.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "d6ae8edf9bcbc622c91a2dc7a2c7702c06a2c0bc8fadd6d9ad5f1068590e26ae",
+      "size_bytes": 101
+    },
+    {
+      "path": "patterns/NewTasks/icon_skill_harvest.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "a1bd240f6e8614fd29b8995b7cb48408be03da508ba38cfe6cd1d8663aadefcd",
+      "size_bytes": 8748
+    },
+    {
+      "path": "patterns/NewTasks/tier_item_blue.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "ab284d349cf4426de9ab32c8e7a57f334b383eb258e267f70a754c2491b5a221",
+      "size_bytes": 97
+    },
+    {
+      "path": "patterns/NewTasks/tier_item_blue.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c3083bcf0a399e7d8504325063e27e17be0c62ea814ac87921d62b1a0ced2f2e",
+      "size_bytes": 4341
+    },
+    {
+      "path": "patterns/NewTasks/tier_item_green.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "31c0c03281ff6fd8e6e6f9145228782ffcf96c218d20b710fafb2860c1890f52",
+      "size_bytes": 98
+    },
+    {
+      "path": "patterns/NewTasks/tier_item_green.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "6af5f659bb6a5df6526787d94e02a3a863c39e4c065db362e949a561250c34bc",
+      "size_bytes": 4373
+    },
+    {
+      "path": "patterns/NewTasks/tier_item_purple.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "caa0b4b8cb6214ab19e1b1c38803d3e7352f4319e650bfdc3ad43818803cffee",
+      "size_bytes": 99
+    },
+    {
+      "path": "patterns/NewTasks/tier_item_purple.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "74f0f5701a832ea61cffdf89df3f80b29f69b57f606993c077bf6839495222e8",
+      "size_bytes": 4248
+    },
+    {
+      "path": "patterns/NewTasks/title_bio_exploration.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "1921b9c0666a4fbfb709ed31d5b2a8e4e1e405aca79c91910132d203f4f1b91f",
+      "size_bytes": 104
+    },
+    {
+      "path": "patterns/NewTasks/title_bio_exploration.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "882d5a42af701abb384877cc71a4c733543494f888494d63e84086de54137b29",
+      "size_bytes": 5455
+    },
+    {
+      "path": "patterns/NewTasks/title_bio_mining.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "e155684262e37bf51b39e34c9d03a373e0a95b56255fbd6a6233d84d35827d41",
+      "size_bytes": 99
+    },
+    {
+      "path": "patterns/NewTasks/title_bio_mining.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "d26eb55b617def857c6224e2b040a579a2c79e54e4a92b35253fc4313622e24e",
+      "size_bytes": 4941
+    },
+    {
+      "path": "patterns/NewTasks/title_commander_skills.pickle",
+      "component": "NewTasks",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "f1dec2ea3a81e42a7d7c93818d820c192bee2a38c3bfade8fa161b222577721d",
+      "size_bytes": 105
+    },
+    {
+      "path": "patterns/NewTasks/title_commander_skills.png",
+      "component": "NewTasks",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "9d2b9cfd7defaea9343d6309b12293ed9c3ff81da66b646a759e9ebe6a14c188",
+      "size_bytes": 4515
+    },
+    {
+      "path": "patterns/OfficerRecruit/badge_officer_recruit_elite_order.pickle",
+      "component": "OfficerRecruit",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "126a48d282c1e383812cd54daf6f973d7918183e4d9b5ab424a142bf5a04e1a9",
+      "size_bytes": 116
+    },
+    {
+      "path": "patterns/OfficerRecruit/badge_officer_recruit_elite_order.png",
+      "component": "OfficerRecruit",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "6cff25a16a2c111be5d777830472a09a835d3620d8ab11c35ade5543688685f7",
+      "size_bytes": 2279
+    },
+    {
+      "path": "patterns/OfficerRecruit/badge_officer_recruit_normal_order.pickle",
+      "component": "OfficerRecruit",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "d82c3ce75e552855f31642304d78a5865812e3f498a94c05143f0182dc8eb882",
+      "size_bytes": 117
+    },
+    {
+      "path": "patterns/OfficerRecruit/badge_officer_recruit_normal_order.png",
+      "component": "OfficerRecruit",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "a2beb2bef16693ecb2fd1c32ea72e4bea2225007cbd30e51e3e6b2d1579e11a5",
+      "size_bytes": 2083
+    },
+    {
+      "path": "patterns/OfficerRecruit/btn_congrats_confirm_green.pickle",
+      "component": "OfficerRecruit",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "8b8a1175247c66a9a9a61dac30b46aa1cfc7b31b4a6f30dca5002efc965b90bc",
+      "size_bytes": 109
+    },
+    {
+      "path": "patterns/OfficerRecruit/btn_congrats_confirm_green.png",
+      "component": "OfficerRecruit",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "82f3feb24429948d55f4184d36856f5a7921b7b288afaa23691d4b2dcd2e04f2",
+      "size_bytes": 8997
+    },
+    {
+      "path": "patterns/OfficerRecruit/btn_officer_recruit_10_elite.pickle",
+      "component": "OfficerRecruit",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "a4ae139f60ef3c798b98ad9c0676ba58f2400e5572f825b38d642ffeee5b33b7",
+      "size_bytes": 111
+    },
+    {
+      "path": "patterns/OfficerRecruit/btn_officer_recruit_10_elite.png",
+      "component": "OfficerRecruit",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "af99a541d79193abf709356ba25cf74ff767bace29b04f1dd11beaf6f6691749",
+      "size_bytes": 9849
+    },
+    {
+      "path": "patterns/OfficerRecruit/btn_officer_recruit_10_normal.pickle",
+      "component": "OfficerRecruit",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "f0abf7e8a48352ebc86d393fc4d17ab2feeec425fd9bd130a5470a42c084a444",
+      "size_bytes": 112
+    },
+    {
+      "path": "patterns/OfficerRecruit/btn_officer_recruit_10_normal.png",
+      "component": "OfficerRecruit",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "ad8ac86f4460d92586eb0bc417b159e9f1ce33cb37da87eebb06d2d1f4678aa0",
+      "size_bytes": 10371
+    },
+    {
+      "path": "patterns/OfficerRecruit/btn_officer_recruit_free.pickle",
+      "component": "OfficerRecruit",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "246162deb6d8bd2d0ee829fbc56ef1dd0cf5f75a76415c73dc89cf608bab1b83",
+      "size_bytes": 107
+    },
+    {
+      "path": "patterns/OfficerRecruit/btn_officer_recruit_free.png",
+      "component": "OfficerRecruit",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "bff550d225076c5acd79bd9e2ebaf948e79d35b94adff7a3599922866db17a46",
+      "size_bytes": 11016
+    },
+    {
+      "path": "patterns/OfficerRecruit/header_officer_recruit.pickle",
+      "component": "OfficerRecruit",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "8efe37455decc9afb93ef082b88426777d1286e5deec847eda5fb7ff3d6aabf4",
+      "size_bytes": 105
+    },
+    {
+      "path": "patterns/OfficerRecruit/header_officer_recruit.png",
+      "component": "OfficerRecruit",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "d2ea550535d63e578e18c78e848e52725caaa2ebaed15fbbf74dce88bab8a287",
+      "size_bytes": 7241
+    },
+    {
+      "path": "patterns/OfficerRecruit/slot_officer_recruit_center.pickle",
+      "component": "OfficerRecruit",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "ee970fcae9402218e79dd95b01fad200c63a051f4f246c57a30d43b64afd339c",
+      "size_bytes": 110
+    },
+    {
+      "path": "patterns/OfficerRecruit/slot_officer_recruit_center.png",
+      "component": "OfficerRecruit",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "5aa3039bd4b08820b8ac70ab6f539c9314263924bfc3e9e3993ff1b30b9a9e13",
+      "size_bytes": 2954
+    },
+    {
+      "path": "patterns/Quest/template_daily_chest_closed_large.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "20e2a0887e3c609e3012c2640c3a9340ca2d011ec5b562a49474b5675d4c5180",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_daily_chest_closed_large.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "32eaf5e5a660bc91bed240165d66f6f3fae9d7b6c327180860b7be2b874602db",
+      "size_bytes": 7004
+    },
+    {
+      "path": "patterns/Quest/template_daily_chest_closed_small.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "1a5bfd02598449424ac7d9af2afd3fa1bd924e5c7cf521fa3095c711cbecb76f",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_daily_chest_closed_small.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "7de4eda3bdf663c5c5ab91de1a036848b964f3398b2b7a08317bfe368c9a5bea",
+      "size_bytes": 3543
+    },
+    {
+      "path": "patterns/Quest/template_daily_chest_opened_small.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "347cd345996359fa96071912cbbd28861d8327e99c0fab69abbcb1c1f08d9981",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_daily_chest_opened_small.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "4e0129c77de28e0b5254f7f931a4f32e33c111c8f3ad3026d8412ca2a33b0286",
+      "size_bytes": 4765
+    },
+    {
+      "path": "patterns/Quest/template_daily_has_reward.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "ae5a6b077d47ba5ede12a6d35da6ba7eff535740513713aeabca670b326f2c07",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_daily_has_reward.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f5fbb93e40a456b1b20297763a54927685026dc5cc90633fddb74ac2b24bb0b7",
+      "size_bytes": 911
+    },
+    {
+      "path": "patterns/Quest/template_growth_claim_action.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "5cddd7fb875c84faa2fa54ff580b916be666f4d65b2b74d889dea5bcacbb6822",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_growth_claim_action.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "4935316f1c65bb7a2b0d5143c3b1a43748cdb406722e718708a09d1a913e48d1",
+      "size_bytes": 4780
+    },
+    {
+      "path": "patterns/Quest/template_growth_group_has_reward.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "a61cc00cecdf94052bfc60fb8c34e30b3bc8d49716fd80d8e5973824daa82541",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_growth_group_has_reward.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f875a4650034638b3f0f5576fc7cdcba3b26f5e6d3fdc010eafc52f10e09c165",
+      "size_bytes": 1630
+    },
+    {
+      "path": "patterns/Quest/template_growth_tab_action.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "37931fd4786b4e329fecd5b78118f83f1f4619bd1ff6b80cc8e5d9ab305d1fbe",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_growth_tab_action.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "74ceb62196d05c82484c356f1b84dbb40a8bd15316b4ae0040fc1a8be2108292",
+      "size_bytes": 5327
+    },
+    {
+      "path": "patterns/Quest/template_mc_quest_reward.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "d5f1392013f6800dba0237340d99dd7c97b8b8f532374c1a63032efe8b55312e",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_mc_quest_reward.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "fc7a09e3fe683fd242f18caeefe53192842572a768cce88eca35f0996b2034a8",
+      "size_bytes": 706
+    },
+    {
+      "path": "patterns/Quest/template_quest_button.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "47667cdfc31603ab904cb9168cd3d2381b40b8ebb896194158018a08b51bc0a6",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_quest_button.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "ca9edfc235fa91209e339a1d8dfe64c6e9fe1d7db070b965977f8ef664daf2b5",
+      "size_bytes": 5219
+    },
+    {
+      "path": "patterns/Quest/template_quest_daily.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "0cbf78501faf15479b7c7c5b702e40c73ab8ac7e3032bf4676cdbebe5654917f",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_quest_daily.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "85d99171004e663640e60cc258f8c75b1370f8c64e5e090bf7acdae8ee2560b1",
+      "size_bytes": 5817
+    },
+    {
+      "path": "patterns/Quest/template_quest_growth.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "37931fd4786b4e329fecd5b78118f83f1f4619bd1ff6b80cc8e5d9ab305d1fbe",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_quest_growth.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "19f509c3a788a7ff4688abe6877bb7273783f110286cce57cbcc89f22a21bd2b",
+      "size_bytes": 5683
+    },
+    {
+      "path": "patterns/Quest/template_quest_reward_popup.pickle",
+      "component": "Quest",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "0c763e8f1ec3e36ef9c4cfb47b828f97430d23bd5025c8110669c6b7cb1ab1b6",
+      "size_bytes": 67
+    },
+    {
+      "path": "patterns/Quest/template_quest_reward_popup.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "8ce3797abf7a575b1df0b73e0c2939b15dcf4a2104db78828a6614abfb96033d",
+      "size_bytes": 11549
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_badge.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "9be71abcb17abd9e043b255c0391d6be51d42727141cf95c714cb3724e1053c8",
+      "size_bytes": 112
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_badge.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "da46c3982fd0ece68e285380fca0dae2ffefbfd1903a2cb2539bde480cf12427",
+      "size_bytes": 310
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_congratulations_reward.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "b8ec5079bb92b10f5efcae76cdafdca7c8fde51b6f1286a7487c3ff5c8e48adc",
+      "size_bytes": 90
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_congratulations_reward.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "a8a5d2c7892d59e65972e5358054aa4b8df70fe50ab2ac3e23a370479160c532",
+      "size_bytes": 11201
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_dots_button.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "92aea97fa467b981fc048b10a6e1ac54c73d32ad58da3d440bb794eb19b9575f",
+      "size_bytes": 90
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_dots_button.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "6c9d2ea1feb8f1745e2e585d28682d8938f1334a500321a82add99ede44067a9",
+      "size_bytes": 2747
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_green_check.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "54dd7568ab7a61b9b818ebaf30bc2e729acacba82b790fc9c79a6ddc4481b4f0",
+      "size_bytes": 79
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_green_check.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "3483d8bf9fec8f500712904187f9e42efdd8a43f566ca918ccde31feaabb28ec",
+      "size_bytes": 2506
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_icon.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "1a5618f24fc7cac852db824fb38266faa6596e81fe7e19848b79bf4c88b4de54",
+      "size_bytes": 90
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_icon.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "8357054501c37d1012c80580096c61928f12900d1c88e8f270c5dfbcc7feee97",
+      "size_bytes": 980
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_read_all_claim_all.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "d915c09b83082dd1b6260656f44e89087b717f78c2fcce4ad287daebc5183197",
+      "size_bytes": 90
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_read_all_claim_all.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "fbf2cf999bb1515488303ed51b1959c1e50ed1327c6e504f4bd433736b6c0944",
+      "size_bytes": 1340
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_reward_gift.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "cd652238b99313365ff50f32cfd31b787b1833f17d430f4037ef4ed26190a794",
+      "size_bytes": 90
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_reward_gift.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "2a69aea0cab1edefd992eac86be4c2f68fbc7af11c968b563ade410b4d9549d7",
+      "size_bytes": 1164
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_screen.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "7d7c0f83f6287c4ec8159ea95c79386c4fcbd80629258d02c3f629a0f9f53ec3",
+      "size_bytes": 79
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_screen.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "072888d02a13bbb7c0ca225de0973245ef686b40d2e789333ed7a88612dc14dc",
+      "size_bytes": 6520
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_select_all.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "48854ee9b7cae6023c309ab50671d016c15d2807b7f1549d0246f04e203d3106",
+      "size_bytes": 90
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_select_all.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c468a16a42b27afd35dab65f0b5f41131c92329622160dc6f92bf7ad79e1ef9a",
+      "size_bytes": 1364
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_selection_mode.pickle",
+      "component": "ReadEmailTask",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "8af841be74ef3753c6fd88a752dc2ca3a2bb6cc276cc50f98bfaabc5e0dc9c31",
+      "size_bytes": 90
+    },
+    {
+      "path": "patterns/ReadEmailTask/frame_mail_selection_mode.png",
+      "component": "ReadEmailTask",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "23053773e9c63852d3b642a7c9272a53d883204e587a3cf34b81a4121d2b85cf",
+      "size_bytes": 1298
+    },
+    {
+      "path": "patterns/Shared/bag_icon_en.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "cdfb368a9a0fcbfa0d19ee44ca1e5455a9084994a85d58ec1ba41cf2648e2b37",
+      "size_bytes": 2711
+    },
+    {
+      "path": "patterns/Shared/bag_icon_vn.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "65a3547c5bd69ebb0ec3aa4bb1fd4c58e016ad4e24214ef454872a4e7ba0deb8",
+      "size_bytes": 2798
+    },
+    {
+      "path": "patterns/Shared/banner_event_hoang_de.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c98377e64694cbc5c55e131a6c5b33787492ef52b1775496315cb4b2864e6a8d",
+      "size_bytes": 16562
+    },
+    {
+      "path": "patterns/Shared/banner_event_set_do.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "5595c5f6faf59caafa0656a18078e364fd2bf05ce9ce08798f759f4a9ea92f3e",
+      "size_bytes": 6087
+    },
+    {
+      "path": "patterns/Shared/btn_confirm_overwrite.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "df77630bce18234e130893bb1ee5c8aabfd14a2b6241871504059741a7113956",
+      "size_bytes": 2310
+    },
+    {
+      "path": "patterns/Shared/btn_daily_claim_green.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "969a64f844c5175e8058259668dcb01caaca1a831f7e8e4f6ce0e6cfd6a7936d",
+      "size_bytes": 11860
+    },
+    {
+      "path": "patterns/Shared/btn_exit_cancel_khong.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "2f2a31ff9e44951b30b49573a18a3f1c8025547e032f21304b2537cb8bb097c1",
+      "size_bytes": 8796
+    },
+    {
+      "path": "patterns/Shared/btn_formation_slider_plus.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "426f6d4eff4abf3128ba581e7ac01e58194183b8561a7f76affe1ed66901d982",
+      "size_bytes": 1560
+    },
+    {
+      "path": "patterns/Shared/btn_login_claim_teal.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f20ec813b2ba204cfb0c54a3558c218c7fe2a5060dd9a3da7300c7ff5ce0d1b2",
+      "size_bytes": 9926
+    },
+    {
+      "path": "patterns/Shared/btn_nhan_thuong.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "4a842864d699a4104f949ffe6fb2060a688a2a927d65cfdb311b50a975a6614e",
+      "size_bytes": 8817
+    },
+    {
+      "path": "patterns/Shared/btn_nhan_thuong_green.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "27f00a3ec4cdcab3ecd91c1ca3878a4647f8b1fd072f82c9efec92811ccdf64d",
+      "size_bytes": 10051
+    },
+    {
+      "path": "patterns/Shared/btn_skip_account_registration.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c2d1defd0ca731f3a4741b897d5c00f172f320e7a87e438946539f44f2fb6658",
+      "size_bytes": 2217
+    },
+    {
+      "path": "patterns/Shared/close_x_blue_white.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "467c5ecbf8862e48b20edbf70f2c53fc027695e2b045d009bb5596924e99aa8f",
+      "size_bytes": 1557
+    },
+    {
+      "path": "patterns/Shared/close_x_event_gray.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "44f1dbbc85071ec7f584ddb77f918f52dfae71490d5192bec0b0434529d57593",
+      "size_bytes": 2945
+    },
+    {
+      "path": "patterns/Shared/close_x_gold.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "1143757ffc133c9f90e86ef6221dea141d20ee923144c55dc24e7539b9e3617c",
+      "size_bytes": 1386
+    },
+    {
+      "path": "patterns/Shared/close_x_promo.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "85994eeefdb754d1c16473c35ecb35a17c6f96409a5fdd2e45dab28cab36bde9",
+      "size_bytes": 1329
+    },
+    {
+      "path": "patterns/Shared/close_x_silver.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "ccbdbcfe2119fc9fa9a862f97fe9cc3b6517c545024cbccc31bac61e052c342e",
+      "size_bytes": 1801
+    },
+    {
+      "path": "patterns/Shared/close_x_white.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "4f6e1177c8213e40116b9e89f1a9a350d480e79798433e9bf5b86b4b39893c08",
+      "size_bytes": 1061
+    },
+    {
+      "path": "patterns/Shared/crop_title_corner.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "030b218d8527655f4a40af8bc3c71c001a755276c83552e0508a8c0282255fdf",
+      "size_bytes": 6281
+    },
+    {
+      "path": "patterns/Shared/exit_game_dialog_title.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "ee2b51104208f1355b10469afe565dbc6cad69a97fd0aba730fe61d5a7db639e",
+      "size_bytes": 3325
+    },
+    {
+      "path": "patterns/Shared/formation_percent_box.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "17949e15839a7ade6d20116e688478dbf5ec46d91990f43b488727a3c72ca86d",
+      "size_bytes": 1122
+    },
+    {
+      "path": "patterns/Shared/frame_main_city_island.pickle",
+      "component": "Shared",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "b65091effde33f18a9f1cdf143f55d9aeb118eee588fee03e265012317d35cec",
+      "size_bytes": 139
+    },
+    {
+      "path": "patterns/Shared/frame_main_city_island.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "798b84e2a130c2b09b47c453d876837a89fd17cd97f2891ef73dc68932bcc51c",
+      "size_bytes": 11386
+    },
+    {
+      "path": "patterns/Shared/frame_quick_menu_arrow.pickle",
+      "component": "Shared",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "5f33636de423ebb197ea7748b019c5a9d72f0d28a5c7950d6be4b026078c82c5",
+      "size_bytes": 126
+    },
+    {
+      "path": "patterns/Shared/frame_quick_menu_arrow.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "582f7925d2b025e480d50152ac35bd1d54a151afb13702ff32e53987ea069ca3",
+      "size_bytes": 2706
+    },
+    {
+      "path": "patterns/Shared/header_congrats.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "6a4da222f74d51cb2c621fd4bbc5a9a3cb889e49176aaad13cd5b72fd2830482",
+      "size_bytes": 10843
+    },
+    {
+      "path": "patterns/Shared/header_daily_login_vn.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "156c20ca81f971a8309261f478fd84fad020f227153a30874a79b78e86c008df",
+      "size_bytes": 16727
+    },
+    {
+      "path": "patterns/Shared/header_daily_vn_live.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "b81fd7d41e12d8f29cbe9ba397400aede825e02e31480fdc6193887fd6176fcb",
+      "size_bytes": 3445
+    },
+    {
+      "path": "patterns/Shared/header_login_reward_en.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f86902196d360c26689583e7028156577551425569508cb2f65081186d6fb01f",
+      "size_bytes": 14718
+    },
+    {
+      "path": "patterns/Shared/header_login_reward_vi.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "cdc5dd2c807645648dcac9a09f17cee89d65412c9c6ea9ac755066dacca25fb8",
+      "size_bytes": 15578
+    },
+    {
+      "path": "patterns/Shared/header_test.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "52d623027279aabc38b69a0994587e5e10a933add406563e2a62daf4c5e4fa73",
+      "size_bytes": 37265
+    },
+    {
+      "path": "patterns/Shared/header_test2.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "fed7cd78061e009bb1a68c53941675857c428616ddc65d96c51dab0da875058b",
+      "size_bytes": 6221
+    },
+    {
+      "path": "patterns/Shared/title_dang_ky_tai_khoan.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "aef563dbd3b73119522eb40b61096867f9bb7f3a7fa84e6635fb3fc9bc9c8c13",
+      "size_bytes": 4700
+    },
+    {
+      "path": "patterns/Shared/top_left_back_arrow.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "83d145427e3cb29d88e49d7c9c324a151171d6210423d6071fdb09011802c4d3",
+      "size_bytes": 1732
+    },
+    {
+      "path": "patterns/Shared/x1.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "8ba8ea4e7cf22a374d8b3bae7f3e98d56173f819d083c6b37b555dcb7a687498",
+      "size_bytes": 2253
+    },
+    {
+      "path": "patterns/Shared/x2.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "4c6146219900f5b58b0c37ba392ecc11be459acfab34aeece01a0eea6c2b67a5",
+      "size_bytes": 3400
+    },
+    {
+      "path": "patterns/Shared/x3.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "4b416e7459cd41f00e0f56161691c5d4762804a3ca7010198e33dce9644a7a77",
+      "size_bytes": 1388
+    },
+    {
+      "path": "patterns/Shared/x4.png",
+      "component": "Shared",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f62bfa131736ac0a7d8a816020f0878a86419d3b635342ab028ca9f3dc8976dc",
+      "size_bytes": 1140
+    },
+    {
+      "path": "aoz_desktop/web/index.html",
+      "component": "WebEngineFrontend",
+      "type": "WEB_HTML",
+      "required": true,
+      "sha256": "02535f2b071118cf738dfe7b7ad4315d9424136beb3f52d9b38099b97d50c0f0",
+      "size_bytes": 139547
+    },
+    {
+      "path": "aoz_desktop/web/scripts/aoz_select.js",
+      "component": "WebEngineFrontend",
+      "type": "WEB_JAVASCRIPT",
+      "required": true,
+      "sha256": "8d8ceb05097a587c0d5cca3f4159c16bd10a76bcdebd09139ea1aa585432a90f",
+      "size_bytes": 14189
+    },
+    {
+      "path": "aoz_desktop/web/scripts/app.js",
+      "component": "WebEngineFrontend",
+      "type": "WEB_JAVASCRIPT",
+      "required": true,
+      "sha256": "5a88bb84f2c6993f541491e3818027599f40bbcdd8e1458ac8a9719c463ed05e",
+      "size_bytes": 322929
+    },
+    {
+      "path": "aoz_desktop/web/scripts/prototype_base.js",
+      "component": "WebEngineFrontend",
+      "type": "WEB_JAVASCRIPT",
+      "required": true,
+      "sha256": "f0d7ca4762de13f7a75fc724d6c7ab4c2c7c25297f63a23639bec53cc6fce397",
+      "size_bytes": 88526
+    },
+    {
+      "path": "aoz_desktop/web/scripts/qwebchannel.js",
+      "component": "WebEngineFrontend",
+      "type": "WEB_JAVASCRIPT",
+      "required": true,
+      "sha256": "550f32f55f10217ef0cab9c35817f7f48548d076ecf1b073213ccbd6e3182596",
+      "size_bytes": 14086
+    },
+    {
+      "path": "aoz_desktop/web/scripts/schedule_editor.js",
+      "component": "WebEngineFrontend",
+      "type": "WEB_JAVASCRIPT",
+      "required": true,
+      "sha256": "1b4683b1e3bfb59cb013f4baa3d66339608a1094790d943a36e8e634aa609010",
+      "size_bytes": 10698
+    },
+    {
+      "path": "aoz_desktop/web/scripts/task_config_renderer.js",
+      "component": "WebEngineFrontend",
+      "type": "WEB_JAVASCRIPT",
+      "required": true,
+      "sha256": "66ddff689fe1fd9a12db2463478bbbf549330dc2ed8cbba4ac4b4a4c3871928e",
+      "size_bytes": 30258
+    },
+    {
+      "path": "aoz_desktop/web/styles/app.css",
+      "component": "WebEngineFrontend",
+      "type": "WEB_CSS",
+      "required": true,
+      "sha256": "5c5e74c329e0b9e5cded97165e8da3096c6b5037b9ca6fc56790c425654685ed",
+      "size_bytes": 64880
+    },
+    {
+      "path": "config/army_config.yaml",
+      "component": "Config",
+      "type": "CONFIG_YAML",
+      "required": true,
+      "sha256": "26f197ecbd04aab4fd37954882f2aea74a2b245316e4d2b8f8ccb35ba47d4e0f",
+      "size_bytes": 174
+    },
+    {
+      "path": "config/building_zones.json",
+      "component": "Config",
+      "type": "CONFIG_JSON",
+      "required": true,
+      "sha256": "1b92c3e1419e90a928b4d14348393b0c9ec50b5c5307d784d3ee7df73aa05d57",
+      "size_bytes": 12296
+    }
+  ]
+}
