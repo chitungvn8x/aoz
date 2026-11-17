@@ -4,7 +4,9 @@ Integrates Sidebar Navigation, Topbar, 5 Central Views, and System Tray.
 """
 
 import os
+import logging
 from typing import Optional, Callable, Any
+from cryptography.fernet import InvalidToken
 from aoz_desktop.core.models import Profile
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -31,6 +33,9 @@ from aoz_desktop.services.health_service import DeviceHealthChecker
 from aoz_desktop.services.telegram_service import TelegramService
 
 
+logger = logging.getLogger(__name__)
+
+
 class MainWindow(QMainWindow):
     """Authoritative Desktop Application Window."""
 
@@ -49,7 +54,19 @@ class MainWindow(QMainWindow):
         self.device_adapter_factory = device_adapter_factory
 
         # Initialize core services
-        self.storage = storage or EncryptedLocalStorage()
+        if storage is None:
+            try:
+                self.storage = EncryptedLocalStorage()
+            except InvalidToken:
+                logger.warning(
+                    "Primary storage cannot be decrypted with this machine's key "
+                    "(InvalidToken). Recovering safely with backup."
+                )
+                self.storage = EncryptedLocalStorage(
+                    allow_recovery_on_invalid_token=True
+                )
+        else:
+            self.storage = storage
         self.registry = TaskRegistry()
         self.profile_service = profile_service or ProfileService(self.storage)
         self.script_service = script_service or ScriptService(self.storage, self.registry)

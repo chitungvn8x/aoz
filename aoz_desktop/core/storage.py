@@ -15,10 +15,12 @@ import json
 import logging
 import os
 import platform
+import shutil
 import sys
 import tempfile
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -127,12 +129,14 @@ class EncryptedLocalStorage:
         custom_key: Optional[Union[str, bytes]] = None,
         machine_id: Optional[str] = None,
         auto_save: bool = True,
+        allow_recovery_on_invalid_token: bool = False,
     ) -> None:
         if storage_path is not None:
             self.storage_path = Path(storage_path).resolve()
         else:
             self.storage_path = get_canonical_storage_path()
         self.auto_save = auto_save
+        self.allow_recovery_on_invalid_token = allow_recovery_on_invalid_token
         self._lock = threading.RLock()
 
         if custom_key:
@@ -155,7 +159,45 @@ class EncryptedLocalStorage:
 
         # Load existing data if file exists
         if self.storage_path.exists():
-            self.load()
+            try:
+                self.load()
+            except InvalidToken as exc:
+                if self.allow_recovery_on_invalid_token:
+                    self._recover_unreadable_storage(exc)
+                else:
+                    raise
+
+    def _recover_unreadable_storage(self, exc: Exception) -> None:
+        """Preserve unreadable storage and create a clean machine-local file."""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_path = self.storage_path.with_name(
+            f"{self.storage_path.name}.foreign_or_corrupt_{timestamp}.bak"
+        )
+        suffix = 1
+        while backup_path.exists():
+            backup_path = self.storage_path.with_name(
+                f"{self.storage_path.name}.foreign_or_corrupt_{timestamp}_{suffix}.bak"
+            )
+            suffix += 1
+
+        shutil.move(str(self.storage_path), str(backup_path))
+        logger.warning(
+            "Storage at %s could not be decrypted (%s) and was preserved at %s. "
+            "A clean storage file will be created for this machine. To transfer "
+            "data from another machine, use scripts/migrate_storage.py.",
+            self.storage_path,
+            exc.__class__.__name__,
+            backup_path,
+        )
+
+        self._devices = {}
+        self._profiles = {}
+        self._accounts = {}
+        self._scripts = {}
+        self._overrides = {}
+        self._profile_overrides = {}
+        self._settings = {}
+        self.save()
 
     # -- Cipher & Password Helpers ---------------------------------------------
 
