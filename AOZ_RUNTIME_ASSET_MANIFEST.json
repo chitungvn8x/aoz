@@ -103,8 +103,8 @@
       "component": "SwitchAccount",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "c1e1dc892b549cf607deb84274328e3a5d042c9c46337c1bd549387446d01151",
-      "size_bytes": 5239
+      "sha256": "5febc13ede1a81d726595e5b85b264d18e092f12bd38f8d8a56768b13eb74ace",
+      "size_bytes": 6257
     },
     {
       "path": "patterns/Switch_account/btn_switch_account.pickle",
