@@ -8,7 +8,7 @@ import sys
 import logging
 from typing import Optional
 
-# Ensure Qt6, PySide6, and QtWebEngine binaries and resources are registered on Windows
+# Ensure PyQt6 and QtWebEngine binaries and resources are registered on Windows
 if sys.platform == "win32":
     _user_pyqt6 = os.path.expanduser(r"~\AppData\Roaming\Python\Python313\site-packages\PyQt6\Qt6")
     _sys_pyqt6 = r"C:\Program Files\Python313\Lib\site-packages\PyQt6\Qt6"
@@ -26,8 +26,6 @@ if sys.platform == "win32":
     for _d in [
         os.path.join(_user_pyqt6, "bin"),
         os.path.join(_sys_pyqt6, "bin"),
-        os.path.expanduser(r"~\AppData\Roaming\Python\Python313\site-packages\PySide6"),
-        r"C:\Program Files\Python313\Lib\site-packages\PySide6",
     ]:
         if os.path.isdir(_d):
             if hasattr(os, "add_dll_directory"):
@@ -50,34 +48,28 @@ if sys.platform == "win32":
         pass
 
 try:
-    from PySide6.QtCore import QUrl
-    from PySide6.QtWebEngineWidgets import QWebEngineView
-    from PySide6.QtWebEngineCore import QWebEngineSettings, QWebEngineProfile
-    from PySide6.QtWebChannel import QWebChannel
+    from PyQt6.QtCore import QUrl
+    from PyQt6.QtWebEngineWidgets import QWebEngineView
+    from PyQt6.QtWebEngineCore import QWebEngineSettings, QWebEngineProfile
+    from PyQt6.QtWebChannel import QWebChannel
 except ImportError:
-    try:
-        from PyQt6.QtCore import QUrl
-        from PyQt6.QtWebEngineWidgets import QWebEngineView
-        from PyQt6.QtWebEngineCore import QWebEngineSettings, QWebEngineProfile
-        from PyQt6.QtWebChannel import QWebChannel
-    except ImportError:
-        # Fallback dummy class if QtWebEngine is not yet installed
-        class QWebEngineView:
-            def __init__(self, *args, **kwargs):
-                pass
-            def setPage(self, *args, **kwargs):
-                pass
-            def load(self, *args, **kwargs):
-                pass
-        class QWebChannel:
-            def __init__(self, *args, **kwargs):
-                pass
-            def registerObject(self, *args, **kwargs):
-                pass
-        class QUrl:
-            @staticmethod
-            def fromLocalFile(path):
-                return path
+    # Fallback dummy classes if PyQt6/QtWebEngine is not installed in headless CI.
+    class QWebEngineView:
+        def __init__(self, *args, **kwargs):
+            pass
+        def setPage(self, *args, **kwargs):
+            pass
+        def load(self, *args, **kwargs):
+            pass
+    class QWebChannel:
+        def __init__(self, *args, **kwargs):
+            pass
+        def registerObject(self, *args, **kwargs):
+            pass
+    class QUrl:
+        @staticmethod
+        def fromLocalFile(path):
+            return path
 
 from aoz_desktop.bridge.aoz_bridge import (
     ProfileBridge,

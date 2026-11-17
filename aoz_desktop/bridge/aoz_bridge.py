@@ -16,33 +16,30 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 try:
-    from PySide6.QtCore import QObject, Signal, Slot, QThread
+    from PyQt6.QtCore import QObject, pyqtSignal as Signal, pyqtSlot as Slot, QThread
 except ImportError:
-    try:
-        from PyQt6.QtCore import QObject, pyqtSignal as Signal, pyqtSlot as Slot, QThread
-    except ImportError:
-        # Fallback dummy QObject for offline testing without Qt installed
-        class QObject:
-            def __init__(self, *args, **kwargs):
-                pass
-        def Slot(*args, **kwargs):
-            def decorator(f):
-                return f
-            return decorator
-        class Signal:
-            def __init__(self, *args, **kwargs):
-                pass
-            def emit(self, *args, **kwargs):
-                pass
-            def connect(self, *args, **kwargs):
-                pass
-        class QThread(QObject):
-            def __init__(self, *args, **kwargs):
-                super().__init__(*args, **kwargs)
-            def start(self):
-                if hasattr(self, 'run'):
-                    t = threading.Thread(target=self.run, daemon=True)
-                    t.start()
+    # Fallback dummy QObject for offline testing without Qt installed
+    class QObject:
+        def __init__(self, *args, **kwargs):
+            pass
+    def Slot(*args, **kwargs):
+        def decorator(f):
+            return f
+        return decorator
+    class Signal:
+        def __init__(self, *args, **kwargs):
+            pass
+        def emit(self, *args, **kwargs):
+            pass
+        def connect(self, *args, **kwargs):
+            pass
+    class QThread(QObject):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+        def start(self):
+            if hasattr(self, 'run'):
+                t = threading.Thread(target=self.run, daemon=True)
+                t.start()
 
 from aoz_desktop.core.models import Profile, FarmAccount, SavedScript, ScriptTaskItem
 from aoz_desktop.services.profile_service import ProfileService
