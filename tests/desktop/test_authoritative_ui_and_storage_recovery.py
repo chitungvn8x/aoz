@@ -1,7 +1,10 @@
 """Regression coverage for the V4.6 shell and first-run storage recovery."""
 from __future__ import annotations
 
+import hashlib
 import os
+import sys
+import types
 
 import pytest
 from cryptography.fernet import InvalidToken
@@ -14,7 +17,7 @@ import app_desktop
 # performs the same bootstrap in main().
 app_desktop._ensure_qt_dll_directories()
 
-from aoz_desktop.core.storage import EncryptedLocalStorage
+from aoz_desktop.core.storage import EncryptedLocalStorage, get_hardware_machine_id
 from aoz_desktop.shell.main_window import AOZMainWindow
 from aoz_desktop.shell.webview import AOZWebEngineView
 from aoz_desktop.ui.main_window import MainWindow
@@ -133,6 +136,12 @@ def test_first_run_foreign_storage_backup_and_recovery(
         assert storage_path.is_file()
         assert storage_path.read_bytes() != foreign_bytes
         assert window.storage.load_raw_setting("foreign-secret") is None
+        assert window.storage.recovery_metadata == {
+            "backup_path": str(backups[0]),
+            "sha256": hashlib.sha256(foreign_bytes).hexdigest(),
+            "size": len(foreign_bytes),
+            "reason": "",
+        }
     finally:
         _close_window(window, qapp)
 
@@ -163,4 +172,73 @@ def test_subsequent_run_loads_recovered_storage(tmp_path):
     assert subsequent.load_raw_setting("machine") == "b"
     assert list(tmp_path.glob("recovered.enc.foreign_or_corrupt_*.bak")) == (
         backups_after_recovery
+    )
+
+
+def test_recovery_aborts_if_backup_hash_verification_fails(tmp_path, monkeypatch):
+    storage_path = tmp_path / "must-survive.enc"
+    foreign_storage = EncryptedLocalStorage(
+        storage_path=storage_path,
+        machine_id="machine-a",
+    )
+    foreign_storage.save_raw_setting("irreplaceable", True)
+    original_bytes = storage_path.read_bytes()
+
+    import aoz_desktop.core.storage as storage_module
+
+    original_copyfileobj = storage_module.shutil.copyfileobj
+
+    def corrupt_backup(source, destination):
+        original_copyfileobj(source, destination)
+        destination.write(b"corruption-after-copy")
+
+    monkeypatch.setattr(storage_module.shutil, "copyfileobj", corrupt_backup)
+
+    with pytest.raises(RuntimeError, match="^Backup verification failed$"):
+        EncryptedLocalStorage(
+            storage_path=storage_path,
+            machine_id="machine-b",
+            allow_recovery_on_invalid_token=True,
+        )
+
+    assert storage_path.read_bytes() == original_bytes
+
+
+def test_hardware_machine_id_ignores_random_multicast_nodes(monkeypatch):
+    registry_accesses = []
+
+    class FakeKey:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    fake_winreg = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE=object(),
+        KEY_READ=0x20019,
+        KEY_WOW64_64KEY=0x0100,
+    )
+
+    def open_key(root, path, reserved, access):
+        registry_accesses.append((root, path, reserved, access))
+        return FakeKey()
+
+    fake_winreg.OpenKey = open_key
+    fake_winreg.QueryValueEx = lambda key, name: ("stable-guid", 1)
+    random_nodes = iter((0x010000000001, 0x010000000002))
+
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("aoz_desktop.core.storage.uuid.getnode", lambda: next(random_nodes))
+    monkeypatch.setattr("aoz_desktop.core.storage.platform.node", lambda: "host")
+    monkeypatch.setattr("aoz_desktop.core.storage.platform.machine", lambda: "AMD64")
+
+    first = get_hardware_machine_id()
+    second = get_hardware_machine_id()
+
+    assert first == second == "stable-guid:NO_STABLE_MAC:host:AMD64"
+    assert all(
+        access == fake_winreg.KEY_READ | fake_winreg.KEY_WOW64_64KEY
+        for _, _, _, access in registry_accesses
     )

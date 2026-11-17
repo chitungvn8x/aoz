@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -86,13 +87,17 @@ def get_hardware_machine_id() -> str:
             import winreg
 
             with winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography"
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Cryptography",
+                0,
+                winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0),
             ) as key:
                 guid, _ = winreg.QueryValueEx(key, "MachineGuid")
         except Exception as e:
             logger.debug("Could not read Windows MachineGuid: %s", e)
 
-    node_mac = str(uuid.getnode())
+    node = uuid.getnode()
+    node_mac = "NO_STABLE_MAC" if bool((node >> 40) & 1) else str(node)
     host_name = platform.node()
     arch = platform.machine()
 
@@ -137,6 +142,7 @@ class EncryptedLocalStorage:
             self.storage_path = get_canonical_storage_path()
         self.auto_save = auto_save
         self.allow_recovery_on_invalid_token = allow_recovery_on_invalid_token
+        self.recovery_metadata: Optional[Dict[str, Any]] = None
         self._lock = threading.RLock()
 
         if custom_key:
@@ -168,19 +174,37 @@ class EncryptedLocalStorage:
                     raise
 
     def _recover_unreadable_storage(self, exc: Exception) -> None:
-        """Preserve unreadable storage and create a clean machine-local file."""
+        """Verify a backup before atomically replacing unreadable storage."""
+        source_size, source_sha256 = self._file_size_and_sha256(self.storage_path)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_path = self.storage_path.with_name(
-            f"{self.storage_path.name}.foreign_or_corrupt_{timestamp}.bak"
-        )
-        suffix = 1
-        while backup_path.exists():
+        suffix = 0
+        while True:
+            discriminator = "" if suffix == 0 else f"_{suffix}"
             backup_path = self.storage_path.with_name(
-                f"{self.storage_path.name}.foreign_or_corrupt_{timestamp}_{suffix}.bak"
+                f"{self.storage_path.name}.foreign_or_corrupt_{timestamp}"
+                f"{discriminator}.bak"
             )
-            suffix += 1
+            try:
+                with open(self.storage_path, "rb") as source, open(
+                    backup_path, "xb"
+                ) as backup:
+                    shutil.copyfileobj(source, backup)
+                    backup.flush()
+                    os.fsync(backup.fileno())
+                break
+            except FileExistsError:
+                suffix += 1
 
-        shutil.move(str(self.storage_path), str(backup_path))
+        backup_size, backup_sha256 = self._file_size_and_sha256(backup_path)
+        if backup_size != source_size or backup_sha256 != source_sha256:
+            raise RuntimeError("Backup verification failed")
+
+        self.recovery_metadata = {
+            "backup_path": str(backup_path),
+            "sha256": source_sha256,
+            "size": source_size,
+            "reason": str(exc),
+        }
         logger.warning(
             "Storage at %s could not be decrypted (%s) and was preserved at %s. "
             "A clean storage file will be created for this machine. To transfer "
@@ -198,6 +222,17 @@ class EncryptedLocalStorage:
         self._profile_overrides = {}
         self._settings = {}
         self.save()
+
+    @staticmethod
+    def _file_size_and_sha256(path: Path) -> tuple[int, str]:
+        """Return the exact byte length and SHA-256 digest of a file."""
+        digest = hashlib.sha256()
+        size = 0
+        with open(path, "rb") as file_handle:
+            for chunk in iter(lambda: file_handle.read(1024 * 1024), b""):
+                size += len(chunk)
+                digest.update(chunk)
+        return size, digest.hexdigest()
 
     # -- Cipher & Password Helpers ---------------------------------------------
 

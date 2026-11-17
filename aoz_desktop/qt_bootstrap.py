@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import glob
 import importlib
+import importlib.metadata
 import logging
 import os
 from pathlib import Path
@@ -72,6 +73,50 @@ def _site_package_directories() -> list[Path]:
     return _unique_existing_directories(candidates)
 
 
+def _prefix_site_package_directories(prefix: str) -> list[Path]:
+    prefix_path = Path(prefix)
+    return _unique_existing_directories(
+        (
+            prefix_path / "Lib" / "site-packages",
+            prefix_path / "lib" / "site-packages",
+            prefix_path
+            / "lib"
+            / f"python{sys.version_info.major}.{sys.version_info.minor}"
+            / "site-packages",
+        )
+    )
+
+
+def _has_webengine_widgets(package_dir: Path) -> bool:
+    return any(package_dir.glob("QtWebEngineWidgets.*"))
+
+
+def _prioritize_sys_path(site_directories: Iterable[Path]) -> None:
+    """Put selected package roots first while preserving their given order."""
+    selected = [str(directory) for directory in site_directories]
+    selected_normalized = {os.path.normcase(path) for path in selected}
+    remainder = [
+        path for path in sys.path if os.path.normcase(path) not in selected_normalized
+    ]
+    sys.path[:] = selected + remainder
+
+
+def _log_qt_versions() -> None:
+    try:
+        qt_core = importlib.import_module("PyQt6.QtCore")
+        package_version = importlib.metadata.version("PyQt6")
+    except (ImportError, importlib.metadata.PackageNotFoundError) as exc:
+        logger.debug("Could not verify PyQt6 and Qt runtime versions: %s", exc)
+        return
+
+    logger.info(
+        "Qt dependency versions: PyQt6 package=%s, PyQt=%s, Qt runtime=%s",
+        package_version,
+        qt_core.PYQT_VERSION_STR,
+        qt_core.QT_VERSION_STR,
+    )
+
+
 def _prepend_to_path(directory: Path) -> None:
     directory_text = str(directory)
     current_entries = os.environ.get("PATH", "").split(os.pathsep)
@@ -83,18 +128,27 @@ def _prepend_to_path(directory: Path) -> None:
 def configure_pyqt6(eager_webengine: bool = False) -> None:
     """Discover split PyQt6 installs and configure their Windows runtime paths."""
     if sys.platform == "win32":
+        site_directories = _site_package_directories()
+        venv_site_directories = _prefix_site_package_directories(sys.prefix)
+        complete_venv_install = sys.prefix != sys.base_prefix and any(
+            (directory / "PyQt6").is_dir()
+            and _has_webengine_widgets(directory / "PyQt6")
+            for directory in venv_site_directories
+        )
+        if complete_venv_install:
+            # A complete virtual-environment install is authoritative. Mixing
+            # binary Qt modules from roaming/system installs can crash at load.
+            site_directories = venv_site_directories
+
         package_dirs = [
             directory / "PyQt6"
-            for directory in _site_package_directories()
+            for directory in site_directories
             if (directory / "PyQt6").is_dir()
         ]
 
         # Make at least one PyQt6 distribution importable, then merge package
         # paths so add-on modules such as QtWebEngineWidgets can be elsewhere.
-        for package_dir in package_dirs:
-            site_dir = str(package_dir.parent)
-            if site_dir not in sys.path:
-                sys.path.append(site_dir)
+        _prioritize_sys_path(package_dir.parent for package_dir in package_dirs)
 
         try:
             import PyQt6
@@ -102,14 +156,21 @@ def configure_pyqt6(eager_webengine: bool = False) -> None:
             PyQt6 = None
 
         if PyQt6 is not None:
-            existing_package_paths = {
-                os.path.normcase(str(Path(path).resolve())) for path in PyQt6.__path__
-            }
-            for package_dir in package_dirs:
-                normalized = os.path.normcase(str(package_dir))
-                if normalized not in existing_package_paths:
-                    PyQt6.__path__.append(str(package_dir))
-                    existing_package_paths.add(normalized)
+            if complete_venv_install:
+                # configure_pyqt6 is normally called before any Qt import, but
+                # keep repeated/embedded calls safe as well: never retain an
+                # outer binary package path beside an authoritative venv.
+                PyQt6.__path__[:] = [str(package_dir) for package_dir in package_dirs]
+            else:
+                existing_package_paths = {
+                    os.path.normcase(str(Path(path).resolve()))
+                    for path in PyQt6.__path__
+                }
+                for package_dir in package_dirs:
+                    normalized = os.path.normcase(str(package_dir))
+                    if normalized not in existing_package_paths:
+                        PyQt6.__path__.append(str(package_dir))
+                        existing_package_paths.add(normalized)
 
         for package_dir in package_dirs:
             qt_dir = package_dir / "Qt6"
@@ -131,11 +192,22 @@ def configure_pyqt6(eager_webengine: bool = False) -> None:
             resources_path = qt_dir / "resources"
             locales_path = qt_dir / "translations" / "qtwebengine_locales"
             if process_path.is_file():
-                os.environ.setdefault("QTWEBENGINEPROCESS_PATH", str(process_path))
+                if complete_venv_install:
+                    os.environ["QTWEBENGINEPROCESS_PATH"] = str(process_path)
+                else:
+                    os.environ.setdefault("QTWEBENGINEPROCESS_PATH", str(process_path))
             if resources_path.is_dir():
-                os.environ.setdefault("QTWEBENGINE_RESOURCES_PATH", str(resources_path))
+                if complete_venv_install:
+                    os.environ["QTWEBENGINE_RESOURCES_PATH"] = str(resources_path)
+                else:
+                    os.environ.setdefault("QTWEBENGINE_RESOURCES_PATH", str(resources_path))
             if locales_path.is_dir():
-                os.environ.setdefault("QTWEBENGINE_LOCALES_PATH", str(locales_path))
+                if complete_venv_install:
+                    os.environ["QTWEBENGINE_LOCALES_PATH"] = str(locales_path)
+                else:
+                    os.environ.setdefault("QTWEBENGINE_LOCALES_PATH", str(locales_path))
+
+    _log_qt_versions()
 
     if eager_webengine:
         try:
