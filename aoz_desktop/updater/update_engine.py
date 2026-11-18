@@ -105,7 +105,11 @@ class UpdateEngine:
         Create a timestamped, hashed backup of desktop_storage.enc.
         Verifies readback integrity before returning.
         """
-        storage_path = get_canonical_storage_path()
+        if self.storage and hasattr(self.storage, "storage_path") and Path(self.storage.storage_path).exists():
+            storage_path = Path(self.storage.storage_path).resolve()
+        else:
+            storage_path = get_canonical_storage_path()
+
         if not storage_path.exists():
             logger.info("[UpdateEngine] No existing desktop_storage.enc found to backup.")
             return storage_path
