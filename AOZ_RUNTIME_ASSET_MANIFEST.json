@@ -2183,8 +2183,8 @@
       "component": "WebEngineFrontend",
       "type": "WEB_HTML",
       "required": true,
-      "sha256": "02535f2b071118cf738dfe7b7ad4315d9424136beb3f52d9b38099b97d50c0f0",
-      "size_bytes": 139547
+      "sha256": "112e50a8202aae6dd6c2c10e057a2b7f30dbb2ef1d0c5627b498f209c5a18103",
+      "size_bytes": 142853
     },
     {
       "path": "aoz_desktop/web/scripts/aoz_select.js",
@@ -2199,8 +2199,8 @@
       "component": "WebEngineFrontend",
       "type": "WEB_JAVASCRIPT",
       "required": true,
-      "sha256": "5a88bb84f2c6993f541491e3818027599f40bbcdd8e1458ac8a9719c463ed05e",
-      "size_bytes": 322929
+      "sha256": "6dbabbd42294a31d95595e212cdf979bc9ebac1f84ff5132b038c657d8bd7119",
+      "size_bytes": 330196
     },
     {
       "path": "aoz_desktop/web/scripts/prototype_base.js",

@@ -87,6 +87,8 @@ class AOZWebEngineView(QWebEngineView):
         self.execution_bridge = ExecutionBridge(engine=self.engine)
         self.device_bridge = DeviceBridge(self.profile_service)
         self.dashboard_bridge = DashboardBridge(self.profile_service, script_service=self.script_service, engine=self.engine)
+        from aoz_desktop.bridge.aoz_bridge import UpdateBridge
+        self.update_bridge = UpdateBridge(engine=self.engine)
 
         if hasattr(self.channel, 'registerObject'):
             self.channel.registerObject("profile_bridge", self.profile_bridge)
@@ -95,6 +97,7 @@ class AOZWebEngineView(QWebEngineView):
             self.channel.registerObject("execution_bridge", self.execution_bridge)
             self.channel.registerObject("device_bridge", self.device_bridge)
             self.channel.registerObject("dashboard_bridge", self.dashboard_bridge)
+            self.channel.registerObject("update_bridge", self.update_bridge)
 
         if hasattr(self, 'page') and self.page():
             self.page().setWebChannel(self.channel)

@@ -72,6 +72,46 @@ class SettingsView(QWidget):
         gen_layout.addLayout(form_g)
         left_col.addWidget(card_general)
 
+        # 1.5 Software Update Card (Self-Update V1)
+        card_update = QFrame()
+        card_update.setProperty("class", "card")
+        upd_layout = QVBoxLayout(card_update)
+        upd_layout.setContentsMargins(16, 16, 16, 16)
+        upd_layout.setSpacing(10)
+
+        lbl_u = QLabel("Cập nhật phần mềm")
+        lbl_u.setStyleSheet("font-size: 13px; font-weight: 700; color: #ffffff;")
+        upd_layout.addWidget(lbl_u)
+
+        from aoz_desktop import __version__ as APP_VERSION
+        from aoz_desktop.updater.update_engine import UpdateEngine
+        self.update_engine = UpdateEngine()
+
+        self.lbl_cur_ver = QLabel(f"Phiên bản hiện tại: <b>v{APP_VERSION}</b>")
+        upd_layout.addWidget(self.lbl_cur_ver)
+
+        self.lbl_upd_status = QLabel("Chưa kiểm tra bản cập nhật gần đây.")
+        self.lbl_upd_status.setStyleSheet("color: #94a3b8; font-size: 11.5px;")
+        upd_layout.addWidget(self.lbl_upd_status)
+
+        self.chk_auto_upd = QCheckBox("Tự động kiểm tra bản cập nhật khi khởi động")
+        self.chk_auto_upd.setChecked(True)
+        upd_layout.addWidget(self.chk_auto_upd)
+
+        btn_row = QHBoxLayout()
+        self.btn_check_upd = QPushButton("Kiểm tra cập nhật")
+        self.btn_check_upd.clicked.connect(self.on_check_update_clicked)
+        btn_row.addWidget(self.btn_check_upd)
+
+        self.btn_apply_upd = QPushButton("Cập nhật ngay")
+        self.btn_apply_upd.setProperty("class", "btn-primary")
+        self.btn_apply_upd.setEnabled(False)
+        self.btn_apply_upd.clicked.connect(self.on_apply_update_clicked)
+        btn_row.addWidget(self.btn_apply_upd)
+
+        upd_layout.addLayout(btn_row)
+        left_col.addWidget(card_update)
+
         # 2. Telegram Alerts Card
         card_tele = QFrame()
         card_tele.setProperty("class", "card")
@@ -245,3 +285,58 @@ class SettingsView(QWidget):
                 QMessageBox.critical(self, "Lỗi Telegram", "Gửi tin nhắn thử nghiệm thất bại. Vui lòng kiểm tra lại Bot Token và Chat ID.")
         else:
             QMessageBox.information(self, "Telegram", "Thông báo thử nghiệm đã được gửi qua Telegram (Mô phỏng)!")
+
+    def on_check_update_clicked(self):
+        self.lbl_upd_status.setText("Đang kiểm tra cập nhật...")
+        self.btn_check_upd.setEnabled(False)
+        try:
+            res = self.update_engine.check_for_updates()
+            if res.error:
+                self.lbl_upd_status.setText(f"<font color='#f87171'>{res.error}</font>")
+                QMessageBox.warning(self, "Cập nhật", res.error)
+            elif res.available:
+                self.lbl_upd_status.setText(f"<font color='#34d399'>Đã tìm thấy bản mới: v{res.latest_version}</font>")
+                self.btn_apply_upd.setEnabled(True)
+                QMessageBox.information(
+                    self, "Cập nhật phần mềm",
+                    f"Đã có phiên bản mới: <b>v{res.latest_version}</b><br/><br/>"
+                    f"Ghi chú: {res.manifest.release_notes if res.manifest else ''}"
+                )
+            else:
+                self.lbl_upd_status.setText("<font color='#34d399'>Bạn đang sử dụng phiên bản mới nhất.</font>")
+                self.btn_apply_upd.setEnabled(False)
+                QMessageBox.information(self, "Cập nhật phần mềm", f"Phiên bản v{res.current_version} đã là mới nhất.")
+        finally:
+            self.btn_check_upd.setEnabled(True)
+
+    def on_apply_update_clicked(self):
+        ret = QMessageBox.question(
+            self, "Xác nhận cập nhật",
+            "Ứng dụng sẽ tự động sao lưu cấu hình, tải bản mới và khởi động lại. Bạn có muốn tiếp tục?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+
+        if not self.update_engine.active_manifest:
+            QMessageBox.warning(self, "Cảnh báo", "Chưa có bản cập nhật nào sẵn sàng.")
+            return
+
+        safe, reason = self.update_engine.verify_safety_gates()
+        if not safe:
+            QMessageBox.warning(self, "Không thể cập nhật", reason)
+            return
+
+        try:
+            self.lbl_upd_status.setText("Đang sao lưu và tải xuống bản cập nhật...")
+            storage_bak = self.update_engine.create_storage_backup()
+            staged_dir = self.update_engine.prepare_update_package(self.update_engine.active_manifest)
+            self.lbl_upd_status.setText("Đang khởi động trình cài đặt ngoài...")
+            self.update_engine.launch_external_updater(staged_dir, storage_bak)
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if app:
+                app.quit()
+        except Exception as exc:
+            QMessageBox.critical(self, "Lỗi cập nhật", f"Không thể chuẩn bị bản cập nhật: {exc}")
+

@@ -3900,5 +3900,115 @@ class DashboardBridge(QObject):
         return self.selectAccount(profile_id, account_id)
 
 
+class UpdateBridge(QObject):
+    """
+    Bridge exposing software self-update capabilities to WebEngine frontend.
+    Handles version checks, download progress, and external updater launch.
+    """
+    statusChanged = Signal(str, str)
+    progressChanged = Signal(int, str)
+    checkFinished = Signal(str)
+
+    def __init__(self, engine=None, update_engine=None, parent=None):
+        super().__init__(parent)
+        self.execution_engine = engine
+        if update_engine is not None:
+            self.engine = update_engine
+        else:
+            from aoz_desktop.updater.update_engine import UpdateEngine
+            self.engine = UpdateEngine(execution_engine=self.execution_engine)
+        self._auto_check = True
+
+    @Slot(result=str)
+    def getCurrentVersion(self) -> str:
+        from aoz_desktop import __version__
+        return __version__
+
+    @Slot(result=str)
+    def getUpdateConfig(self) -> str:
+        return json.dumps({
+            "current_version": self.getCurrentVersion(),
+            "channel": self.engine.update_service.channel,
+            "auto_check": self._auto_check,
+            "status": self.engine.status.value,
+        }, ensure_ascii=False)
+
+    @Slot(bool)
+    def setAutoCheck(self, enabled: bool) -> None:
+        self._auto_check = bool(enabled)
+        logger.info("[UpdateBridge] Auto-check on startup set to %s", self._auto_check)
+
+    @Slot()
+    def checkForUpdates(self) -> None:
+        def _bg():
+            self.statusChanged.emit("CHECKING", "Đang kiểm tra bản cập nhật mới...")
+            try:
+                res = self.engine.check_for_updates()
+                res_dict = {
+                    "available": res.available,
+                    "current_version": res.current_version,
+                    "latest_version": res.latest_version,
+                    "error": res.error,
+                    "manifest": res.manifest.to_dict() if res.manifest else None,
+                }
+                self.checkFinished.emit(json.dumps(res_dict, ensure_ascii=False))
+                if res.error:
+                    self.statusChanged.emit("ERROR", res.error)
+                elif res.available:
+                    self.statusChanged.emit("UPDATE_AVAILABLE", f"Đã tìm thấy bản cập nhật v{res.latest_version}!")
+                else:
+                    self.statusChanged.emit("NO_UPDATE", "Bạn đang sử dụng phiên bản mới nhất.")
+            except Exception as e:
+                logger.error("[UpdateBridge] checkForUpdates error: %s", e)
+                self.statusChanged.emit("ERROR", f"Lỗi kiểm tra cập nhật: {e}")
+
+        t = threading.Thread(target=_bg, daemon=True)
+        t.start()
+
+    @Slot()
+    def applyUpdate(self) -> None:
+        def _bg():
+            if not self.engine.active_manifest:
+                self.statusChanged.emit("ERROR", "Chưa có bản cập nhật nào được xác nhận để cài đặt.")
+                return
+
+            safe, reason = self.engine.verify_safety_gates()
+            if not safe:
+                self.statusChanged.emit("BLOCKED_BUSY", reason)
+                return
+
+            self.statusChanged.emit("DOWNLOADING", "Đang tải xuống bản cập nhật...")
+            try:
+                def _prog(p):
+                    self.progressChanged.emit(p.percent, p.status_text)
+
+                storage_bak = self.engine.create_storage_backup()
+                staged_dir = self.engine.prepare_update_package(
+                    self.engine.active_manifest, progress_callback=_prog
+                )
+                self.statusChanged.emit("INSTALLING", "Đang đóng ứng dụng để cài đặt phiên bản mới...")
+                time.sleep(1.2)
+                self.engine.launch_external_updater(staged_dir, storage_bak)
+
+                try:
+                    from PyQt6.QtWidgets import QApplication
+                    app = QApplication.instance()
+                    if app:
+                        app.quit()
+                except Exception:
+                    os._exit(0)
+            except Exception as e:
+                logger.error("[UpdateBridge] applyUpdate error: %s", e)
+                self.statusChanged.emit("ERROR", f"Không thể cập nhật: {e}")
+
+        t = threading.Thread(target=_bg, daemon=True)
+        t.start()
+
+    @Slot(result=str)
+    def getPostUpdateResult(self) -> str:
+        res = self.engine.check_post_update_result()
+        return json.dumps(res if res else {}, ensure_ascii=False)
+
+
 # Authoritative Alias
 SchedulerBridge = ExecutionBridge

@@ -464,6 +464,25 @@ window.AOZApp = {
         }
       });
     }
+
+    if (this.bridges.update_bridge) {
+      const ub = this.bridges.update_bridge;
+      if (ub.statusChanged) {
+        ub.statusChanged.connect((status, msg) => {
+          this.handleUpdateStatus(status, msg);
+        });
+      }
+      if (ub.progressChanged) {
+        ub.progressChanged.connect((pct, text) => {
+          this.handleUpdateProgress(pct, text);
+        });
+      }
+      if (ub.checkFinished) {
+        ub.checkFinished.connect((resJson) => {
+          this.handleUpdateCheckFinished(resJson);
+        });
+      }
+    }
   },
 
   loadInitialData: function() {
@@ -473,6 +492,7 @@ window.AOZApp = {
     this.loadScripts();
     this.refreshSchedulerQueue();
     this.refreshDashboard(false);
+    this.initUpdateBridgeData();
     this.renderAvailableTasksWarehouse();
 
     // Start Real-Time Farm Monitoring Dashboard countdown ticker and sync timer
@@ -6844,6 +6864,160 @@ window.AOZApp = {
     window.saveTaskSettingsCol3 = () => this.saveTaskSettingsCol3();
     window.finishModalOverride = () => this.finishModalOverride();
     window.revertCustomTaskOverride = () => this.revertCustomTaskOverride();
+
+    // Desktop Self-Update V1 Global Bindings
+    window.checkSoftwareUpdate = () => this.checkSoftwareUpdate();
+    window.applySoftwareUpdate = () => this.applySoftwareUpdate();
+    window.toggleAutoCheckUpdate = (chk) => this.toggleAutoCheckUpdate(chk);
+  },
+
+  initUpdateBridgeData: function() {
+    if (!this.bridges || !this.bridges.update_bridge) return;
+    try {
+      const ub = this.bridges.update_bridge;
+      if (typeof ub.getCurrentVersion === 'function') {
+        const curVer = ub.getCurrentVersion();
+        const verEl = document.getElementById('current-app-version');
+        if (verEl && curVer) verEl.textContent = 'v' + curVer;
+      }
+
+      if (typeof ub.getPostUpdateResult === 'function') {
+        const postRes = ub.getPostUpdateResult();
+        if (postRes) {
+          const res = JSON.parse(postRes);
+          if (res.status === 'SUCCESS') {
+            if (typeof showToast === 'function') showToast(res.message || 'Cập nhật thành công!');
+          } else if (res.status === 'ROLLED_BACK') {
+            alert('Thông báo cập nhật: ' + (res.message || 'Bản cập nhật đã được hoàn nguyên an toàn.'));
+          }
+        }
+      }
+
+      if (typeof ub.getUpdateConfig === 'function') {
+        const cfgStr = ub.getUpdateConfig();
+        if (cfgStr) {
+          const cfg = JSON.parse(cfgStr);
+          const chkEl = document.getElementById('chk-auto-check-update');
+          if (chkEl && typeof cfg.auto_check === 'boolean') chkEl.checked = cfg.auto_check;
+          if (cfg.auto_check && typeof ub.checkForUpdates === 'function') {
+            // Check in background silently on startup
+            setTimeout(() => ub.checkForUpdates(), 1500);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[AOZApp] Error in initUpdateBridgeData:', e);
+    }
+  },
+
+  handleUpdateStatus: function(status, msg) {
+    console.log('[AOZApp] Update status:', status, msg);
+    const badge = document.getElementById('update-status-badge');
+    const msgAlert = document.getElementById('update-message-alert');
+    const btnApply = document.getElementById('btn-apply-update');
+    const btnCheck = document.getElementById('btn-check-update');
+
+    if (badge) {
+      badge.style.display = 'inline-block';
+      if (status === 'UPDATE_AVAILABLE') {
+        badge.className = 'badge badge-warning';
+        badge.textContent = 'CÓ BẢN MỚI';
+      } else if (status === 'NO_UPDATE') {
+        badge.className = 'badge badge-success';
+        badge.textContent = 'MỚI NHẤT';
+      } else if (status === 'CHECKING' || status === 'DOWNLOADING' || status === 'INSTALLING') {
+        badge.className = 'badge badge-info';
+        badge.textContent = status;
+      } else if (status === 'ERROR' || status === 'BLOCKED_BUSY') {
+        badge.className = 'badge badge-danger';
+        badge.textContent = 'CẢNH BÁO';
+      }
+    }
+
+    if (btnCheck) {
+      btnCheck.disabled = (status === 'CHECKING' || status === 'DOWNLOADING' || status === 'INSTALLING');
+    }
+
+    if (msgAlert && msg) {
+      msgAlert.style.display = 'block';
+      msgAlert.textContent = msg;
+      if (status === 'ERROR' || status === 'BLOCKED_BUSY') {
+        msgAlert.style.background = 'rgba(239, 68, 68, 0.2)';
+        msgAlert.style.color = '#f87171';
+        msgAlert.style.border = '1px solid rgba(239, 68, 68, 0.4)';
+      } else {
+        msgAlert.style.background = 'rgba(59, 130, 246, 0.15)';
+        msgAlert.style.color = '#93c5fd';
+        msgAlert.style.border = '1px solid rgba(59, 130, 246, 0.3)';
+      }
+    }
+  },
+
+  handleUpdateProgress: function(pct, text) {
+    const progBox = document.getElementById('update-progress-container');
+    const bar = document.getElementById('update-progress-bar');
+    const pctEl = document.getElementById('update-progress-percent');
+    const statusEl = document.getElementById('update-progress-status');
+
+    if (progBox) progBox.style.display = 'flex';
+    if (bar) bar.style.width = pct + '%';
+    if (pctEl) pctEl.textContent = pct + '%';
+    if (statusEl && text) statusEl.textContent = text;
+  },
+
+  handleUpdateCheckFinished: function(resJson) {
+    try {
+      const res = (typeof resJson === 'string') ? JSON.parse(resJson) : resJson;
+      const latestEl = document.getElementById('latest-version-info');
+      const detailsBox = document.getElementById('update-details-box');
+      const notesEl = document.getElementById('update-release-notes');
+      const btnApply = document.getElementById('btn-apply-update');
+
+      if (latestEl) {
+        latestEl.textContent = res.available
+          ? `Bản mới nhất: v${res.latest_version} (Sẵn sàng cập nhật)`
+          : `Bản hiện tại v${res.current_version} đã là mới nhất.`;
+      }
+
+      if (res.available && res.manifest) {
+        if (detailsBox) detailsBox.style.display = 'block';
+        if (notesEl) notesEl.textContent = res.manifest.release_notes || 'Bản phát hành chính thức mới.';
+        if (btnApply) btnApply.style.display = 'inline-block';
+      } else {
+        if (btnApply) btnApply.style.display = 'none';
+      }
+    } catch (e) {
+      console.error('[AOZApp] Error handling check finished:', e);
+    }
+  },
+
+  checkSoftwareUpdate: function() {
+    if (this.bridges && this.bridges.update_bridge && typeof this.bridges.update_bridge.checkForUpdates === 'function') {
+      const detailsBox = document.getElementById('update-details-box');
+      if (detailsBox) detailsBox.style.display = 'block';
+      this.bridges.update_bridge.checkForUpdates();
+    } else {
+      if (typeof showToast === 'function') showToast('Không kết nối được dịch vụ cập nhật.');
+    }
+  },
+
+  applySoftwareUpdate: function() {
+    if (!confirm('Cập nhật sẽ đóng ứng dụng và cài đặt phiên bản mới. Tiếp tục?')) {
+      return;
+    }
+    if (this.bridges && this.bridges.update_bridge && typeof this.bridges.update_bridge.applyUpdate === 'function') {
+      const progBox = document.getElementById('update-progress-container');
+      if (progBox) progBox.style.display = 'flex';
+      const btnApply = document.getElementById('btn-apply-update');
+      if (btnApply) btnApply.disabled = true;
+      this.bridges.update_bridge.applyUpdate();
+    }
+  },
+
+  toggleAutoCheckUpdate: function(enabled) {
+    if (this.bridges && this.bridges.update_bridge && typeof this.bridges.update_bridge.setAutoCheck === 'function') {
+      this.bridges.update_bridge.setAutoCheck(Boolean(enabled));
+    }
   }
 };
 
