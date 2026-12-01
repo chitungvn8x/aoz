@@ -226,7 +226,7 @@ def test_safe_exit_clicks_island_and_never_sends_esc():
 
     assert result == QuestResult.SUCCESS_MAIN_CITY
     assert action_count == 1
-    assert adapter.click_log == [(40, 622)]
+    assert adapter.click_log == [(27, 23)]
     assert adapter.key_log == []
 
 
@@ -243,7 +243,7 @@ def test_safe_exit_uses_note10_phone_farm_anchor():
 
     assert result == QuestResult.SUCCESS_MAIN_CITY
     assert action_count == 1
-    assert adapter.click_log == [(40, 792)]
+    assert adapter.click_log == [(27, 23)]
     assert adapter.key_log == []
 
 

@@ -1,6 +1,6 @@
 {
   "manifest_version": "1.0.0",
-  "total_assets": 299,
+  "total_assets": 307,
   "source_pins_version": "1.0.0",
   "source_pins_baseline": "c7d2881bb30010facda52b3ded5f87acdf9aecd6",
   "source_pins": [
@@ -11,7 +11,7 @@
     {"canonical_path": "officer_recruit_task.py", "owner_workspace": "AOZ_OFFICER_RECRUIT", "owner_branch": "feature/officer-recruitment", "approved_commit": "43b1f04a3e50b3af9def7a40e58a52735ff0a24a", "git_blob": "8035c96b75e86d524164e9d650a507a929872cb0", "sha256": "64de140eb44116d719a8ac266ae0cc4311a71f17b39f6a2fb8151eb974e80cd6", "approval_state": "HISTORICAL_ACCEPTED", "evidence_ref": "owner-branch:feature/officer-recruitment@43b1f04a"},
     {"canonical_path": "bio_exploration_task.py", "owner_workspace": "AOZ_BIOCHEMICAL", "owner_branch": "feature/biochemical-exploration", "approved_commit": "520da834d6d3267075cc1e0f274484c7e6b49353", "git_blob": "d943374b0df0905a8567f394daaa00fbb214854f", "sha256": "62a41381cae6dad69328ce27a9d8bbc63e6f49f6020ad8f73a9ac12ac5c96df5", "approval_state": "HISTORICAL_ACCEPTED", "evidence_ref": "owner-branch:feature/biochemical-exploration@520da834"},
     {"canonical_path": "commander_skill_task.py", "owner_workspace": "AOZ_COMMANDER_SKILL", "owner_branch": "feature/commander-skill-harvest", "approved_commit": "3969b47224668e5b797959536997d1f12721aa78", "git_blob": "c70ba7a9906833eb35626714236d2b356672e93a", "sha256": "6033da2b24ede716b9d11873e2bf6212ff159ae98ba5c24e70a4f4628bc22be2", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "L2-fix:fix/p0-commander-skill-l2-recovery@3969b472"},
-    {"canonical_path": "quest_task.py", "owner_workspace": "AOZ_QUEST", "owner_branch": "feature/quest-task", "approved_commit": "2401641fe1d2008fbb5a6da2e37d4fce96e2a118", "git_blob": "0f6d6af0441ff4d9ad85be2caa84bf1b5f113ab6", "sha256": "7d8b4abe5b38ac6411deffa41cf869327f59c4b9b31438c5414830342ad56906", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "L2-fix:fix/p0-quest-l2-recovery@2401641f"},
+    {"canonical_path": "quest_task.py", "owner_workspace": "AOZ_QUEST", "owner_branch": "feature/quest-task", "approved_commit": "d02a8739317cea9fb71a28a704af7596bed6e1da", "git_blob": "401bbb6991b467db2ef5310d266ea814ba8da104", "sha256": "03c7d0a90313c184833adf5e70bd2a36ad6280a1818b7a375c36e11eb54d1af3", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "owner-branch:feature/quest-task@d02a8739"},
     {"canonical_path": "read_email_task.py", "owner_workspace": "AOZ_READ_EMAIL", "owner_branch": "feature/read-email-task", "approved_commit": "6c66c09f5284822c05b2902c95b6b022735b5db6", "git_blob": "9312eb30c3ebfb63e67ad570a7468e5ffc06638b", "sha256": "1c51b36dbdfaf083c8a684901ab99ace634d189f5be80d2893f17c4afdf897d6", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "L2-popup-reverify-and-ESC-fix@6c66c09f"},
     {"canonical_path": "wounded_healing_task.py", "owner_workspace": "AOZ_HOSPITAL_HEALING", "owner_branch": "feature/wounded-healing", "approved_commit": "ad8a49b175f5ab899e9f62bdea238b3dd9e1a789", "git_blob": "f6a5767b4e41f0942853342b27d0a5a11f5f05d6", "sha256": "c151df89db22b7a402606e7f67b0fcb0c323f1354923cb691275a0f714360435", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "proven-S10+-desktop-runtime-tall-screen-exception-pending-live"},
     {"canonical_path": "army_task.py", "owner_workspace": "AOZ_MIMO_ARMY", "owner_branch": "feature/army-recruitment-collection", "approved_commit": "43b1f04a3e50b3af9def7a40e58a52735ff0a24a", "git_blob": "e4f27855cabfba2b2ab4337546f7817482ff8514", "sha256": "c6b8ac3ad5fe04baa3f4c7dd0d4adeb360dec4156da042ee74970daca932eb76", "approval_state": "HISTORICAL_ACCEPTED", "evidence_ref": "owner-branch:feature/device-conversion-isolation@43b1f04a"},
@@ -71,8 +71,8 @@
     },
     "Quest": {
       "base_path": "patterns/Quest",
-      "asset_count": 24,
-      "required_asset_count": 24
+      "asset_count": 32,
+      "required_asset_count": 32
     },
     "ReadEmailTask": {
       "base_path": "patterns/ReadEmailTask",
@@ -1755,196 +1755,260 @@
       "size_bytes": 11618
     },
     {
+      "path": "patterns/Quest/Archive/btn_nhan_thuong_growth.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "961608f3cedb041c886f407b377e56ca29b79750f3e77431f1320f0d06d50907",
+      "size_bytes": 5789
+    },
+    {
+      "path": "patterns/Quest/Archive/btn_nhan_thuong_teal.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "c1db26011a73af85f28a372f26722a6d95c4881291323f1dac26a27a85ab6d11",
+      "size_bytes": 5659
+    },
+    {
+      "path": "patterns/Quest/Archive/template_growth_claim_vn.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "7f8a29e87e492929ee694676e03128ea53d73993ff5034659ed003351b42a392",
+      "size_bytes": 6413
+    },
+    {
+      "path": "patterns/Quest/Archive/template_quest_button_vn.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "d5bd3b18ca2818c9aad5d64447b43e9faf975f7eded2bb952f7001f88ca49ae8",
+      "size_bytes": 7097
+    },
+    {
+      "path": "patterns/Quest/Archive/template_quest_daily_unsel_vn.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "506b8a4969f779123e37dcbad7c9ac9d2d12149311aefdb0e9608753feeb6f0f",
+      "size_bytes": 9981
+    },
+    {
+      "path": "patterns/Quest/Archive/template_quest_growth_vn.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "f0487e8df73548e05de1aa705996d90a1ecf576ba53085625f72204ab35def7d",
+      "size_bytes": 8515
+    },
+    {
+      "path": "patterns/Quest/Archive/text_quest_growth_vn.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "5420be1ef04de6fd6bc4596e3d53063d488bfe0baf339f6279fc9a572083de3f",
+      "size_bytes": 2324
+    },
+    {
+      "path": "patterns/Quest/Archive/title_quest_vn.png",
+      "component": "Quest",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "044e2983c9880dc0b209554db23cd1653ee6a98ee891f49c925d6375669f1f9f",
+      "size_bytes": 3291
+    },
+    {
       "path": "patterns/Quest/template_daily_chest_closed_large.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "20e2a0887e3c609e3012c2640c3a9340ca2d011ec5b562a49474b5675d4c5180",
-      "size_bytes": 67
+      "sha256": "dbb59c348dcc19308be6242828f1f8638bed1fda9624e06eeb9efbc71c28fec4",
+      "size_bytes": 97
     },
     {
       "path": "patterns/Quest/template_daily_chest_closed_large.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "32eaf5e5a660bc91bed240165d66f6f3fae9d7b6c327180860b7be2b874602db",
-      "size_bytes": 7004
+      "sha256": "c843b517b7243225e8b150a5cd855a417f57d9035159afdb01132589edcaab51",
+      "size_bytes": 3081
     },
     {
       "path": "patterns/Quest/template_daily_chest_closed_small.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "1a5bfd02598449424ac7d9af2afd3fa1bd924e5c7cf521fa3095c711cbecb76f",
-      "size_bytes": 67
+      "sha256": "2b931bb2a944808b213992db94ac407706ec1a6c218bca1a8d638c1c4eff295a",
+      "size_bytes": 97
     },
     {
       "path": "patterns/Quest/template_daily_chest_closed_small.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "7de4eda3bdf663c5c5ab91de1a036848b964f3398b2b7a08317bfe368c9a5bea",
-      "size_bytes": 3543
+      "sha256": "f06a131e2b43a46cc40b1f390e2714d89d7399b8752e0db1f4398893963f5706",
+      "size_bytes": 2811
     },
     {
       "path": "patterns/Quest/template_daily_chest_opened_small.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "347cd345996359fa96071912cbbd28861d8327e99c0fab69abbcb1c1f08d9981",
-      "size_bytes": 67
+      "sha256": "866024fb82d424a401de8fecf05584a4ad03209bea9a8e174a710b2cb2b224a5",
+      "size_bytes": 145
     },
     {
       "path": "patterns/Quest/template_daily_chest_opened_small.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "4e0129c77de28e0b5254f7f931a4f32e33c111c8f3ad3026d8412ca2a33b0286",
-      "size_bytes": 4765
+      "sha256": "d02a2344b8d35d19db4bdd73f63ba9bd2003929266c1c4ea68749993ef2f7c2d",
+      "size_bytes": 3610
     },
     {
       "path": "patterns/Quest/template_daily_has_reward.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "ae5a6b077d47ba5ede12a6d35da6ba7eff535740513713aeabca670b326f2c07",
-      "size_bytes": 67
+      "sha256": "fb6f31a25a6463c38992556b614ebbf896841b3dc680072becbcd61ba2d67f88",
+      "size_bytes": 129
     },
     {
       "path": "patterns/Quest/template_daily_has_reward.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "f5fbb93e40a456b1b20297763a54927685026dc5cc90633fddb74ac2b24bb0b7",
-      "size_bytes": 911
+      "sha256": "ec3441582458acb63db72af66c96187edc9f71b49bb6221bfbdefb143cc3791d",
+      "size_bytes": 961
     },
     {
       "path": "patterns/Quest/template_growth_claim_action.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "5cddd7fb875c84faa2fa54ff580b916be666f4d65b2b74d889dea5bcacbb6822",
-      "size_bytes": 67
+      "sha256": "faeedd84c14d71524437d06649dddc44fd67323b012e8d89e34616e8219a2efc",
+      "size_bytes": 92
     },
     {
       "path": "patterns/Quest/template_growth_claim_action.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "4935316f1c65bb7a2b0d5143c3b1a43748cdb406722e718708a09d1a913e48d1",
-      "size_bytes": 4780
+      "sha256": "373f518f155f2d66c75bf6ee4d88743a8943784df450cddb7cffacf19e1431c2",
+      "size_bytes": 5398
     },
     {
       "path": "patterns/Quest/template_growth_group_has_reward.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "a61cc00cecdf94052bfc60fb8c34e30b3bc8d49716fd80d8e5973824daa82541",
-      "size_bytes": 67
+      "sha256": "f85aa9238f25092faf0087459be11db2cd1b61f0c2b0852cb357836099bd295e",
+      "size_bytes": 96
     },
     {
       "path": "patterns/Quest/template_growth_group_has_reward.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "f875a4650034638b3f0f5576fc7cdcba3b26f5e6d3fdc010eafc52f10e09c165",
-      "size_bytes": 1630
+      "sha256": "aca41a0e1670c34b1684c0e3dd65a502643bb40231c9b46e8cae1c66abf301a4",
+      "size_bytes": 2992
     },
     {
       "path": "patterns/Quest/template_growth_tab_action.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "37931fd4786b4e329fecd5b78118f83f1f4619bd1ff6b80cc8e5d9ab305d1fbe",
-      "size_bytes": 67
+      "sha256": "197dd844a99780d92ec67cdd3e976423ea2fcaab5508dd881f4bd4d72a8bad08",
+      "size_bytes": 90
     },
     {
       "path": "patterns/Quest/template_growth_tab_action.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "74ceb62196d05c82484c356f1b84dbb40a8bd15316b4ae0040fc1a8be2108292",
-      "size_bytes": 5327
+      "sha256": "a19d0b5ef4785e7f3ac96f876dab3eab21511c2b54d16d6405cb9119d51705f4",
+      "size_bytes": 7846
     },
     {
       "path": "patterns/Quest/template_mc_quest_reward.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "d5f1392013f6800dba0237340d99dd7c97b8b8f532374c1a63032efe8b55312e",
-      "size_bytes": 67
+      "sha256": "52e464499eda046e489cfcbece42710f9fc33bee0b6f066d544b51e70389cbd5",
+      "size_bytes": 88
     },
     {
       "path": "patterns/Quest/template_mc_quest_reward.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "fc7a09e3fe683fd242f18caeefe53192842572a768cce88eca35f0996b2034a8",
-      "size_bytes": 706
+      "sha256": "991b6a5436eb5e3d36ed467dcc22a8a7343a8165a0bcea6746e326b260608c8f",
+      "size_bytes": 691
     },
     {
       "path": "patterns/Quest/template_quest_button.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "47667cdfc31603ab904cb9168cd3d2381b40b8ebb896194158018a08b51bc0a6",
-      "size_bytes": 67
+      "sha256": "a89b513d4312a2cae78ca72f2ce2e48cd8953c7afdd1abd4834397f9f0980568",
+      "size_bytes": 85
     },
     {
       "path": "patterns/Quest/template_quest_button.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "ca9edfc235fa91209e339a1d8dfe64c6e9fe1d7db070b965977f8ef664daf2b5",
-      "size_bytes": 5219
+      "sha256": "27d1afb543211ee234c8293fbbc92f238a75ddfa178761351a1168da5b9c0104",
+      "size_bytes": 4197
     },
     {
       "path": "patterns/Quest/template_quest_daily.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "0cbf78501faf15479b7c7c5b702e40c73ab8ac7e3032bf4676cdbebe5654917f",
-      "size_bytes": 67
+      "sha256": "d91a4ab1198e7b0308c06e2770ef163e9ab775421b58897f88eb581ff8a88ee2",
+      "size_bytes": 84
     },
     {
       "path": "patterns/Quest/template_quest_daily.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "85d99171004e663640e60cc258f8c75b1370f8c64e5e090bf7acdae8ee2560b1",
-      "size_bytes": 5817
+      "sha256": "6976a7eb0e5d0b30f6ae3503208d5859ceef849cf0654562d2b407c8e6121f74",
+      "size_bytes": 8854
     },
     {
       "path": "patterns/Quest/template_quest_growth.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "37931fd4786b4e329fecd5b78118f83f1f4619bd1ff6b80cc8e5d9ab305d1fbe",
-      "size_bytes": 67
+      "sha256": "f8e2422a7143afc2c93e51a3a8f4bce0f82b399d3f089a1f5aef92db89c932ef",
+      "size_bytes": 85
     },
     {
       "path": "patterns/Quest/template_quest_growth.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "19f509c3a788a7ff4688abe6877bb7273783f110286cce57cbcc89f22a21bd2b",
-      "size_bytes": 5683
+      "sha256": "4463694efa517fd4b7760ff9ef3cafa4c1f6d99994ec20b635498a67743ed9f2",
+      "size_bytes": 8153
     },
     {
       "path": "patterns/Quest/template_quest_reward_popup.pickle",
       "component": "Quest",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "0c763e8f1ec3e36ef9c4cfb47b828f97430d23bd5025c8110669c6b7cb1ab1b6",
-      "size_bytes": 67
+      "sha256": "a9515f72988c0e3037f64cb931082d033b883061db1ff94967c60a7d4f7b7103",
+      "size_bytes": 91
     },
     {
       "path": "patterns/Quest/template_quest_reward_popup.png",
       "component": "Quest",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "8ce3797abf7a575b1df0b73e0c2939b15dcf4a2104db78828a6614abfb96033d",
-      "size_bytes": 11549
+      "sha256": "0206226e3774ec6aaafbaee3f00b65f031fbfb93fdb50e9ad0f912c01baa7a98",
+      "size_bytes": 13569
     },
     {
       "path": "patterns/ReadEmailTask/frame_mail_badge.pickle",

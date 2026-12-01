@@ -68,6 +68,7 @@ def test_import_does_not_load_legacy_navigator_or_missing_screenshot():
     [
         (652, (90, 594, 140, 650), (115, 622)),
         (822, (90, 749, 140, 819), (115, 784)),
+        (844, (90, 769, 140, 841), (115, 805)),
     ],
 )
 def test_detect_quest_button_uses_bottom_anchored_box(height, expected_box, expected_center):
@@ -83,7 +84,7 @@ def test_detect_quest_button_uses_bottom_anchored_box(height, expected_box, expe
     assert ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2) == expected_center
 
 
-@pytest.mark.parametrize("height", [652, 822])
+@pytest.mark.parametrize("height", [652, 822, 844])
 def test_detect_daily_tab_state_at_both_normalized_heights(height):
     detector = _detector_without_templates()
     daily = _tab_frame(height, "daily")
@@ -93,7 +94,7 @@ def test_detect_daily_tab_state_at_both_normalized_heights(height):
     assert detector.detect_quest_daily(growth)[0] is False
 
 
-@pytest.mark.parametrize("height", [652, 822])
+@pytest.mark.parametrize("height", [652, 822, 844])
 def test_detect_growth_tab_state_at_both_normalized_heights(height):
     detector = _detector_without_templates()
     daily = _tab_frame(height, "daily")
@@ -185,7 +186,7 @@ def test_mock_quest_run_finishes_in_main_city():
     assert target.has_reward is False
 
 
-def test_final_exit_sends_esc_then_reaches_main_city():
+def test_final_exit_clicks_safe_island_then_reaches_main_city():
     adapter = _Adapter()
     task = QuestTask(adapter, QuestConfig(screenshot_dir=str(ROOT / "debug")))
 
@@ -195,8 +196,9 @@ def test_final_exit_sends_esc_then_reaches_main_city():
         patch.object(task, "_detect_world_map", return_value=False),
         patch("quest_task.time.sleep"),
     ):
-        result, esc_count = task._run_final_exit()
+        result, action_count = task._run_final_exit()
 
     assert result is QuestResult.SUCCESS_MAIN_CITY
-    assert esc_count == 1
-    assert adapter.keys == ["{ESC}"]
+    assert action_count == 1
+    assert adapter.clicks == [(27, 23)]
+    assert adapter.keys == []

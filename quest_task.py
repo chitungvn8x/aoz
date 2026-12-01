@@ -887,9 +887,6 @@ class QuestTask:
 
     def _capture_screenshot(self) -> cv2.Mat:
         screenshot = self.adapter.capture_game_area()
-        is_direct_adb = hasattr(self.adapter, "serial") or hasattr(getattr(self.adapter, "base_adapter", None), "serial")
-        if is_direct_adb and screenshot is not None and len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
-            screenshot = cv2.cvtColor(screenshot, cv2.COLOR_RGB2BGR)
         self.screenshot_count += 1
 
         if self.screenshot_dir:
@@ -912,7 +909,9 @@ class QuestTask:
             pass
 
         try:
-            detected, _ = self._main_city_frame.detect(screenshot, threshold=0.15)
+            detected, _ = self._main_city_frame.detect(
+                screenshot, threshold=0.15, adapter=self.adapter
+            )
             if detected:
                 return True
         except Exception:
@@ -925,7 +924,9 @@ class QuestTask:
             ]:
                 try:
                     gf = GatherFrame(name, pattern_dir=pattern_dir)
-                    det, _ = gf.detect(screenshot, threshold=0.15)
+                    det, _ = gf.detect(
+                        screenshot, threshold=0.15, adapter=self.adapter
+                    )
                     if det:
                         return True
                 except Exception:
@@ -1415,14 +1416,44 @@ class QuestTask:
             print(f"[QuestTask] WORLD_MAP detection failed: {e}")
             return False
 
+    @staticmethod
+    def _top_left_back_arrow_center(screenshot: cv2.Mat) -> Optional[Tuple[int, int]]:
+        """Return the detected Quest back-arrow center in screenshot coordinates."""
+        if screenshot is None or screenshot.size == 0:
+            return None
+
+        arrow_path = os.path.join("patterns", "Shared", "top_left_back_arrow.png")
+        arrow = cv2.imread(arrow_path) if os.path.exists(arrow_path) else None
+        if arrow is None:
+            return None
+
+        h, w = screenshot.shape[:2]
+        arrow_h, arrow_w = arrow.shape[:2]
+        top_left = screenshot[0:min(100, h), 0:min(120, w)]
+        if top_left.shape[0] < arrow_h or top_left.shape[1] < arrow_w:
+            return None
+
+        try:
+            result = cv2.matchTemplate(top_left, arrow, cv2.TM_SQDIFF_NORMED)
+            min_score, _, min_location, _ = cv2.minMaxLoc(result)
+        except cv2.error:
+            return None
+
+        if min_score > 0.30:
+            return None
+        return (
+            int(min_location[0] + arrow_w / 2),
+            int(min_location[1] + arrow_h / 2),
+        )
+
     def _run_final_exit(self) -> Tuple[QuestResult, int]:
         """
-        Retract the Quest drawer through the island/outside anchor (F6).
+        Close Quest through its top-left Back arrow.
 
         ESC is forbidden here because it opens the Exit Game modal when the
-        drawer has already returned the game to Main City.
+        dialog has already returned the game to Main City.
         """
-        print("[QuestTask] Starting safe final drawer retraction")
+        print("[QuestTask] Starting safe final Quest exit")
         action_count = 0
 
         for exit_step in range(FINAL_EXIT_MAX_STEPS):
@@ -1443,24 +1474,11 @@ class QuestTask:
                 print(f"[QuestTask] Terminal state reached: WORLD_MAP (actions used: {action_count})")
                 return QuestResult.SUCCESS_WORLD_MAP, action_count
 
-            h, w = screenshot.shape[:2]
-            if h > 700:
-                exit_target = (40, 792)
-                self.adapter.click(*exit_target)
-            elif self._main_city_island_frame is not None and self._main_city_island_frame.click_box(
-                "click", self.adapter, screenshot
-            ):
-                box = self._main_city_island_frame.boxes["click"]
-                exit_target = (
-                    int((box[0][0] + box[1][0]) * w / 2),
-                    int((box[0][1] + box[1][1]) * h / 2),
-                )
-            else:
-                exit_target = (40, max(0, h - 30))
-                self.adapter.click(*exit_target)
+            exit_target = self._top_left_back_arrow_center(screenshot) or (27, 23)
+            self.adapter.click(*exit_target)
 
             action_count += 1
-            print(f"[QuestTask] Clicked safe island/outside target {exit_target}")
+            print(f"[QuestTask] Clicked top-left Back arrow target {exit_target}")
             time.sleep(1.5)
 
         # Guard exhausted — fail closed
