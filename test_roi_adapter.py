@@ -12,6 +12,7 @@ from roi_adapter import (
     get_anchor_for_frame,
     adapt_box_pixel,
     adapt_box_center,
+    adapt_point_pixel,
     FRAME_ANCHOR_MAP,
 )
 
@@ -107,6 +108,73 @@ class TestRoiAdapter(unittest.TestCase):
         det, score = gf.detect(img, threshold=0.26)
         self.assertFalse(det, f"Clean screen {p} false detected action menu, score={score}")
         self.assertGreater(score, 0.40)
+
+    def test_top_anchor_s10_plus_844_adds_39px_inset_and_preserves_652_822(self):
+        """AnchorType.TOP adds +39px on 400x844 (S10+) while keeping 652 and 822 unchanged."""
+        box = ((0.9, 0.012269938650306749), (1.0, 0.0705521472392638))
+        r_652 = adapt_box_pixel(box, 400, 652, anchor=AnchorType.TOP)
+        r_822 = adapt_box_pixel(box, 400, 822, anchor=AnchorType.TOP)
+        r_844 = adapt_box_pixel(box, 400, 844, anchor=AnchorType.TOP)
+
+        self.assertEqual(r_652, r_822)
+        self.assertEqual(r_844[0][0], r_652[0][0])
+        self.assertEqual(r_844[1][0], r_652[1][0])
+        self.assertEqual(r_844[0][1], r_652[0][1] + 39)
+        self.assertEqual(r_844[1][1], r_652[1][1] + 39)
+
+        c_652 = adapt_box_center(box, 400, 652, anchor=AnchorType.TOP)
+        c_844 = adapt_box_center(box, 400, 844, anchor=AnchorType.TOP)
+        self.assertEqual(c_844, (c_652[0], c_652[1] + 39))
+
+        self.assertEqual(adapt_point_pixel((20, 30), 400, 652, anchor=AnchorType.TOP), (20, 30))
+        self.assertEqual(adapt_point_pixel((20, 30), 400, 822, anchor=AnchorType.TOP), (20, 30))
+        self.assertEqual(adapt_point_pixel((20, 30), 400, 844, anchor=AnchorType.TOP), (20, 69))
+
+    def test_get_anchor_for_frame_detail_back_and_mail_dots_top(self):
+        """detail_back_button and mail_dots_button aliases must map to AnchorType.TOP."""
+        for name in (
+            "detail_back_button",
+            "frame_detail_back_button",
+            "mail_dots_button",
+            "frame_mail_dots_button",
+        ):
+            self.assertEqual(get_anchor_for_frame(name), AnchorType.TOP)
+
+    def test_s10_844_top_inset_detection_real_or_synthetic(self):
+        """Verify 400x844 TOP-anchored detection on real S10+ screenshots or synthetic fallback."""
+        from army_task import ArmyFrame
+        from gather_task import GatherFrame
+
+        army_frame = ArmyFrame("frame_detail_back_button", pattern_dir="patterns/Army")
+        army_sc_path = r"C:\Users\chitu\.gemini\antigravity\brain\e25e308b-beee-4cd9-963c-6c2198beaf06\s10_army_post_live.png"
+        if os.path.exists(army_sc_path):
+            sc1 = cv2.imread(army_sc_path)
+            det1, score1 = army_frame.detect(sc1)
+            self.assertTrue(det1, f"frame_detail_back_button failed on S10+ 400x844, score={score1}")
+        else:
+            sc1 = np.zeros((844, 400, 3), dtype=np.uint8)
+            box = army_frame.boxes["ref"]
+            (x1, y1), (x2, y2) = adapt_box_pixel(box, 400, 844, anchor=AnchorType.TOP)
+            ph, pw = army_frame.pattern.shape[:2]
+            sc1[y1:y1 + ph, x1:x1 + pw] = army_frame.pattern
+            det1, score1 = army_frame.detect(sc1)
+            self.assertTrue(det1, f"Synthetic frame_detail_back_button failed, score={score1}")
+
+        dots_frame = GatherFrame("mail_dots_button", pattern_dir="patterns/ReadEmailTask")
+        self.assertEqual(dots_frame.anchor, AnchorType.TOP)
+        email_sc_path = r"C:\Users\chitu\.gemini\antigravity\brain\e25e308b-beee-4cd9-963c-6c2198beaf06\s10_read_email_post_live.png"
+        if os.path.exists(email_sc_path):
+            sc2 = cv2.imread(email_sc_path)
+            det2, score2 = dots_frame.detect(sc2, threshold=0.28)
+            self.assertTrue(det2, f"mail_dots_button failed on S10+ 400x844, score={score2}")
+        else:
+            sc2 = np.zeros((844, 400, 3), dtype=np.uint8)
+            box = dots_frame.boxes["ref"]
+            (x1, y1), (x2, y2) = adapt_box_pixel(box, 400, 844, anchor=AnchorType.TOP)
+            ph, pw = dots_frame.pattern.shape[:2]
+            sc2[y1:y1 + ph, x1:x1 + pw] = dots_frame.pattern
+            det2, score2 = dots_frame.detect(sc2, threshold=0.28)
+            self.assertTrue(det2, f"Synthetic mail_dots_button failed, score={score2}")
 
 
 if __name__ == "__main__":

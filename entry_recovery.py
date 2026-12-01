@@ -179,7 +179,6 @@ class EntryRecovery:
                 "btn_daily_claim_green.png",
                 "btn_login_claim_teal.png",
                 "btn_nhan_thuong.png",
-                "top_left_back_arrow.png",
             ]:
                 r_path = os.path.join(shared_dir, r_name)
                 if os.path.exists(r_path):
@@ -455,6 +454,133 @@ class EntryRecovery:
             return self.adapter.screencap()
 
         return None
+
+    def has_overlay_evidence(self, screen: Optional[np.ndarray] = None) -> bool:
+        """Return whether *screen* contains tangible, dismissible overlay evidence."""
+        if screen is None:
+            try:
+                device = getattr(self, "device", None)
+                if device is not None and hasattr(device, "capture_screenshot"):
+                    screen = device.capture_screenshot()
+                else:
+                    screen = self.capture_screenshot()
+            except Exception:
+                return False
+
+        if screen is None or not isinstance(screen, np.ndarray) or screen.size == 0:
+            return False
+
+        try:
+            modal_detector = getattr(self, "is_modal_active", None)
+            if callable(modal_detector):
+                modal_result = modal_detector(screen)
+                modal_active = modal_result[0] if isinstance(modal_result, tuple) else modal_result
+                if bool(modal_active):
+                    return True
+        except Exception:
+            pass
+
+        try:
+            is_modal, reason = self.is_modal_container_confirmed(screen)
+            if is_modal and reason != "EXIT_GAME_MODAL":
+                return True
+        except Exception:
+            pass
+
+        try:
+            if self.is_event_takeover_banner_present(screen):
+                return True
+            if self.is_account_registration_modal_present(screen)[0]:
+                return True
+            if self.find_contextual_close_x(screen) is not None:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def safe_return_to_target(
+        self,
+        target_state: EntryState = EntryState.MAIN_CITY,
+        navigation_context: Optional[dict] = None,
+        max_steps: int = 4,
+        stop_event=None,
+    ) -> Tuple[bool, EntryState, str]:
+        """Boundedly retract from a task screen without acting on protected screens."""
+        final_state = EntryState.UNKNOWN
+        max_steps = max(0, int(max_steps))
+
+        for _ in range(max_steps):
+            if stop_event is not None and getattr(stop_event, "is_set", lambda: False)():
+                return False, final_state, "USER_STOP_REQUESTED"
+
+            screen = self.capture_screenshot()
+            if screen is None:
+                self.sleep_fn(0.25)
+                continue
+
+            final_state, _ = self.detect_state(screen)
+            if final_state == target_state:
+                return True, target_state, "REACHED_TARGET"
+
+            protected, protected_reason = self._is_protected_state(
+                screen, current_state=final_state
+            )
+            if protected and "CLEAN_ENTRY_STATE" not in protected_reason:
+                return False, final_state, f"PROTECTED_STATE: {protected_reason}"
+
+            if final_state in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY):
+                if self.toggle_entry_state(final_state, target_state):
+                    reason = (
+                        "TOGGLED_TO_WORLD_MAP"
+                        if target_state == EntryState.WORLD_MAP_READY
+                        else "TOGGLED_TO_MAIN_CITY"
+                    )
+                    return True, target_state, reason
+                continue
+
+            # An exit confirmation is never dismissed with another ESC.
+            if self.handle_exit_game_modal(screen):
+                continue
+            if self.handle_account_registration_modal(screen):
+                continue
+
+            overlay_evidence = self.has_overlay_evidence(screen)
+            if not overlay_evidence:
+                continue
+
+            # Safe retraction is attempted once first. If an overlay persists, use
+            # its contextual close control instead of issuing repeated blind ESCs.
+            self.press_esc()
+            self.sleep_fn(0.5)
+            fresh = self.capture_screenshot()
+            if fresh is None:
+                continue
+            final_state, _ = self.detect_state(fresh)
+            if final_state == target_state:
+                return True, target_state, "REACHED_TARGET"
+
+            fresh_protected, fresh_reason = self._is_protected_state(
+                fresh, current_state=final_state
+            )
+            if fresh_protected and "CLEAN_ENTRY_STATE" not in fresh_reason:
+                return False, final_state, f"PROTECTED_STATE: {fresh_reason}"
+
+            close_pos = self.find_close_x_button(fresh, threshold=0.12)
+            if close_pos is None:
+                close_pos = self.find_contextual_close_x(fresh, threshold=0.15)
+            if close_pos is not None:
+                self.click(*close_pos)
+                self.sleep_fn(0.5)
+
+        if stop_event is not None and getattr(stop_event, "is_set", lambda: False)():
+            return False, final_state, "USER_STOP_REQUESTED"
+
+        final_screen = self.capture_screenshot()
+        if final_screen is not None:
+            final_state, _ = self.detect_state(final_screen)
+            if final_state == target_state:
+                return True, target_state, "REACHED_TARGET"
+        return False, final_state, "MAX_STEPS_EXCEEDED"
 
     def press_esc(self) -> None:
         """Send a single ESC keyevent to emulator safely."""
@@ -1011,13 +1137,12 @@ class EntryRecovery:
 
     def handle_login_reward_or_modal(self, screenshot: np.ndarray, allow_esc: bool = True) -> bool:
         """
-        Detect and claim/dismiss login rewards, congratulations banners, or sub-menu pages.
+        Detect and claim/dismiss login rewards or congratulations banners.
 
         Args:
-            screenshot: Full emulator screenshot (400x652).
-            allow_esc: When False, NO ESC keyevent may be emitted by this handler
-                (the sub-page back-arrow branch skips its ESC press). Default True
-                preserves existing callers.
+            screenshot: Full emulator screenshot (400x652 / 400x822 / 400x844).
+            allow_esc: Preserved for caller compatibility; this handler does
+                not emit ESC keyevents.
         """
         if screenshot is None or screenshot.ndim != 3 or screenshot.shape[2] != 3:
             return False
@@ -1082,27 +1207,24 @@ class EntryRecovery:
                     self.sleep_fn(1.5)
                     return True
 
-            # 4. Check sub-page back arrow (x=10..70, y=10..55)
-            back_pat = self.reward_patterns.get("top_left_back_arrow.png")
-            if back_pat is not None and sh >= 55 and sw >= 70:
-                roi_back = sc[10:55, 10:70]
-                if roi_back.shape[0] >= back_pat.shape[0] and roi_back.shape[1] >= back_pat.shape[1]:
-                    res = cv2.matchTemplate(roi_back, back_pat, cv2.TM_SQDIFF_NORMED)
-                    min_val, _, min_loc, _ = cv2.minMaxLoc(res)
-                    if min_val <= 0.25:
-                        if allow_esc:
-                            cx = 10 + min_loc[0] + back_pat.shape[1] // 2
-                            cy = 10 + min_loc[1] + back_pat.shape[0] // 2
-                            print(f"[EntryRecovery] Sub-page back arrow detected at ({cx}, {cy}). Pressing ESC and clicking arrow...")
-                            self.press_esc()
-                            self.click(cx, cy)
-                            self.sleep_fn(1.5)
-                        else:
-                            print("[EntryRecovery] Sub-page back arrow detected. ESC suppressed (allow_esc=False).")
-                            self.sleep_fn(1.5)
-                        return True
-
         return False
+
+    def _is_quick_menu_drawer_open(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Return True if the Left Quick Menu drawer appears open (Drawer Retraction Rule guard)."""
+        if screenshot is None or screenshot.size == 0 or screenshot.std() < 5.0:
+            return False
+        drawer_pat_path = os.path.join(self.pattern_dir, "OfficerRecruit", "slot_officer_recruit_center.png")
+        if not os.path.exists(drawer_pat_path):
+            return False
+        pat = cv2.imread(drawer_pat_path)
+        if pat is None:
+            return False
+        sh, sw = screenshot.shape[:2]
+        roi = screenshot[int(sh * 0.15):int(sh * 0.85), 0:int(sw * 0.45)]
+        if roi.shape[0] < pat.shape[0] or roi.shape[1] < pat.shape[1]:
+            return False
+        res = cv2.matchTemplate(roi, pat, cv2.TM_SQDIFF_NORMED)
+        return float(cv2.minMaxLoc(res)[0]) <= 0.12
 
     def toggle_entry_state(
         self,
@@ -1154,6 +1276,7 @@ class EntryRecovery:
         allow_esc: bool = False,
         is_post_login_verify: bool = False,
         allow_task_esc_fallback: bool = True,
+        navigation_context: Optional[dict] = None,
     ) -> Tuple[bool, EntryState]:
         """
         Ensure emulator reaches target_state safely without sending blind ESC at Entry.
@@ -1174,6 +1297,7 @@ class EntryRecovery:
         tried_esc_for_banner = False
         sent_task_fallback_esc = False
         unknown_overlay_consecutive_count = 0
+        unknown_subpage_consecutive_count = 0
 
         caller_is_post_login = (
             is_post_login_verify
@@ -1321,6 +1445,45 @@ class EntryRecovery:
                 self.press_esc()
                 sent_task_fallback_esc = True
                 self.sleep_fn(2.0)
+                continue
+
+            # Bounded Sub-Page Recovery (1 ESC max per ensure_entry_state):
+            # Replaces removed top_left_back_arrow click. Only fires when stuck
+            # on a textured non-entry sub-page after verifying NOT MAIN_CITY,
+            # NOT WORLD_MAP_READY, NOT EXIT_GAME_MODAL, NOT protected state,
+            # and NOT Quick Menu drawer open.
+            is_textured_subpage = (
+                screenshot.mean() >= 5.0
+                and screenshot.std() >= 5.0
+                and not self._is_quick_menu_drawer_open(screenshot)
+            )
+            if is_textured_subpage:
+                unknown_subpage_consecutive_count += 1
+            else:
+                unknown_subpage_consecutive_count = 0
+
+            can_subpage_single_esc = (
+                not caller_is_post_login
+                and allow_task_esc_fallback
+                and not sent_task_fallback_esc
+                and unknown_subpage_consecutive_count >= 2
+                and is_textured_subpage
+                and self._is_aoz_foreground()
+            )
+            if can_subpage_single_esc:
+                print(
+                    f"[EntryRecovery] Non-entry sub-page detected "
+                    f"(consecutive={unknown_subpage_consecutive_count}). "
+                    f"Sending 1 bounded ESC..."
+                )
+                self.press_esc()
+                sent_task_fallback_esc = True
+                self.sleep_fn(1.5)
+                fresh_sc = self.capture_screenshot()
+                if fresh_sc is not None and self.is_exit_game_modal_present(fresh_sc)[0]:
+                    print("[EntryRecovery] Sub-page ESC triggered Exit Game modal. Safe intercept: clicking 'Không'...")
+                    self.handle_exit_game_modal(fresh_sc)
+                    self.sleep_fn(1.2)
                 continue
 
             if allow_esc:

@@ -326,7 +326,7 @@ class TestEntryRecovery(unittest.TestCase):
 
 
 class TestHandleLoginRewardAllowEsc(unittest.TestCase):
-    """D3 regression: allow_esc=False must suppress ALL ESC emission in handle_login_reward_or_modal."""
+    """L2 regression: top_left_back_arrow is permanently removed; sub-page uses 1 bounded ESC."""
 
     def setUp(self):
         self.adapter = MockAdapter()
@@ -335,81 +335,71 @@ class TestHandleLoginRewardAllowEsc(unittest.TestCase):
             pattern_dir="patterns",
             sleep_fn=lambda _: None,
         )
-        # Deterministic pattern set: only the sub-page back arrow can match,
-        # so the back-arrow branch is the only branch that can fire.
-        self.back_pat = np.full((8, 8, 3), 255, dtype=np.uint8)
-        self.recovery.reward_patterns = {"top_left_back_arrow.png": self.back_pat}
-        # Deterministic sub-page/back-arrow-style screenshot
-        self.screenshot = np.zeros((652, 400, 3), dtype=np.uint8)
-        self.screenshot[15:23, 15:23] = self.back_pat
-        # Neutralize unrelated detections so only branch 4 can trigger
+        # Textured non-entry sub-page screenshot (e.g. Mail/Thu screen with edge_mean >= 65)
+        rng = np.random.default_rng(42)
+        self.subpage_screenshot = rng.integers(90, 220, size=(844, 400, 3), dtype=np.uint8)
         self.recovery.find_close_x_button = MagicMock(return_value=None)
+        self.recovery.find_contextual_close_x = MagicMock(return_value=None)
 
-    def _assert_back_arrow_detected(self, handled):
-        """Back-arrow branch must be reached and still return handled=True."""
-        self.assertTrue(handled)
-
-    def test_back_arrow_allow_esc_false_sends_zero_esc(self):
-        """allow_esc=False -> branch handled, but ZERO keyevents recorded."""
-        handled = self.recovery.handle_login_reward_or_modal(self.screenshot, allow_esc=False)
-
-        self._assert_back_arrow_detected(handled)
+    def test_top_left_back_arrow_is_never_loaded_or_clicked(self):
+        """top_left_back_arrow.png must never be loaded into reward_patterns or clicked."""
+        self.assertNotIn("top_left_back_arrow.png", self.recovery.reward_patterns)
+        handled = self.recovery.handle_login_reward_or_modal(self.subpage_screenshot, allow_esc=True)
+        self.assertFalse(handled)
+        self.assertEqual(self.adapter.clicks, [])
         self.assertEqual(self.adapter.keyevents, [])
-        self.assertEqual(self.adapter.keys, [])
 
-    def test_back_arrow_allow_esc_true_sends_esc(self):
-        """allow_esc=True (default) -> ESC keyevent 4 IS sent (gating proven both ways)."""
-        handled = self.recovery.handle_login_reward_or_modal(self.screenshot, allow_esc=True)
-
-        self._assert_back_arrow_detected(handled)
-        self.assertEqual(self.adapter.keyevents, [4])
-
-    def test_back_arrow_default_allows_esc(self):
-        """Backward compatibility: omitted allow_esc defaults to True -> ESC sent."""
-        handled = self.recovery.handle_login_reward_or_modal(self.screenshot)
-
-        self._assert_back_arrow_detected(handled)
-        self.assertEqual(self.adapter.keyevents, [4])
-
-    def test_ensure_entry_state_allow_esc_false_propagates_no_esc(self):
-        """ensure_entry_state(allow_esc=False) propagates -> sub-page branch emits no ESC."""
-        self.recovery.capture_screenshot = MagicMock(return_value=self.screenshot)
+    def test_subpage_recovery_sends_single_bounded_esc_to_main_city(self):
+        """Stuck non-entry sub-page sends exactly 1 bounded ESC to recover to MAIN_CITY."""
+        self.recovery.capture_screenshot = MagicMock(return_value=self.subpage_screenshot)
         self.recovery.detect_state = MagicMock(
             side_effect=[
                 (EntryState.UNKNOWN, 1.0),
-                (EntryState.WORLD_MAP_READY, 0.01),
+                (EntryState.UNKNOWN, 1.0),
+                (EntryState.MAIN_CITY, 0.01),
             ]
         )
 
         success, final_state = self.recovery.ensure_entry_state(
-            EntryState.WORLD_MAP_READY, allow_esc=False
+            EntryState.MAIN_CITY, max_attempts=6, allow_esc=False
         )
 
         self.assertTrue(success)
-        self.assertEqual(final_state, EntryState.WORLD_MAP_READY)
-        self.assertEqual(self.adapter.keyevents, [])
+        self.assertEqual(final_state, EntryState.MAIN_CITY)
+        self.assertEqual(self.adapter.keyevents, [4])
+        self.assertEqual(self.adapter.clicks, [])
 
-    def test_ensure_entry_state_allow_esc_true_propagates_esc(self):
-        """ensure_entry_state(allow_esc=True) propagates -> sub-page branch sends ESC."""
-        self.recovery.capture_screenshot = MagicMock(return_value=self.screenshot)
-        self.recovery.detect_state = MagicMock(
-            side_effect=[
-                (EntryState.UNKNOWN, 1.0),
-                (EntryState.WORLD_MAP_READY, 0.01),
-            ]
-        )
+    def test_subpage_recovery_never_loops_blind_esc(self):
+        """Even if screen stays UNKNOWN for max_attempts=6, at most 1 ESC is sent."""
+        self.recovery.capture_screenshot = MagicMock(return_value=self.subpage_screenshot)
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
 
         success, final_state = self.recovery.ensure_entry_state(
-            EntryState.WORLD_MAP_READY, allow_esc=True
+            EntryState.MAIN_CITY, max_attempts=6, allow_esc=False
         )
 
-        self.assertTrue(success)
-        self.assertEqual(final_state, EntryState.WORLD_MAP_READY)
+        self.assertFalse(success)
+        self.assertEqual(final_state, EntryState.UNKNOWN)
         self.assertEqual(self.adapter.keyevents, [4])
+        self.assertEqual(self.adapter.clicks, [])
 
-    def test_dismiss_all_popups_back_arrow_never_sends_esc(self):
-        """dismiss_all_popups passes allow_esc=False -> back-arrow branch emits no ESC."""
-        self.recovery.capture_screenshot = MagicMock(return_value=self.screenshot)
+    def test_subpage_recovery_suppressed_when_drawer_open(self):
+        """Drawer Retraction Rule: never press ESC if Quick Menu drawer is open."""
+        self.recovery.capture_screenshot = MagicMock(return_value=self.subpage_screenshot)
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
+        self.recovery._is_quick_menu_drawer_open = MagicMock(return_value=True)
+
+        success, final_state = self.recovery.ensure_entry_state(
+            EntryState.MAIN_CITY, max_attempts=4, allow_esc=False
+        )
+
+        self.assertFalse(success)
+        self.assertEqual(final_state, EntryState.UNKNOWN)
+        self.assertEqual(self.adapter.keyevents, [])
+
+    def test_dismiss_all_popups_never_clicks_back_arrow_or_sends_esc_on_subpage(self):
+        """dismiss_all_popups passes allow_esc=False and never clicks removed back arrow."""
+        self.recovery.capture_screenshot = MagicMock(return_value=self.subpage_screenshot)
         self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
 
         success, final_state = self.recovery.dismiss_all_popups(max_attempts=2)
@@ -417,6 +407,7 @@ class TestHandleLoginRewardAllowEsc(unittest.TestCase):
         self.assertFalse(success)
         self.assertEqual(final_state, EntryState.UNKNOWN)
         self.assertEqual(self.adapter.keyevents, [])
+        self.assertEqual(self.adapter.clicks, [])
 
 
     def test_find_close_x_suppressed_on_clean_world_map(self):

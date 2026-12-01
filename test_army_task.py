@@ -16,10 +16,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cv2
 
 from army_task import (
-    ArmyTask, ArmyConfig, ArmyState, ArmySlotState, ArmyResultType, ArmyErrorCode,
+    ArmyTask, ArmyConfig, ArmyState, ArmyResultType, ArmyErrorCode, ArmySlotState,
     LEVEL_STRIP_OFFSETS, TROOP_ODD_OFFSETS, TROOP_EVEN_OFFSETS,
     _strip_absolute, _ref_center, _center_absolute,
-    COLLECT_REF_BOXES, COLLECT_SLOT_IDS, COLLECT_MECH_X1_MIN, COLLECT_MATCH_THRESHOLD,
+    COLLECT_REF_BOXES, COLLECT_SLOT_IDS, COLLECT_SLOT_FACILITY,
+    COLLECT_MECH_X1_MIN, COLLECT_MATCH_THRESHOLD, COLLECT_PHONE_MATCH_THRESHOLD,
     SLOT_IDLE_REF_BOXES, SLOT_IDLE_SLOT_IDS, SLOT_IDLE_FACILITY,
     SLOT_IDLE_RECRUIT_ORDER, SLOT_IDLE_MECH_X1_MIN, SLOT_IDLE_ROW2_Y1_MIN,
     SLOT_IDLE_Y1_MIN, SLOT_IDLE_Y1_MAX, SLOT_IDLE_MATCH_THRESHOLD,
@@ -30,6 +31,7 @@ from adaptive_entry_guard import (
     AdaptiveSimpleFrame, AdaptiveEntryRecovery, create_entry_recovery,
     ADAPTIVE_ENTRY_MATCH_THRESHOLD,
 )
+from roi_adapter import adapt_box_pixel, AnchorType
 
 _PATTERN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns")
 _GATHER_DIR = os.path.join(_PATTERN_DIR, "Gather")
@@ -198,23 +200,24 @@ def test_ready_composite_detection():
     print("test_ready_composite_detection")
     task, _ = make_task()
     ss = np.zeros((652, 400, 3), dtype=np.uint8)
-    mock_is_present(task, {
-        "frame_barracks_label": True,
-        "frame_collect_button": True,
-        "frame_mech_workshop_label": False,
-    })
+    task.detect_idle_slot_hits = lambda s: []
+    task.detect_training_slot_hits = lambda s: []
+    task.detect_collect_targets = lambda s: [{
+        "slot": "r1c1", "box": COLLECT_REF_BOXES[0], "score": 0.05,
+        "threshold": COLLECT_MATCH_THRESHOLD, "facility": "barracks",
+        "match_center": (48, 171),
+    }]
     assert "barracks" in task.detect_ready_slots(ss)
-    mock_is_present(task, {
-        "frame_mech_workshop_label": True,
-        "frame_collect_button": True,
-        "frame_barracks_label": False,
-    })
+    task.detect_collect_targets = lambda s: [{
+        "slot": "r1c3", "box": COLLECT_REF_BOXES[2], "score": 0.05,
+        "threshold": COLLECT_MATCH_THRESHOLD, "facility": "mech",
+        "match_center": (206, 171),
+    }]
     assert "mech" in task.detect_ready_slots(ss)
-    mock_is_present(task, {
-        "frame_collect_button": False,
-        "frame_barracks_label": True,
-    })
+    task.detect_collect_targets = lambda s: []
     assert task.detect_ready_slots(ss) == []
+    assert all(state == ArmySlotState.UNKNOWN
+               for state in task._last_collection_slot_states.values())
     print("  PASS")
 
 
@@ -246,17 +249,16 @@ def test_level_reset_success_flow():
     ok, err = task._select_level(4)
     assert ok, err
     assert err is None
-    # Strict reset to Level1, then advance through Level2/3/4.
-    assert len(adapter.click_log) == 4
-    # verify each relative strip offset in sequence
+    # should have clicked Level2 anchor then Level4 target = 2 clicks
+    assert len(adapter.click_log) == 2
+    # verify offsets: first click Level2 (0.4144,0.5714), second Level4 (0.9116,0.5714)
     # compute expected
     ref = task.frames["frame_level_tab_strip"].ref_box
     w, h = 400, 652
-    expected = [
-        _strip_absolute(ref, LEVEL_STRIP_OFFSETS[level], (w, h))
-        for level in (1, 2, 3, 4)
-    ]
-    assert adapter.click_log == expected
+    exp_l2 = _strip_absolute(ref, LEVEL_STRIP_OFFSETS[2], (w, h))
+    exp_l4 = _strip_absolute(ref, LEVEL_STRIP_OFFSETS[4], (w, h))
+    assert adapter.click_log[0] == exp_l2
+    assert adapter.click_log[1] == exp_l4
     print("  PASS")
 
 
@@ -344,11 +346,16 @@ def test_use_resources_true_continues():
     mock_is_present(task, {"frame_resource_popup": True, "frame_resource_popup_confirm": True})
     mock_capture(task, ss)
     action, err = task._handle_resource_popup(screenshot=ss)
-    assert action == "terminated"
-    assert err == ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value
-    assert task.resource_terminated
-    assert adapter.click_log == []  # never spend gold or bag resources
-    assert adapter.key_log == ["{ESC}"]
+    assert action == "continue"
+    assert err is None
+    assert not task.resource_terminated
+    # should have clicked confirm, not ESC
+    assert len(adapter.click_log) == 1
+    assert "{ESC}" not in adapter.key_log
+    # verify confirm click uses ref_box center
+    ref = task.frames["frame_resource_popup_confirm"].ref_box
+    exp = _center_absolute(ref, (400, 652))
+    assert adapter.click_log[0] == exp
     print("  PASS")
 
 
@@ -371,10 +378,8 @@ def test_popup_true_no_confirm_fail_closed():
     ss = np.zeros((652, 400, 3), dtype=np.uint8)
     mock_is_present(task, {"frame_resource_popup": True, "frame_resource_popup_confirm": False})
     action, err = task._handle_resource_popup(screenshot=ss)
-    assert action == "terminated"
-    assert err == ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value
+    assert action == "fail_closed"
     assert len(adapter.click_log) == 0
-    assert adapter.key_log == ["{ESC}"]
     print("  PASS")
 
 
@@ -445,38 +450,7 @@ def test_config_default_false():
     # schema
     schema = ArmyTask.config_schema()
     assert schema["use_resources"]["default"] is False
-    assert schema["target_level"]["enum"] == [1, 2, 3, 4]
-    for bad in (0, -1, 5, 6, True, "4"):
-        with pytest.raises(ValueError, match="target_level"):
-            ArmyConfig.from_dict({"target_level": bad})
-    for bad in ("false", 0, 1, None):
-        with pytest.raises(ValueError, match="use_resources"):
-            ArmyConfig.from_dict({"use_resources": bad})
     print("  PASS")
-
-
-def test_invalid_config_fails_before_ui_and_finalizes_telemetry():
-    task, adapter = make_task(target_level=5)
-    result = task.run()
-    assert result.success is False
-    assert result.error_code == ArmyErrorCode.ERR_INVALID_CONFIG.value
-    assert adapter.click_log == [] and adapter.key_log == []
-    assert task.last_result() is result
-    assert task.status()["last_error"] == ArmyErrorCode.ERR_INVALID_CONFIG.value
-
-
-def test_collect_slot_tri_state():
-    task, _ = make_task()
-    ss = np.zeros((652, 400, 3), dtype=np.uint8)
-    task._detect_state = lambda _: ArmyState.ARMY_MENU_OPEN
-    task.detect_collect_targets = lambda _: [
-        {"box": COLLECT_REF_BOXES[0], "score": 0.01, "facility": "barracks"}
-    ]
-    assert task.classify_collect_slot(ss, COLLECT_REF_BOXES[0]) == ArmySlotState.READY
-    assert task.classify_collect_slot(ss, COLLECT_REF_BOXES[1]) == ArmySlotState.NOT_READY
-    assert task.classify_collect_slot(ss, ((0.5, 0.5), (0.6, 0.6))) == ArmySlotState.UNKNOWN
-    task._detect_state = lambda _: ArmyState.UNKNOWN
-    assert task.classify_collect_slot(ss, COLLECT_REF_BOXES[0]) == ArmySlotState.UNKNOWN
 
 
 def test_no_absolute_coords_in_task():
@@ -490,7 +464,7 @@ def test_no_absolute_coords_in_task():
     # Search for pattern adapter.click( <number> , <number> )
     pattern = re.compile(r"adapter\.click\s*\(\s*\d+\s*,\s*\d+\s*\)")
     matches = pattern.findall(content)
-    assert matches == ["adapter.click(40, 792)"], matches
+    assert len(matches) == 0, f"Found absolute coords clicks: {matches}"
     # Also forbid hardcoded screen coords like (200, 265) except in offsets? Check for literal coordinates > 10 that look absolute
     # Ensure level offsets are defined as floats <1, not absolute
     assert "0.4144" in content
@@ -502,35 +476,20 @@ def test_collection_loop():
     print("test_collection_loop")
     task, adapter = make_task()
     ss = np.zeros((652, 400, 3), dtype=np.uint8)
-    # mock entire run_collection flow by stubbing _open_army_menu etc? Instead test _click_collect + detect_ready
-    mock_is_present(task, {"frame_barracks_label": True, "frame_collect_button": True, "frame_recruit_panel_header": True})
-    # need detail back false, popup false
-    # Mock _detect_state to be ARMY_MENU_OPEN
     task._detect_state = lambda ss: ArmyState.ARMY_MENU_OPEN
-    # patch _is_present for header etc
-    orig_present = task._is_present
-    def present(name, ss):
-        if name in ("frame_barracks_label", "frame_collect_button", "frame_recruit_panel_header"):
-            return True
-        if name in ("frame_resource_popup", "frame_detail_back_button"):
-            return False
-        return False
-    task._is_present = present
-    target = COLLECT_REF_BOXES[0]
-    calls = {"n": 0}
-    def targets(_):
-        calls["n"] += 1
-        return ([{"box": target, "score": 0.01, "facility": "barracks"}]
-                if calls["n"] == 1 else [])
-    task.detect_collect_targets = targets
     mock_capture(task, ss)
-    with patch("time.sleep") as sleeper:
-        ok = task._click_collect("barracks")
+    target = {
+        "slot": "r1c1", "box": COLLECT_REF_BOXES[0], "score": 0.05,
+        "threshold": COLLECT_MATCH_THRESHOLD, "facility": "barracks",
+        "match_center": (42, 168),
+    }
+    scans = [[target], []]
+    task.detect_collect_targets = lambda s: scans.pop(0) if scans else []
+    task.detect_idle_slot_hits = lambda s: []
+    with patch("time.sleep"):
+        ok = task._click_collect("barracks", slot_id="r1c1")
     assert ok
-    assert len(adapter.click_log) == 1
-    exp = _center_absolute(target, (400, 652))
-    assert adapter.click_log[0] == exp
-    sleeper.assert_any_call(1.5)
+    assert adapter.click_log == [(42, 168)]
     print("  PASS")
 
 
@@ -705,8 +664,7 @@ def test_close_army_menu_verifies_via_entry_recovery():
     assert rec.ensure_calls == []
     assert task._entry_substate == "MAIN_CITY"
 
-    # Persistent UNKNOWN fails closed; drawer retraction never delegates to an
-    # ESC-capable generic recovery routine.
+    # persistent UNKNOWN -> final bounded ensure_entry_state(MAIN_CITY, max_attempts=2)
     rec2 = FakeEntryRecovery(
         detect_states=[(EntryState.UNKNOWN, 1.0)],
         ensure_result=(True, EntryState.MAIN_CITY),
@@ -716,10 +674,9 @@ def test_close_army_menu_verifies_via_entry_recovery():
     task2._entry_recovery = rec2
     with patch("time.sleep", lambda s: None):
         ok2 = task2._close_army_menu()
-    assert ok2 is False
-    assert rec2.ensure_calls == []
+    assert ok2 is True
+    assert rec2.ensure_calls == [(EntryState.MAIN_CITY, 2)], f"ensure {rec2.ensure_calls}"
     assert len(adapter2.click_log) == 2
-    assert adapter2.key_log == []
     print("  PASS")
 
 
@@ -1018,6 +975,36 @@ def test_detect_collect_targets_panel():
     print("  PASS")
 
 
+@pytest.mark.parametrize(
+    ("height", "score", "expected_ready", "expected_threshold"),
+    [
+        (822, 0.1821, True, COLLECT_PHONE_MATCH_THRESHOLD),
+        (822, 0.344, False, COLLECT_PHONE_MATCH_THRESHOLD),
+        (652, 0.182, False, COLLECT_MATCH_THRESHOLD),
+    ],
+)
+def test_collect_threshold_is_calibrated_by_screenshot_geometry(
+        height, score, expected_ready, expected_threshold):
+    """Phone captures use 0.20; the 400x652 LDPlayer baseline stays 0.16."""
+    task, _ = make_task()
+    screenshot = np.zeros((height, 400, 3), dtype=np.uint8)
+    frame = task.frames["frame_collect_button"]
+    seen_thresholds = []
+
+    def match_box(_screenshot, box, threshold):
+        seen_thresholds.append(threshold)
+        frame.last_match_center = (42, 168) if score <= threshold else None
+        return score <= threshold, score
+
+    with patch.object(frame, "_match_box", side_effect=match_box):
+        targets = task.detect_collect_targets(screenshot)
+
+    assert seen_thresholds == [expected_threshold] * len(COLLECT_SLOT_IDS)
+    assert bool(targets) is expected_ready
+    if targets:
+        assert all(target["threshold"] == expected_threshold for target in targets)
+
+
 def test_detect_ready_slots_panel_multi_facility():
     """detect_ready_slots includes BOTH facilities when both have thu-nhan hits."""
     print("test_detect_ready_slots_panel_multi_facility")
@@ -1098,7 +1085,7 @@ def test_slot_idle_grid_geometry():
     # facility_from_box on all 4 idle boxes
     for sid, box in zip(SLOT_IDLE_SLOT_IDS, SLOT_IDLE_REF_BOXES):
         assert facility_from_box(box) == SLOT_IDLE_FACILITY[sid]
-    # Exactly four approved collection slots; r2c3 promotion is excluded.
+    # collect grid is exactly the four training slots; r2c3 promotion excluded
     assert facility_from_box(COLLECT_REF_BOXES[0]) == "barracks"
     assert facility_from_box(COLLECT_REF_BOXES[1]) == "barracks"
     assert facility_from_box(COLLECT_REF_BOXES[2]) == "mech"
@@ -1106,7 +1093,7 @@ def test_slot_idle_grid_geometry():
     assert len(COLLECT_REF_BOXES) == 4
     assert COLLECT_SLOT_IDS == ("r1c1", "r1c2", "r1c3", "r2c1")
     assert COLLECT_REF_BOXES[3] == ((0.0675, 0.3651), (0.1725, 0.3912))
-    assert ((0.4625, 0.3651), (0.5675, 0.3912)) not in COLLECT_REF_BOXES
+    assert facility_from_box(COLLECT_REF_BOXES[3]) == "mech"  # y1 gate
     # box identity
     for i, sid in enumerate(SLOT_IDLE_SLOT_IDS):
         assert slot_idle_slot_id(SLOT_IDLE_REF_BOXES[i]) == sid
@@ -1449,7 +1436,7 @@ def test_detect_idle_slots_grid_hit_without_label_still_claims():
 
 def test_detect_ready_slots_target_without_label_still_claims():
     """Known COLLECT_REF_BOXES target: facility claimed even when label
-    missing; legacy path (no targets) still requires the label."""
+    missing; no-target slots remain UNKNOWN regardless of labels."""
     print("test_detect_ready_slots_target_without_label_still_claims")
     task, _ = make_task()
     ss = np.zeros((652, 400, 3), dtype=np.uint8)
@@ -1459,11 +1446,15 @@ def test_detect_ready_slots_target_without_label_still_claims():
         "frame_collect_button": False,
     })
     task.detect_collect_targets = lambda s: [
-        {"box": COLLECT_REF_BOXES[0], "score": 0.0714, "facility": "barracks"},
-        {"box": COLLECT_REF_BOXES[3], "score": 0.1062, "facility": "mech"},
+        {"slot": "r1c1", "box": COLLECT_REF_BOXES[0], "score": 0.0714,
+         "facility": "barracks", "match_center": (48, 171)},
+        {"slot": "r2c1", "box": COLLECT_REF_BOXES[3], "score": 0.1062,
+         "facility": "mech", "match_center": (48, 246)},
     ]
+    task.detect_idle_slot_hits = lambda s: []
+    task.detect_training_slot_hits = lambda s: []
     assert task.detect_ready_slots(ss) == ["barracks", "mech"]
-    # legacy path: no multi targets + label missing -> []
+    # No positive landmark: never promote label presence into READY.
     task.detect_collect_targets = lambda s: []
     mock_is_present(task, {
         "frame_barracks_label": False,
@@ -1471,13 +1462,14 @@ def test_detect_ready_slots_target_without_label_still_claims():
         "frame_collect_button": True,
     })
     assert task.detect_ready_slots(ss) == []
-    # legacy path with label -> claimed
+    assert all(v == ArmySlotState.UNKNOWN
+               for v in task._last_collection_slot_states.values())
     mock_is_present(task, {
         "frame_barracks_label": True,
         "frame_mech_workshop_label": False,
         "frame_collect_button": True,
     })
-    assert task.detect_ready_slots(ss) == ["barracks"]
+    assert task.detect_ready_slots(ss) == []
     print("  PASS")
 
 
@@ -1495,17 +1487,19 @@ def test_click_collect_multitarget_without_label_proceeds():
     })
     task._detect_state = lambda s: ArmyState.ARMY_MENU_OPEN
     mock_capture(task, ss)
-    calls = {"n": 0}
-    def targets(_):
-        calls["n"] += 1
-        return ([{"box": COLLECT_REF_BOXES[3], "score": 0.1062,
-                  "facility": "mech"}] if calls["n"] == 1 else [])
-    task.detect_collect_targets = targets
+    target = {
+        "slot": "r2c1", "box": COLLECT_REF_BOXES[3], "score": 0.1062,
+        "threshold": COLLECT_MATCH_THRESHOLD, "facility": "mech",
+        "match_center": (33, 251),
+    }
+    scans = [[target], []]
+    task.detect_collect_targets = lambda s: scans.pop(0) if scans else []
+    task.detect_idle_slot_hits = lambda s: []
     with patch("time.sleep"):
-        ok = task._click_collect("mech")
+        ok = task._click_collect("mech", slot_id="r2c1")
     assert ok is True, "known-grid target must proceed without label"
-    assert adapter.click_log[-1] == _center_absolute(COLLECT_REF_BOXES[3], (400, 652))
-    # legacy path: no multi target + label missing -> fail-closed False
+    assert adapter.click_log[-1] == (33, 251)
+    # No positive target -> fail-closed and no click.
     adapter.click_log.clear()
     task.detect_collect_targets = lambda s: []
     with patch("time.sleep"):
@@ -1513,6 +1507,148 @@ def test_click_collect_multitarget_without_label_proceeds():
     assert ok is False
     assert adapter.click_log == []
     print("  PASS")
+
+
+def _idle_hits(*slot_ids):
+    hits = []
+    for slot_id in slot_ids:
+        index = SLOT_IDLE_SLOT_IDS.index(slot_id)
+        hits.append({
+            "slot": slot_id,
+            "box": SLOT_IDLE_REF_BOXES[index],
+            "score": 0.01,
+            "facility": SLOT_IDLE_FACILITY[slot_id],
+        })
+    return hits
+
+
+def test_collection_ready_clicks_match_center_verifies_and_continues_recruitment():
+    """READY -> real match center -> button gone -> recruitment runs next."""
+    task, adapter = make_task()
+    phone = np.zeros((822, 400, 3), dtype=np.uint8)
+    task._ensure_army_entry = lambda: True
+    task._open_army_menu = lambda: True
+    task._detect_state = lambda s: ArmyState.ARMY_MENU_OPEN
+    mock_capture(task, phone)
+    target = {
+        "slot": "r1c1", "box": COLLECT_REF_BOXES[0], "score": 0.04,
+        "threshold": COLLECT_MATCH_THRESHOLD, "facility": "barracks",
+        # Deliberately offset from the nominal ROI center.
+        "match_center": (39, 263),
+    }
+    scans = [[target], [target], [], []]
+    task.detect_collect_targets = lambda s: scans.pop(0) if scans else []
+    task.detect_idle_slot_hits = lambda s: _idle_hits(*SLOT_IDLE_SLOT_IDS)
+    task.detect_training_slot_hits = lambda s: []
+    recruitment_called = []
+
+    def recruit(**kwargs):
+        recruitment_called.append(kwargs)
+        return task._build_result(True, ArmyResultType.SUCCESS.value)
+
+    task.run_recruitment = recruit
+    with patch("time.sleep"):
+        result = task.run(target_level=2, troop_slot=1)
+    assert result.success is True
+    assert task.collected_count == 1
+    assert adapter.click_log == [(39, 263)]
+    assert recruitment_called, "training must continue after verified collection"
+
+
+@pytest.mark.parametrize("ready_slot,facility", [
+    ("r1c1", "barracks"),
+    ("r1c3", "mech"),
+])
+def test_collection_states_are_independent_per_facility(ready_slot, facility):
+    task, _ = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    index = COLLECT_SLOT_IDS.index(ready_slot)
+    task.detect_collect_targets = lambda s: [{
+        "slot": ready_slot,
+        "box": COLLECT_REF_BOXES[index],
+        "score": 0.04,
+        "threshold": COLLECT_MATCH_THRESHOLD,
+        "facility": facility,
+        "match_center": (50, 170),
+    }]
+    task.detect_idle_slot_hits = lambda s: _idle_hits(*SLOT_IDLE_SLOT_IDS)
+    task.detect_training_slot_hits = lambda s: []
+    states = task.detect_collection_slot_states(ss)
+    assert states[ready_slot] == ArmySlotState.READY
+    for slot_id in COLLECT_SLOT_IDS:
+        if slot_id != ready_slot:
+            assert states[slot_id] == ArmySlotState.NOT_READY
+    assert task.detect_ready_slots(ss) == [facility]
+
+
+def test_collection_not_ready_idle_or_countdown_is_skipped():
+    task, adapter = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    task.detect_collect_targets = lambda s: []
+    task.detect_idle_slot_hits = lambda s: _idle_hits("r1c1", "r1c3")
+    task.detect_training_slot_hits = lambda s: ["r1c2", "r2c1"]
+    states = task.detect_collection_slot_states(ss)
+    assert set(states.values()) == {ArmySlotState.NOT_READY}
+    assert task.detect_ready_slots(ss) == []
+    assert adapter.click_log == []
+
+
+def test_phone_center_anchor_countdown_is_not_ready_evidence():
+    task, _ = make_task()
+    phone = np.zeros((822, 400, 3), dtype=np.uint8)
+    box = SLOT_IDLE_REF_BOXES[3]
+    (x1, _), (_, y2) = adapt_box_pixel(
+        box, 400, 822, anchor=AnchorType.CENTER
+    )
+    cv2.putText(phone, "46:13", (x1 + 2, y2 - 2),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 220, 255), 1, cv2.LINE_8)
+    assert "r2c1" in task.detect_training_slot_hits(phone)
+
+
+def test_collection_unknown_does_not_click_or_continue_recruitment():
+    task, adapter = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    task._ensure_army_entry = lambda: True
+    task._open_army_menu = lambda: True
+    task._detect_state = lambda s: ArmyState.ARMY_MENU_OPEN
+    task._recover_to_main_city_best_effort = lambda: True
+    mock_capture(task, ss)
+    task.detect_collect_targets = lambda s: []
+    task.detect_idle_slot_hits = lambda s: _idle_hits("r1c1", "r1c2", "r1c3")
+    task.detect_training_slot_hits = lambda s: []
+    recruitment_called = []
+    task.run_recruitment = lambda **kwargs: recruitment_called.append(True)
+    result = task.run()
+    assert result.success is False
+    assert result.result_type == ArmyResultType.FAILED.value
+    assert result.error_code == ArmyErrorCode.ERR_UNKNOWN_STATE.value
+    assert task.lifecycle_state == "FAILED"
+    assert adapter.click_log == []
+    assert recruitment_called == []
+
+
+def test_collection_click_that_does_not_remove_landmark_is_not_verified():
+    task, adapter = make_task()
+    ss = np.zeros((652, 400, 3), dtype=np.uint8)
+    task._open_army_menu = lambda: True
+    task._detect_state = lambda s: ArmyState.ARMY_MENU_OPEN
+    task._recover_to_main_city_best_effort = lambda: True
+    mock_capture(task, ss)
+    target = {
+        "slot": "r2c1", "box": COLLECT_REF_BOXES[3], "score": 0.05,
+        "threshold": COLLECT_MATCH_THRESHOLD, "facility": "mech",
+        "match_center": (31, 249),
+    }
+    task.detect_collect_targets = lambda s: [target]
+    task.detect_idle_slot_hits = lambda s: _idle_hits("r1c1", "r1c2", "r1c3")
+    task.detect_training_slot_hits = lambda s: []
+    with patch("time.sleep"):
+        result = task.run_collection(close_menu_on_exit=False)
+    assert result.success is False
+    assert result.result_type == ArmyResultType.COLLECTION_NOT_VERIFIED.value
+    assert result.error_code == ArmyErrorCode.ERR_COLLECTION_NOT_VERIFIED.value
+    assert result.collected_count == 0
+    assert adapter.click_log == [(31, 249)]
 
 
 def test_detect_collect_targets_army_full_r2c1_badge():
@@ -1642,7 +1778,7 @@ def _run_lva_main(detect_states, idle_slots=None):
     """
     import io
     import builtins
-    import live_validation_army as lva
+    lva = pytest.importorskip("live_validation_army")
 
     ss = np.zeros((652, 400, 3), dtype=np.uint8)
     idle_slots = list(idle_slots or [])

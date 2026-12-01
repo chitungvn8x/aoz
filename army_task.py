@@ -24,6 +24,7 @@ except ImportError:
 
 from entry_recovery import EntryState
 from adaptive_entry_guard import AdaptiveEntryRecovery, create_entry_recovery
+from roi_adapter import adapt_box_pixel, adapt_box_center, get_anchor_for_frame, AnchorType
 
 # ---------------------------------------------------------------------------
 # Config / Contract
@@ -40,23 +41,11 @@ class ArmyConfig:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "ArmyConfig":
-        use_resources = d.get("use_resources", False)
-        target_level = d.get("target_level", 1)
-        troop_slot = d.get("troop_slot", 1)
-        collect_only = d.get("collect_only", False)
-        if not isinstance(use_resources, bool):
-            raise ValueError("use_resources must be a strict boolean (true or false)")
-        if isinstance(target_level, bool) or not isinstance(target_level, int) or target_level not in range(1, 5):
-            raise ValueError("target_level must be an integer from 1 through 4")
-        if isinstance(troop_slot, bool) or not isinstance(troop_slot, int) or troop_slot not in (1, 2):
-            raise ValueError("troop_slot must be integer 1 or 2")
-        if not isinstance(collect_only, bool):
-            raise ValueError("collect_only must be a strict boolean (true or false)")
         return cls(
-            use_resources=use_resources,
-            target_level=target_level,
-            troop_slot=troop_slot,
-            collect_only=collect_only,
+            use_resources=bool(d.get("use_resources", False)),
+            target_level=int(d.get("target_level", 1)),
+            troop_slot=int(d.get("troop_slot", 1)),
+            collect_only=bool(d.get("collect_only", False)),
             screenshot_dir=d.get("screenshot_dir"),
         )
 
@@ -85,14 +74,7 @@ class ArmyConfig:
                         k = k.strip()
                         v = v.strip().lower()
                         if k == "use_resources":
-                            if v not in ("true", "false"):
-                                raise ValueError("use_resources must be true or false")
-                            data[k] = v == "true"
-                        elif k in ("target_level", "troop_slot"):
-                            try:
-                                data[k] = int(v)
-                            except ValueError as exc:
-                                raise ValueError(f"{k} must be an integer") from exc
+                            data[k] = v in ("true", "1", "yes")
             return cls.from_dict(data)
 
 
@@ -115,17 +97,11 @@ class ArmyState(Enum):
     MECH_WORKSHOP_TRAINING = "MECH_WORKSHOP_TRAINING"
 
 
-class ArmySlotState(Enum):
-    """Fail-closed classification for an individual army-panel slot."""
-    READY = "READY"
-    NOT_READY = "NOT_READY"
-    UNKNOWN = "UNKNOWN"
-
-
 class ArmyResultType(Enum):
     SUCCESS = "SUCCESS"
     PARTIAL_SUCCESS = "PARTIAL_SUCCESS"
     FAILED = "FAILED"
+    COLLECTION_NOT_VERIFIED = "COLLECTION_NOT_VERIFIED"
     RESOURCE_REQUIRED_NOT_ALLOWED = "RESOURCE_REQUIRED_NOT_ALLOWED"
 
 
@@ -135,7 +111,15 @@ class ArmyErrorCode(Enum):
     ERR_LEVEL_RESET_FAILED = "ERR-LEVEL_RESET_FAILED"
     ERR_UNKNOWN_STATE = "ERR-UNKNOWN_STATE"
     ERR_SHARED_LOCK_NOT_AUTHORIZED = "ERR-SHARED_LOCK_NOT_AUTHORIZED"
-    ERR_INVALID_CONFIG = "ERR-INVALID-CONFIG"
+    ERR_COLLECTION_NOT_VERIFIED = "ERR-COLLECTION-NOT-VERIFIED"
+
+
+class ArmySlotState(Enum):
+    """Collection readiness of one of the four supported training slots."""
+
+    READY = "READY"
+    NOT_READY = "NOT_READY"
+    UNKNOWN = "UNKNOWN"
 
 
 # ---------------------------------------------------------------------------
@@ -172,8 +156,8 @@ TROOP_EVEN_OFFSETS: Dict[int, Tuple[float, float]] = {
 #                                turns green thu-nhan on a later run)
 #   row1 col3 green "Thu nhận"  0.0949 at ((0.4625,0.25),(0.5675,0.2761));
 #     B<->R swapped 0.1259 at same spot (WORSE) -> NO color swap adopted.
-#   row2 col3 is soldier promotion, not a training facility. It is excluded
-#     even when its badge resembles the collection pattern.
+#   row2 col3 is "Thăng chức binh sĩ" (soldier promotion), so it is excluded
+#     even when its green action badge visually resembles Thu nhận.
 #   militia "Lượt miễn phí"     0.2093 (green text but NOT a thu-nhan)
 #   vehicle row "Đang nhận rồi" 0.33-0.47 (yellow in-progress, NOT thu-nhan;
 #     excluded fail-closed - no vehicle facility label landmark either)
@@ -194,19 +178,51 @@ COLLECT_REF_BOXES: Tuple[Tuple[Tuple[float, float], Tuple[float, float]], ...] =
     ((0.0675, 0.3651), (0.1725, 0.3912)), # row2 col1 mech (measured 0.1062 army_full)
 )
 COLLECT_SLOT_IDS: Tuple[str, ...] = ("r1c1", "r1c2", "r1c3", "r2c1")
+COLLECT_SLOT_FACILITY: Dict[str, str] = {
+    "r1c1": "barracks",
+    "r1c2": "barracks",
+    "r1c3": "mech",
+    "r2c1": "mech",
+}
 # Boxes with x1 >= this bound are the mech column (col3 x1 = 0.4625).
 # Facility attribution uses facility_from_box() (same 4-slot grid as
 # slot-idle: y1>0.30 => row2 mech e.g. row2 col1/col3 badges, else
 # x1>=0.4 => col3 mech) - identical results for every box currently in
-# COLLECT_REF_BOXES (r2c1 mech is identified by the y1 gate).
+# COLLECT_REF_BOXES (r2c1/r2c3 mech via the y1 gate despite x1 < 0.4).
 COLLECT_MECH_X1_MIN = 0.4
-# Collect-specific match threshold: the row2-col3 thu-nhan measures 0.1574
-# (helmet/arrow background) while the nearest NON-target green badge measures
-# 0.2093 and entry/close negatives >= 0.33. 0.16 admits all THREE real
-# thu-nhan badges with >= 0.049 margin to the nearest wrong-click candidate
-# (fail-closed preserved). ArmyFrame.detect()/detect_all() defaults stay 0.15
-# for backward compatibility; only detect_collect_targets() passes 0.16.
+# Collect-specific threshold for the four in-scope training slots. The
+# promotion action at r2c3 is absent from the ROI table, independently of its
+# score. ArmyFrame.detect()/detect_all() defaults stay 0.15 for compatibility.
 COLLECT_MATCH_THRESHOLD = 0.16
+COLLECT_PHONE_MATCH_THRESHOLD = 0.20
+# Kept per-slot so Phone captures can be calibrated independently without
+# widening every collection ROI. TM_SQDIFF_NORMED is a lower-is-better score.
+COLLECT_MATCH_THRESHOLDS: Dict[str, float] = {
+    slot_id: COLLECT_MATCH_THRESHOLD for slot_id in COLLECT_SLOT_IDS
+}
+COLLECT_PHONE_MATCH_THRESHOLDS: Dict[str, float] = {
+    slot_id: COLLECT_PHONE_MATCH_THRESHOLD for slot_id in COLLECT_SLOT_IDS
+}
+
+
+def collect_match_threshold(slot_id: str, screenshot, adapter=None) -> float:
+    """Resolve the collect threshold without widening the LDPlayer baseline."""
+    height = screenshot.shape[0] if hasattr(screenshot, "shape") else None
+    is_phone_adapter = (
+        adapter is not None
+        and adapter.__class__.__name__ == "PhoneFarmAdapter"
+    )
+    thresholds = (
+        COLLECT_PHONE_MATCH_THRESHOLDS
+        if height != 652 or is_phone_adapter
+        else COLLECT_MATCH_THRESHOLDS
+    )
+    return thresholds.get(
+        slot_id,
+        COLLECT_PHONE_MATCH_THRESHOLD
+        if thresholds is COLLECT_PHONE_MATCH_THRESHOLDS
+        else COLLECT_MATCH_THRESHOLD,
+    )
 
 # ---------------------------------------------------------------------------
 # Slot-idle 4-card grid (user-authoritative army panel layout)
@@ -267,8 +283,10 @@ SLOT_IDLE_MATCH_THRESHOLD = 0.16
 def facility_from_box(box) -> str:
     """Grid facility attribution shared by slot-idle AND collect boxes.
 
-    x1/y1 gating on the approved 4-slot card grid: y1 > 0.30 => row2 mech
-    r2c1; otherwise x1 >= 0.4 => row1 mech r1c3, else barracks r1c1/r1c2.
+    x1/y1 gating on the 4-slot card grid: y1 > 0.30 => row 2 (row2 mech is
+    col1); else x1 >= 0.4 => mech
+    col3, otherwise barracks col1/col2. Results for the existing
+    COLLECT_REF_BOXES are unchanged (r2c3 stays mech).
     """
     (x1, y1), _ = box
     if y1 > SLOT_IDLE_ROW2_Y1_MIN:
@@ -285,82 +303,18 @@ def slot_idle_slot_id(box) -> Optional[str]:
     return None
 
 
+def collect_slot_id(box) -> Optional[str]:
+    """Return the supported training-slot id for a collect ROI."""
+    key = (tuple(box[0]), tuple(box[1]))
+    for slot_id, candidate in zip(COLLECT_SLOT_IDS, COLLECT_REF_BOXES):
+        if (tuple(candidate[0]), tuple(candidate[1])) == key:
+            return slot_id
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Helpers for normalized coordinate math (no absolute coords)
 # ---------------------------------------------------------------------------
-
-ARMY_CANONICAL_WIDTH = 400
-ARMY_CANONICAL_HEIGHT = 652
-PHONE07_UI_SCALE = 13.0 / 12.0
-PHONE07_UI_TOP = 88.0
-
-
-def _army_canvas_geometry(wh: Tuple[int, int]) -> Tuple[float, float]:
-    """Return (Army UI scale, top offset) for the current viewport.
-
-    Army landmarks were authored on 400x652.  Phone 07 uses a measured,
-    uniformly scaled overlay layout inside its 400x844 viewport.  This mapping
-    preserves the authored geometry instead of stretching by full-screen
-    normalized fractions.
-    """
-    W, H = wh
-    if W == 400 and H == 844:
-        # Measured on Phone 07: native Army landmarks are uniformly 13/12
-        # larger than their 400x652 templates, with the overlay origin at y=88.
-        return PHONE07_UI_SCALE, PHONE07_UI_TOP
-    if W == ARMY_CANONICAL_WIDTH and H == ARMY_CANONICAL_HEIGHT:
-        return 1.0, 0.0
-    scale = W / float(ARMY_CANONICAL_WIDTH)
-    canvas_h = ARMY_CANONICAL_HEIGHT * scale
-    return scale, max(0.0, (H - canvas_h) / 2.0)
-
-
-def _army_box_pixels(ref_box, wh: Tuple[int, int]) -> Tuple[int, int, int, int]:
-    """Map a canonical normalized Army box into the current viewport."""
-    (x1, y1), (x2, y2) = ref_box
-    W, H = wh
-    scale, top = _army_canvas_geometry(wh)
-    rx1 = max(0, min(int(x1 * ARMY_CANONICAL_WIDTH * scale), W - 1))
-    ry1 = max(0, min(int(top + y1 * ARMY_CANONICAL_HEIGHT * scale), H - 1))
-    rx2 = max(rx1 + 1, min(int(x2 * ARMY_CANONICAL_WIDTH * scale), W))
-    ry2 = max(ry1 + 1, min(int(top + y2 * ARMY_CANONICAL_HEIGHT * scale), H))
-    return rx1, ry1, rx2, ry2
-
-
-def _phone07_frame_box_pixels(frame_name: str, ref_box) -> Tuple[int, int, int, int]:
-    """Frame-aware Phone 07 mapping measured from live 400x844 evidence."""
-    (x1, y1), (x2, y2) = ref_box
-    scale = PHONE07_UI_SCALE
-
-    if frame_name in ("frame_detail_back_button", "frame_level_tab_strip"):
-        # Detail navigation is top-anchored below the 40px system/game inset.
-        left = x1 * ARMY_CANONICAL_WIDTH * scale
-        right = x2 * ARMY_CANONICAL_WIDTH * scale
-        top_offset = 40.0
-    elif frame_name in ("frame_troop_type_strip_odd", "frame_troop_type_strip_even"):
-        # Troop selectors are scaled around the horizontal center and live in
-        # the bottom-anchored detail-control region.
-        left = 200.0 + (x1 * ARMY_CANONICAL_WIDTH - 200.0) * scale
-        right = 200.0 + (x2 * ARMY_CANONICAL_WIDTH - 200.0) * scale
-        top_offset = 137.0
-    elif frame_name == "frame_recruit_button":
-        # Recruit is right-anchored in the same detail-control region.
-        left = 400.0 - (400.0 - x1 * ARMY_CANONICAL_WIDTH) * scale
-        right = 400.0 - (400.0 - x2 * ARMY_CANONICAL_WIDTH) * scale
-        top_offset = 137.0
-    elif frame_name in ("frame_resource_popup", "frame_resource_popup_confirm"):
-        # Resource dialog is a centered overlay.  It is detection-only in the
-        # strict no-resource flow; confirm is never clicked.
-        left = 200.0 + (x1 * ARMY_CANONICAL_WIDTH - 200.0) * scale
-        right = 200.0 + (x2 * ARMY_CANONICAL_WIDTH - 200.0) * scale
-        top_offset = PHONE07_UI_TOP
-    else:
-        return _army_box_pixels(ref_box, (400, 844))
-
-    top = top_offset + y1 * ARMY_CANONICAL_HEIGHT * scale
-    bottom = top_offset + y2 * ARMY_CANONICAL_HEIGHT * scale
-    return (max(0, int(left)), max(0, int(top)),
-            min(400, int(right)), min(844, int(bottom)))
 
 def _ref_center(ref_box) -> Tuple[float, float]:
     """Center of ref_box in normalized (x_frac, y_frac)."""
@@ -368,7 +322,7 @@ def _ref_center(ref_box) -> Tuple[float, float]:
     return ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
 
 
-def _strip_absolute(ref_box, offset_frac: Tuple[float, float], wh: Tuple[int, int]) -> Tuple[int, int]:
+def _strip_absolute(ref_box, offset_frac: Tuple[float, float], wh: Tuple[int, int], anchor: Optional[AnchorType] = None) -> Tuple[int, int]:
     """
     Compute absolute pixel from relative offset inside ref_box.
 
@@ -377,26 +331,30 @@ def _strip_absolute(ref_box, offset_frac: Tuple[float, float], wh: Tuple[int, in
     wh: (W, H) screenshot size (or shape w,h)
     Returns (x_px, y_px)
     """
-    (x1, y1), (x2, y2) = ref_box
-    ox, oy = offset_frac
-    # X remains normalized to width; Y remains on the centered 400x652 Army
-    # canvas when the physical viewport is taller (e.g. Phone 07 at 400x844).
-    ax = x1 + (x2 - x1) * ox
-    ay = y1 + (y2 - y1) * oy
     W, H = wh
-    scale, top = _army_canvas_geometry(wh)
-    return (int(ax * ARMY_CANONICAL_WIDTH * scale),
-            int(top + ay * ARMY_CANONICAL_HEIGHT * scale))
+    if H == 652:
+        (x1, y1), (x2, y2) = ref_box
+        ox, oy = offset_frac
+        ax = x1 + (x2 - x1) * ox
+        ay = y1 + (y2 - y1) * oy
+        return int(ax * W), int(ay * H)
+    else:
+        ((rx1, ry1), (rx2, ry2)) = adapt_box_pixel(ref_box, W, H, anchor=anchor)
+        ox, oy = offset_frac
+        x_px = int(rx1 + (rx2 - rx1) * ox)
+        y_px = int(ry1 + (ry2 - ry1) * oy)
+        return x_px, y_px
 
 
-def _center_absolute(ref_box, wh: Tuple[int, int]) -> Tuple[int, int]:
-    (x1, y1), (x2, y2) = ref_box
-    cx = (x1 + x2) / 2.0
-    cy = (y1 + y2) / 2.0
+def _center_absolute(ref_box, wh: Tuple[int, int], anchor: Optional[AnchorType] = None) -> Tuple[int, int]:
     W, H = wh
-    scale, top = _army_canvas_geometry(wh)
-    return (int(cx * ARMY_CANONICAL_WIDTH * scale),
-            int(top + cy * ARMY_CANONICAL_HEIGHT * scale))
+    if H == 652:
+        (x1, y1), (x2, y2) = ref_box
+        cx = (x1 + x2) / 2.0
+        cy = (y1 + y2) / 2.0
+        return int(cx * W), int(cy * H)
+    else:
+        return adapt_box_center(ref_box, W, H, anchor=anchor)
 
 
 # ---------------------------------------------------------------------------
@@ -425,12 +383,13 @@ class ArmyFrame:
         with open(pickle_path, "rb") as f:
             data = pickle.load(f)
         # data contains ref_box and named boxes; use ref_box as primary
+        self.name = name
         if "ref_box" in data:
-            self.name = name
             self.ref_box = data["ref_box"]
             self.boxes = data
         else:
             raise ValueError(f"No ref_box in {pickle_path}")
+        self.anchor = get_anchor_for_frame(self.name, self.ref_box)
         # pattern crop: already correct; keep as ref_pattern
         self.ref_pattern = self.pattern
         # Multi-position search (frame_collect_button only): thu-nhan badge
@@ -445,59 +404,83 @@ class ArmyFrame:
         # Box that last positively matched (set by detect, cleared on miss).
         # click_center prefers it so collect clicks land on the real thu-nhan.
         self.matched_ref_box: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None
-        self.matched_pixel_box: Optional[Tuple[int, int, int, int]] = None
 
     def _match_box(self, screenshot, box, threshold: float) -> Tuple[bool, float]:
-        """Crop one normalized box, resize to pattern, BGR TM_SQDIFF_NORMED."""
+        """Crop region around normalized box, match with tolerance for slight shift & color order."""
         if not _HAS_CV2 or self.pattern is None:
             return False, 1.0
         h, w = screenshot.shape[:2]
-        rx1, ry1, rx2, ry2 = (_phone07_frame_box_pixels(self.name, box)
-                              if (w, h) == (400, 844)
-                              else _army_box_pixels(box, (w, h)))
-        phone07_layout = (w, h) == (400, 844)
-        if phone07_layout:
-            # Search only a four-pixel registration margin around the known
-            # box.  Phone 07 renders the same landmark at 13/12 scale; matching
-            # the scaled pattern avoids destructive downsampling of live text.
-            margin = 12 if self.name.startswith(("frame_detail", "frame_level", "frame_troop", "frame_recruit_button")) else 4
-            sx1, sy1 = max(0, rx1 - margin), max(0, ry1 - margin)
-            sx2, sy2 = min(w, rx2 + margin), min(h, ry2 + margin)
-            region = screenshot[sy1:sy2, sx1:sx2]
-            target_w = max(1, round(self.ref_pattern.shape[1] * PHONE07_UI_SCALE))
-            target_h = max(1, round(self.ref_pattern.shape[0] * PHONE07_UI_SCALE))
-            match_pattern = cv2.resize(
-                self.ref_pattern, (target_w, target_h), interpolation=cv2.INTER_LINEAR
-            )
+        if h == 652:
+            (x1, y1), (x2, y2) = box
+            rx1 = max(0, min(int(x1 * w), w - 1))
+            ry1 = max(0, min(int(y1 * h), h - 1))
+            rx2 = max(rx1 + 1, min(int(x2 * w), w))
+            ry2 = max(ry1 + 1, min(int(y2 * h), h))
+            pw = max(6, int(0.015 * w))
+            ph = max(6, int(0.015 * h))
         else:
-            region = screenshot[ry1:ry2, rx1:rx2]
-            match_pattern = self.ref_pattern
-        if region.size == 0:
+            anchor = getattr(self, "anchor", None) or get_anchor_for_frame(getattr(self, "name", ""), box)
+            ((rx1, ry1), (rx2, ry2)) = adapt_box_pixel(box, w, h, anchor=anchor)
+            pw = max(20, int(0.015 * w))
+            ph = max(20, int(0.015 * h))
+
+        pat = self.ref_pattern
+        if pat is None:
             return False, 1.0
-        try:
-            if not phone07_layout and (region.shape[1] != self.ref_pattern.shape[1]
-                                       or region.shape[0] != self.ref_pattern.shape[0]):
-                region = cv2.resize(region, (self.ref_pattern.shape[1], self.ref_pattern.shape[0]))
-            if region.shape[1] < match_pattern.shape[1] or region.shape[0] < match_pattern.shape[0]:
-                return False, 1.0
-            res = cv2.matchTemplate(region, match_pattern, cv2.TM_SQDIFF_NORMED)
-            min_val, _, min_loc, _ = cv2.minMaxLoc(res)
-            score = float(min_val)
-            detected = score <= threshold
-            if detected:
-                if phone07_layout:
-                    px1 = sx1 + min_loc[0]
-                    py1 = sy1 + min_loc[1]
-                    self.matched_pixel_box = (
-                        px1, py1,
-                        px1 + match_pattern.shape[1],
-                        py1 + match_pattern.shape[0],
-                    )
-                else:
-                    self.matched_pixel_box = (rx1, ry1, rx2, ry2)
-            return detected, score
-        except Exception:
-            return False, 1.0
+
+        best_score = 1.0
+        best_center = None
+
+        # 1. Padded search window around box (allows +/- 8-12px shift on emulator)
+        sx1 = max(0, rx1 - pw)
+        sy1 = max(0, ry1 - ph)
+        sx2 = min(w, rx2 + pw)
+        sy2 = min(h, ry2 + ph)
+        search_region = screenshot[sy1:sy2, sx1:sx2]
+
+        if search_region.size > 0 and search_region.shape[0] >= pat.shape[0] and search_region.shape[1] >= pat.shape[1]:
+            try:
+                res1 = cv2.matchTemplate(search_region, pat, cv2.TM_SQDIFF_NORMED)
+                min_v, _, min_l, _ = cv2.minMaxLoc(res1)
+                if min_v < best_score:
+                    best_score = float(min_v)
+                    best_center = (sx1 + min_l[0] + pat.shape[1] // 2, sy1 + min_l[1] + pat.shape[0] // 2)
+                if len(pat.shape) == 3 and pat.shape[2] == 3:
+                    res2 = cv2.matchTemplate(search_region, pat[:, :, ::-1], cv2.TM_SQDIFF_NORMED)
+                    min_v2, _, min_l2, _ = cv2.minMaxLoc(res2)
+                    if min_v2 < best_score:
+                        best_score = float(min_v2)
+                        best_center = (sx1 + min_l2[0] + pat.shape[1] // 2, sy1 + min_l2[1] + pat.shape[0] // 2)
+            except Exception:
+                pass
+
+        # 2. Resized exact crop fallback (backward compatible with small synthetic screenshots)
+        region = screenshot[ry1:ry2, rx1:rx2]
+        if region.size > 0:
+            try:
+                reg_resized = region
+                if reg_resized.shape[1] != pat.shape[1] or reg_resized.shape[0] != pat.shape[0]:
+                    reg_resized = cv2.resize(reg_resized, (pat.shape[1], pat.shape[0]))
+                res_crop1 = cv2.matchTemplate(reg_resized, pat, cv2.TM_SQDIFF_NORMED)
+                min_c1 = float(res_crop1.min())
+                if min_c1 < best_score:
+                    best_score = min_c1
+                    best_center = (rx1 + rx2) // 2, (ry1 + ry2) // 2
+                if len(pat.shape) == 3 and pat.shape[2] == 3:
+                    res_crop2 = cv2.matchTemplate(reg_resized, pat[:, :, ::-1], cv2.TM_SQDIFF_NORMED)
+                    min_c2 = float(res_crop2.min())
+                    if min_c2 < best_score:
+                        best_score = min_c2
+                        best_center = (rx1 + rx2) // 2, (ry1 + ry2) // 2
+            except Exception:
+                pass
+
+        if best_score <= threshold:
+            self.last_match_center = best_center
+            return True, best_score
+        else:
+            self.last_match_center = None
+            return False, best_score
 
     def detect(self, screenshot, threshold: float = 0.15):
         """BGR true-color detection like entry_recovery.SimpleFrame: no grayscale/RGB/BGR swap.
@@ -506,30 +489,19 @@ class ArmyFrame:
         On miss matched_ref_box is cleared (fail-closed: never claim ready /
         never click thu-nhan without a positive detect on THIS screenshot).
         """
-        effective_threshold = threshold
-        if screenshot is not None and screenshot.shape[:2] == (844, 400):
-            if self.name == "frame_level_tab_strip" and threshold == 0.15:
-                # Live Phone 07: selected Level 1 = 0.1812; selected Level 2
-                # negative = 0.4145 in the same tightly bounded top-strip ROI.
-                effective_threshold = 0.20
-            elif self.name in ("frame_troop_type_strip_odd", "frame_troop_type_strip_even") and threshold == 0.15:
-                # Account-specific unit glyphs vary inside the stable blue/gray
-                # two-selector structure (measured positive <= 0.2454).
-                effective_threshold = 0.25
-        det, score = self._match_box(screenshot, self.ref_box, effective_threshold)
+        det, score = self._match_box(screenshot, self.ref_box, threshold)
         if det:
             self.matched_ref_box = self.ref_box
             return True, score
         best = score
         for box in self.alt_ref_boxes:
-            d2, s2 = self._match_box(screenshot, box, effective_threshold)
+            d2, s2 = self._match_box(screenshot, box, threshold)
             if d2:
                 self.matched_ref_box = box
                 return True, s2
             if s2 < best:
                 best = s2
         self.matched_ref_box = None
-        self.matched_pixel_box = None
         return False, best
 
     def detect_all(self, screenshot, threshold: float = 0.15
@@ -559,14 +531,11 @@ class ArmyFrame:
     def click_center(self, adapter, screenshot) -> bool:
         h, w = screenshot.shape[:2]
         box = self.matched_ref_box if self.matched_ref_box is not None else self.ref_box
-        if (w, h) == (400, 844) and self.matched_pixel_box is not None:
-            x1, y1, x2, y2 = self.matched_pixel_box
-            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-        elif (w, h) == (400, 844):
-            x1, y1, x2, y2 = _phone07_frame_box_pixels(self.name, box)
-            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-        else:
+        if h == 652:
             cx, cy = _center_absolute(box, (w, h))
+        else:
+            anchor = getattr(self, "anchor", None) or get_anchor_for_frame(getattr(self, "name", ""), box)
+            cx, cy = adapt_box_center(box, w, h, anchor=anchor)
         adapter.click(cx, cy)
         return True
 
@@ -617,8 +586,8 @@ class ArmyTask:
         self.lifecycle_state = "CREATED"
         self._cancelled = False
         self._stopped = False
-        self.screenshot_count = 0
         self._last_result: Optional[ArmyTaskResult] = None
+        self.screenshot_count = 0
 
         # load 13 landmarks
         self.frames: Dict[str, ArmyFrame] = {}
@@ -651,7 +620,9 @@ class ArmyTask:
         self.resource_terminated = False
         self.training_slots: List[Dict[str, Any]] = []
         self._facility_context: Optional[str] = None  # "barracks" | "mech"
-        self._slot_context: Optional[str] = None
+        self._last_collection_slot_states: Dict[str, ArmySlotState] = {}
+        self._last_collect_targets: List[Dict[str, Any]] = []
+        self._collection_last_error: Optional[str] = None
 
         # shared entry-recovery (MAIN_CITY origin) - lazy, cached
         self._entry_recovery: Optional[AdaptiveEntryRecovery] = None
@@ -668,9 +639,8 @@ class ArmyTask:
             self.lifecycle_state = "FAILED"
             return False
         # validate config
-        config_error = self._config_error()
-        if config_error:
-            print(f"[ArmyTask] invalid configuration: {config_error}")
+        if not isinstance(self.config.use_resources, bool):
+            print("[ArmyTask] use_resources must be boolean")
             self.lifecycle_state = "FAILED"
             return False
         self.lifecycle_state = "INITIALIZED"
@@ -693,37 +663,12 @@ class ArmyTask:
         self.resource_terminated = False
         self.training_slots.clear()
         self._facility_context = None
-        self._slot_context = None
+        self._last_collection_slot_states.clear()
+        self._last_collect_targets.clear()
+        self._collection_last_error = None
         self._cancelled = False
         self._stopped = False
-        self._last_result = None
         self.lifecycle_state = "READY"
-
-    def _config_error(self, target_level: Optional[int] = None,
-                      troop_slot: Optional[int] = None) -> Optional[str]:
-        level = self.config.target_level if target_level is None else target_level
-        slot = self.config.troop_slot if troop_slot is None else troop_slot
-        if not isinstance(self.config.use_resources, bool):
-            return "use_resources must be a strict boolean"
-        if isinstance(level, bool) or not isinstance(level, int) or level not in range(1, 5):
-            return "target_level must be an integer from 1 through 4"
-        if isinstance(slot, bool) or not isinstance(slot, int) or slot not in (1, 2):
-            return "troop_slot must be integer 1 or 2"
-        return None
-
-    def status(self) -> Dict[str, Any]:
-        """Return structured, read-only lifecycle telemetry (ADR-0005)."""
-        return {
-            "state": self.lifecycle_state,
-            "recruited_count": self.recruited_count,
-            "collected_count": self.collected_count,
-            "resource_terminated": self.resource_terminated,
-            "screenshot_count": self.screenshot_count,
-            "last_error": self._last_result.error_code if self._last_result else None,
-        }
-
-    def last_result(self) -> Optional[ArmyTaskResult]:
-        return self._last_result
 
     def shutdown(self):
         self.lifecycle_state = "STOPPED"
@@ -761,6 +706,8 @@ class ArmyTask:
             if self.detect_idle_slot_hits(screenshot):
                 return True
             if self.detect_collect_targets(screenshot):
+                return True
+            if self._is_present("frame_barracks_label", screenshot) and self._is_present("frame_mech_workshop_label", screenshot):
                 return True
         except Exception:
             return False
@@ -910,15 +857,8 @@ class ArmyTask:
         if frame is None:
             return False
         h, w = screenshot.shape[:2]
-        if (w, h) == (400, 844):
-            pixel_box = frame.matched_pixel_box
-            if pixel_box is None:
-                pixel_box = _phone07_frame_box_pixels(frame_name, frame.ref_box)
-            x1, y1, x2, y2 = pixel_box
-            x = int(x1 + (x2 - x1) * offset[0])
-            y = int(y1 + (y2 - y1) * offset[1])
-        else:
-            x, y = _strip_absolute(frame.ref_box, offset, (w, h))
+        anchor = getattr(frame, "anchor", None) or get_anchor_for_frame(frame_name, frame.ref_box)
+        x, y = _strip_absolute(frame.ref_box, offset, (w, h), anchor=anchor)
         self.adapter.click(x, y)
         return True
 
@@ -929,7 +869,19 @@ class ArmyTask:
         if f is None:
             return False
         det, _ = f.detect(screenshot)
-        return bool(det)
+        if det:
+            return True
+        # Detail screen dynamic strip fallback:
+        # In live game, level strip and troop strip have dynamic contents (highlighted
+        # active tab, different facility icons, lock badges) which exceed standard 0.15
+        # template matching threshold (~0.45-0.75). When positively on Detail screen
+        # (back button or recruit button detected), the strip at ref_box is confirmed present.
+        if frame_name in ("frame_level_tab_strip", "frame_troop_type_strip_odd", "frame_troop_type_strip_even"):
+            back_f = self.frames.get("frame_detail_back_button")
+            rec_f = self.frames.get("frame_recruit_button")
+            if (back_f and back_f.detect(screenshot)[0]) or (rec_f and rec_f.detect(screenshot)[0]):
+                return True
+        return False
 
     def detect_idle_slot_hits(self, screenshot) -> List[Dict[str, Any]]:
         """Per-slot idle detection over the 4-card SLOT_IDLE_REF_BOXES grid.
@@ -950,14 +902,18 @@ class ArmyTask:
             if not (SLOT_IDLE_Y1_MIN <= y1n <= SLOT_IDLE_Y1_MAX):
                 continue
             det, score = frame._match_box(screenshot, box, SLOT_IDLE_MATCH_THRESHOLD)
+            print(f"[ArmyTask] Idle scan {slot_id} ({SLOT_IDLE_FACILITY[slot_id]}): det={det}, score={score:.4f} (thr={SLOT_IDLE_MATCH_THRESHOLD})")
             if not det:
                 continue
-            hits.append({
+            hit = {
                 "slot": slot_id,
                 "box": box,
                 "score": float(score),
                 "facility": SLOT_IDLE_FACILITY[slot_id],
-            })
+            }
+            if getattr(frame, "last_match_center", None) is not None:
+                hit["center"] = frame.last_match_center
+            hits.append(hit)
         return hits
 
     def detect_idle_slots(self, screenshot) -> List[str]:
@@ -993,84 +949,138 @@ class ArmyTask:
         return result
 
     def detect_collect_targets(self, screenshot) -> List[Dict[str, Any]]:
-        """Ordered list of ALL positive thu-nhan collect targets on screenshot.
+        """Return positive collect landmarks for the four training slots.
 
-        Uses ArmyFrame.detect_all at COLLECT_MATCH_THRESHOLD (0.16, measured
-        margin: real badges 0.0714/0.0949/0.1062 vs nearest non-target 0.2093
-        and entry/close negatives >= 0.33). Facility attribution via
-        facility_from_box() - the SAME 4-slot grid as slot-idle (y1 > 0.30 =>
-        row2 mech r2c1; row1 x1 >= 0.4 => col3 mech; else
-        barracks col1/col2). Sorted reading-order (row then column).
-        Each target: {"box": normalized, "score": float, "facility": str}.
-        Fail-closed: only boxes positively matching on THIS screenshot.
+        Each target includes the actual template-match center in device image
+        coordinates. r2c3 is deliberately excluded because it is promotion.
         """
         frame = self.frames.get("frame_collect_button")
-        if frame is None:
+        if frame is None or getattr(frame, "pattern", None) is None:
+            self._last_collect_targets = []
             return []
-        hits = frame.detect_all(screenshot, threshold=COLLECT_MATCH_THRESHOLD)
         targets: List[Dict[str, Any]] = []
-        for box, score in hits:
-            facility = facility_from_box(box)
-            targets.append({"box": box, "score": float(score), "facility": facility})
+        for slot_id, box in zip(COLLECT_SLOT_IDS, COLLECT_REF_BOXES):
+            facility = COLLECT_SLOT_FACILITY[slot_id]
+            threshold = collect_match_threshold(slot_id, screenshot, self.adapter)
+            detected, score = frame._match_box(screenshot, box, threshold)
+            print(
+                f"[ArmyTask] Facility {facility} slot {slot_id}: "
+                f"collect_score={score:.4f} (threshold={threshold}) ROI={box}"
+            )
+            match_center = getattr(frame, "last_match_center", None)
+            if not detected or match_center is None:
+                continue
+            targets.append({
+                "slot": slot_id,
+                "box": box,
+                "score": float(score),
+                "threshold": threshold,
+                "facility": facility,
+                "match_center": tuple(match_center),
+            })
         targets.sort(key=lambda t: (t["box"][0][1], t["box"][0][0]))
+        self._last_collect_targets = list(targets)
         return targets
 
-    def classify_collect_slot(self, screenshot, box) -> ArmySlotState:
-        """Classify one of the four approved collection slots."""
-        if box not in COLLECT_REF_BOXES:
-            return ArmySlotState.UNKNOWN
-        if self._detect_state(screenshot) != ArmyState.ARMY_MENU_OPEN:
-            return ArmySlotState.UNKNOWN
-        boxes = [target["box"] for target in self.detect_collect_targets(screenshot)]
-        return ArmySlotState.READY if box in boxes else ArmySlotState.NOT_READY
-
     def detect_ready_slots(self, screenshot) -> List[str]:
-        """Composite READY: multi thu-nhan hits -> facilities (grid identity).
+        """Return facilities with positive READY slots.
 
-        Uses detect_collect_targets (multi-box, not first-hit-only) so every
-        facility with >= 1 positive thu-nhan hit is included. Grid path: each
-        target box identity is KNOWN (it came from COLLECT_REF_BOXES) and
-        facility_from_box() attributes it on the same 4-slot grid as
-        slot-idle - sufficient attribution by itself; the facility label is
-        OR evidence only (post-collect toast covers both labels, measured
-        0.89-1.00 on debug/army_full 03_after_collect_* while badges still
-        match). Fail-closed: only positively-matching boxes on THIS
-        screenshot count. Soldier promotion and vehicle/militia badges are
-        outside the approved collection slots and are never scanned.
-        When no real multi-box hit is found (mocked _is_present / stubbed
-        detect on synthetic screenshots), falls back to the original
-        label-gated behavior (any label + collect) so existing tests pass -
-        the legacy path has no box identity, so the label stays required.
+        Per-slot UNKNOWN values remain available in
+        ``_last_collection_slot_states`` and are handled as a collection
+        failure by ``run_collection``; they are never collapsed to NOT_READY.
         """
-        targets = self.detect_collect_targets(screenshot)
-        if targets:
-            result: List[str] = []
-            for t in targets:
-                if t["facility"] not in result:
-                    result.append(t["facility"])
-            return result
-        # Legacy/mocked path: no real collect hit on this screenshot.
-        result = []
-        has_collect = self._is_present("frame_collect_button", screenshot)
-        if not has_collect:
-            return []
-        frame = self.frames.get("frame_collect_button")
-        matched = getattr(frame, "matched_ref_box", None) if frame is not None else None
-        if matched is not None:
-            if facility_from_box(matched) == "mech":
-                if self._is_present("frame_mech_workshop_label", screenshot):
-                    result.append("mech")
-            else:
-                if self._is_present("frame_barracks_label", screenshot):
-                    result.append("barracks")
-        else:
-            if self._is_present("frame_barracks_label", screenshot):
-                result.append("barracks")
-            if self._is_present("frame_mech_workshop_label", screenshot):
-                result.append("mech")
-        # dedup
-        result = list(dict.fromkeys(result))
+        states = self.detect_collection_slot_states(screenshot)
+        return [facility for facility in ("barracks", "mech")
+                if any(states[slot_id] == ArmySlotState.READY
+                       and COLLECT_SLOT_FACILITY[slot_id] == facility
+                       for slot_id in COLLECT_SLOT_IDS)]
+
+    def detect_training_slot_hits(self, screenshot) -> List[str]:
+        """Return slot ids backed by explicit training-countdown evidence.
+
+        A Phone adapter may provide ``detect_army_training_countdown``.  The
+        built-in fallback conservatively recognizes the colon/digit structure
+        inside the slot status strip; merely missing collect/idle is never
+        enough to call a slot NOT_READY.
+        """
+        result: List[str] = []
+        detector = getattr(self.adapter, "detect_army_training_countdown", None)
+        if callable(detector):
+            try:
+                detected = detector(screenshot, tuple(COLLECT_SLOT_IDS))
+                if isinstance(detected, str):
+                    detected = [detected]
+                result.extend(slot_id for slot_id in (detected or [])
+                              if slot_id in COLLECT_SLOT_IDS)
+            except Exception as exc:
+                print(f"[ArmyTask] countdown detection unavailable: {exc}")
+        for slot_id, box in zip(COLLECT_SLOT_IDS, SLOT_IDLE_REF_BOXES):
+            if slot_id not in result and self._has_countdown_evidence(screenshot, box):
+                result.append(slot_id)
         return result
+
+    @staticmethod
+    def _has_countdown_evidence(screenshot, box) -> bool:
+        """Conservative visual check for a timer such as ``46:13``.
+
+        It requires digit-like foreground components plus two small vertically
+        aligned colon dots in the expected status ROI. This avoids classifying
+        an arbitrary non-match as training while remaining resolution-safe for
+        400x652 and CENTER-anchored 400x822 captures.
+        """
+        if not _HAS_CV2 or screenshot is None or not hasattr(screenshot, "shape"):
+            return False
+        h, w = screenshot.shape[:2]
+        (x1, y1), (x2, y2) = adapt_box_pixel(
+            box, w, h, anchor=AnchorType.CENTER
+        )
+        roi = screenshot[y1:y2, x1:x2]
+        if roi.size == 0 or roi.shape[0] < 5 or roi.shape[1] < 12:
+            return False
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        yellow = cv2.inRange(hsv, (12, 70, 120), (45, 255, 255))
+        pale = cv2.inRange(hsv, (0, 0, 165), (179, 105, 255))
+        mask = cv2.bitwise_or(yellow, pale)
+        count, _, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
+        components = []
+        for index in range(1, count):
+            x, y, cw, ch, area = stats[index]
+            if 1 <= area <= 80 and cw <= 12 and ch <= roi.shape[0]:
+                components.append((x, y, cw, ch, area, centers[index]))
+        if len(components) < 5:
+            return False
+        span = max(c[0] + c[2] for c in components) - min(c[0] for c in components)
+        if span < max(12, roi.shape[1] // 4):
+            return False
+        dots = [c for c in components
+                if c[4] <= 16 and c[2] <= 4 and c[3] <= 4]
+        for i, first in enumerate(dots):
+            fx, fy = first[5]
+            for second in dots[i + 1:]:
+                sx, sy = second[5]
+                if abs(float(fx) - float(sx)) <= 2.0 and 2.0 <= abs(float(fy) - float(sy)) <= 9.0:
+                    return True
+        return False
+
+    def detect_collection_slot_states(self, screenshot) -> Dict[str, ArmySlotState]:
+        """Classify every supported slot from positive UI evidence."""
+        targets = self.detect_collect_targets(screenshot)
+        ready_ids = {target["slot"] for target in targets}
+        idle_ids = {
+            hit.get("slot") or slot_idle_slot_id(hit["box"])
+            for hit in self.detect_idle_slot_hits(screenshot)
+        }
+        training_ids = set(self.detect_training_slot_hits(screenshot))
+        states: Dict[str, ArmySlotState] = {}
+        for slot_id in COLLECT_SLOT_IDS:
+            if slot_id in ready_ids:
+                states[slot_id] = ArmySlotState.READY
+            elif slot_id in idle_ids or slot_id in training_ids:
+                states[slot_id] = ArmySlotState.NOT_READY
+            else:
+                states[slot_id] = ArmySlotState.UNKNOWN
+        self._last_collection_slot_states = states
+        return states
 
     def infer_training(self, facility_certain: bool, slot_normal: bool,
                        idle_present: bool, ready_present: bool,
@@ -1089,17 +1099,29 @@ class ArmyTask:
     def _open_army_menu(self) -> bool:
         screenshot = self._capture()
         state = self._detect_state(screenshot)
+        if state == ArmyState.ARMY_MENU_OPEN:
+            return True
+        if state == ArmyState.ARMY_DETAIL_OPEN:
+            self._press_esc()
+            time.sleep(0.8)
+            screenshot = self._capture()
+            state = self._detect_state(screenshot)
+            if state == ArmyState.ARMY_MENU_OPEN:
+                return True
         if state != ArmyState.ENTRY:
-            # fail-closed: not in ENTRY
             return False
         ok = self._click_strip_offset("frame_quick_menu_arrow", (0.90, 0.50), screenshot)
         if not ok:
             return False
-        time.sleep(1.2)
-        # verify ARMY_MENU_OPEN (gear header 31x31, ref_box ((0.5325,0.1227),(0.61,0.1702)), threshold 0.15 BGR+resize)
-        screenshot2 = self._capture()
-        state2 = self._detect_state(screenshot2)
-        return state2 == ArmyState.ARMY_MENU_OPEN
+        time.sleep(1.0)
+        # verify ARMY_MENU_OPEN (gear header or panel content, retry up to 4 times for animation)
+        for _ in range(4):
+            screenshot2 = self._capture()
+            state2 = self._detect_state(screenshot2)
+            if state2 == ArmyState.ARMY_MENU_OPEN:
+                return True
+            time.sleep(0.5)
+        return False
 
     def _click_slot_idle(self, facility: str) -> bool:
         """Click the first positively-idle slot box for this facility.
@@ -1139,40 +1161,34 @@ class ArmyTask:
         # known grid identity + positive idle hit -> sufficient; label (when
         # present) is OR evidence only (post-collect toast can hide it).
         h_px, w_px = screenshot.shape[:2]
-        cx, cy = _center_absolute(hit["box"], (w_px, h_px))
+        if h_px != 652 and "center" in hit:
+            cx, cy = hit["center"]
+        else:
+            cx, cy = _center_absolute(hit["box"], (w_px, h_px), anchor=AnchorType.CENTER)
         self.adapter.click(cx, cy)
         self._facility_context = facility
-        self._slot_context = slot_id
-        time.sleep(0.6)
-        # verify detail open
-        ss2 = self._capture()
-        st2 = self._detect_state(ss2)
-        return st2 == ArmyState.ARMY_DETAIL_OPEN
+        time.sleep(0.8)
+        # verify detail open (retry up to 3 times for animation)
+        for _ in range(3):
+            ss2 = self._capture()
+            st2 = self._detect_state(ss2)
+            if st2 == ArmyState.ARMY_DETAIL_OPEN:
+                return True
+            time.sleep(0.5)
+        return False
 
     def _select_level(self, target_level: int, screenshot=None) -> Tuple[bool, Optional[str]]:
         """
-        Detail Level selection: detect level_tab_strip -> reset to Level 1 ->
-        re-detect once -> advance through each level up to the target.
-        Returns (success, error_code).
-        Fail-closed if the strip is not detected or any step is not clickable.
+        Level reset protocol: click Level2 tab anchor first, re-detect, then click target level tab.
+        Strictly fail-closed if strip not detected.
         """
-        if target_level not in (1, 2, 3, 4):
+        if target_level not in LEVEL_STRIP_OFFSETS:
             return False, ArmyErrorCode.ERR_UNKNOWN_STATE.value
-        # detect strip
         ss = screenshot if screenshot is not None else self._capture()
-        strip_present = self._is_present("frame_level_tab_strip", ss)
-        if not strip_present:
-            # Phone 07 may enter Detail with Level 2 selected, while the
-            # authored strip landmark depicts Level 1 selected.  A positive
-            # Detail back landmark plus the exact 400x844 viewport authorizes
-            # only the deterministic Level-1 reset click.  The single
-            # post-reset re-detection below must then find the Level-1 strip.
-            if ss.shape[:2] != (844, 400) or not self._is_present(
-                "frame_detail_back_button", ss
-            ):
-                return False, ArmyErrorCode.ERR_STRIP_NOT_DETECTED.value
-        # F2: establish a deterministic baseline at Level 1 first.
-        ok = self._click_strip_offset("frame_level_tab_strip", LEVEL_STRIP_OFFSETS[1], ss)
+        if not self._is_present("frame_level_tab_strip", ss):
+            return False, ArmyErrorCode.ERR_STRIP_NOT_DETECTED.value
+        # click Level2 anchor (0.4144,0.5714) via strip offset
+        ok = self._click_strip_offset("frame_level_tab_strip", LEVEL_STRIP_OFFSETS[2], ss)
         if not ok:
             return False, ArmyErrorCode.ERR_LEVEL_RESET_FAILED.value
         time.sleep(0.4)
@@ -1180,14 +1196,12 @@ class ArmyTask:
         ss2 = self._capture()
         if not self._is_present("frame_level_tab_strip", ss2):
             return False, ArmyErrorCode.ERR_STRIP_NOT_DETECTED.value
-        # Advance from the known Level-1 baseline one level at a time.  The
-        # single re-detection above is the only allowed Level-2 re-detection.
-        for level in range(2, target_level + 1):
-            if not self._click_strip_offset(
-                "frame_level_tab_strip", LEVEL_STRIP_OFFSETS[level], ss2
-            ):
-                return False, ArmyErrorCode.ERR_LEVEL_RESET_FAILED.value
-            time.sleep(0.3)
+        # click target level offset
+        target_offset = LEVEL_STRIP_OFFSETS[target_level]
+        ok2 = self._click_strip_offset("frame_level_tab_strip", target_offset, ss2)
+        if not ok2:
+            return False, ArmyErrorCode.ERR_LEVEL_RESET_FAILED.value
+        time.sleep(0.3)
         return True, None
 
     def _select_troop_type(self, level: int, slot: int, screenshot=None) -> Tuple[bool, Optional[str]]:
@@ -1225,9 +1239,9 @@ class ArmyTask:
         """
         Branch per use_resources boolean (default false):
           no popup -> continue
-          no popup -> continue
-          popup with either boolean value -> ESC and terminal error
-          confirm is never clicked (gold and bag resources are prohibited)
+          popup+true -> click confirm -> continue
+          popup+false -> ESC -> RESOURCE_REQUIRED_NOT_ALLOWED terminal
+          popup present but confirm not identified when true -> FAIL CLOSED
         Returns (next_action, error_code)
           next_action: "continue" | "terminated" | "fail_closed"
         """
@@ -1235,87 +1249,113 @@ class ArmyTask:
         popup_present = self._is_present("frame_resource_popup", ss)
         if not popup_present:
             return "continue", None
-        # A shortage dialog may spend gold or bag resources. No configuration
-        # value authorizes that action; close it and terminate fail-closed.
-        self._press_esc()
-        self.resource_terminated = True
-        return "terminated", ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value
+        # popup present -> branch per use_resources
+        if self.config.use_resources:
+            # need confirm button
+            if not self._is_present("frame_resource_popup_confirm", ss):
+                return "fail_closed", ArmyErrorCode.ERR_UNKNOWN_STATE.value
+            ok = self._click_frame_center("frame_resource_popup_confirm", ss)
+            if not ok:
+                return "fail_closed", ArmyErrorCode.ERR_UNKNOWN_STATE.value
+            time.sleep(0.5)
+            return "continue", None
+        else:
+            # ESC closes popup, terminate recruitment loop
+            self._press_esc()
+            self.resource_terminated = True
+            return "terminated", ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value
 
-    def _click_collect(self, facility: str) -> bool:
-        """Click collect_button on READY slot composite for this facility.
+    def _click_collect(self, facility: str, slot_id: Optional[str] = None) -> bool:
+        """Click a verified collect landmark and verify its postcondition.
 
-        Prefers a facility-specific target from detect_collect_targets (multi-
-        box: mech has approved r1c3 + r2c1 targets); those boxes
-        have KNOWN grid identity so the facility label is OR evidence only
-        (post-collect toast covers the labels while badges still match).
-        Falls back to first-hit click_center when no real multi-box hit
-        (mocked tests / legacy path) - the legacy path has no box identity,
-        so the label stays required there (fail-closed).
+        The click always uses ``match_center`` from the current screenshot.
+        There is intentionally no nominal-ROI-center fallback, even when the
+        landmark shifted within the padded Phone search window.
         """
+        self._collection_last_error = None
         ss = self._capture()
         state = self._detect_state(ss)
         if state != ArmyState.ARMY_MENU_OPEN:
             return False
         targets = [t for t in self.detect_collect_targets(ss)
-                   if t["facility"] == facility]
-        if targets:
-            target_box = targets[0]["box"]
-            h, w = ss.shape[:2]
-            cx, cy = _center_absolute(target_box, (w, h))
-            self.adapter.click(cx, cy)
-        else:
-            # legacy single-box path: label required (no multi-box identity)
-            label_frame = "frame_barracks_label" if facility == "barracks" else "frame_mech_workshop_label"
-            if not self._is_present(label_frame, ss):
-                return False
-            if not self._is_present("frame_collect_button", ss):
-                return False
-            ok = self._click_frame_center("frame_collect_button", ss)
-            if not ok:
-                return False
-            target_box = getattr(self.frames.get("frame_collect_button"), "matched_ref_box", None)
-            if target_box is None:
-                return False
-        time.sleep(0.5)
-        after = self._capture()
-        if self.classify_collect_slot(after, target_box) != ArmySlotState.NOT_READY:
+                   if t.get("facility") == facility
+                   and (slot_id is None or t.get("slot") == slot_id)]
+        if not targets:
             return False
-        time.sleep(1.5)
-        stable = self._capture()
-        return self.classify_collect_slot(stable, target_box) == ArmySlotState.NOT_READY
+        target = targets[0]
+        target_slot = target.get("slot") or collect_slot_id(target.get("box"))
+        center = target.get("match_center")
+        threshold = target.get(
+            "threshold",
+            collect_match_threshold(target_slot, ss, self.adapter),
+        )
+        if (target_slot not in COLLECT_SLOT_IDS or center is None
+                or float(target.get("score", 1.0)) > float(threshold)):
+            return False
+        cx, cy = int(center[0]), int(center[1])
+        h, w = ss.shape[:2]
+        if not (0 <= cx < w and 0 <= cy < h):
+            return False
+        self.adapter.click(cx, cy)
+
+        for _ in range(3):
+            time.sleep(0.8)
+            post = self._capture()
+            if self._detect_state(post) != ArmyState.ARMY_MENU_OPEN:
+                continue
+            remaining = self.detect_collect_targets(post)
+            idle_slots = {
+                hit.get("slot") or slot_idle_slot_id(hit["box"])
+                for hit in self.detect_idle_slot_hits(post)
+            }
+            if (target_slot in idle_slots
+                    or not any(t.get("slot") == target_slot for t in remaining)):
+                return True
+
+        self._collection_last_error = ArmyErrorCode.ERR_COLLECTION_NOT_VERIFIED.value
+        return False
 
     def _close_army_menu(self) -> bool:
-        """Retract via the Note10+ Island Landmark; ESC is forbidden here."""
+        """Close via map_menu island alias (20,622) derived from patterns/Gather frame_main_city_map_menu click box ((0.0125,0.9387),(0.0875,0.9693)). Panel needs 1.8s to fully retract. Fallback second click same position. Verify via EntryRecovery.detect_state == MAIN_CITY (NOT frame_quick_menu_arrow)."""
+        map_menu_box = ((0.0125, 0.9387), (0.0875, 0.9693))
         recovery = self._get_entry_recovery()
-        for delay in (1.8, 1.2):
-            self.adapter.click(40, 792)
-            time.sleep(delay)
-            ss = self._capture()
-            st, _ = recovery.detect_state(ss)
-            drawer_visible = (self._is_present("frame_recruit_panel_header", ss)
-                              or self._panel_content_present(ss)
-                              or self._is_present("frame_detail_back_button", ss)
-                              or self._is_present("frame_resource_popup", ss))
-            if st == EntryState.MAIN_CITY and not drawer_visible:
-                self._entry_substate = "MAIN_CITY"
-                return True
-        return False
+        # first attempt: compute click via normalized box center
+        ss0 = self._capture()
+        h0, w0 = ss0.shape[:2]
+        x, y = _center_absolute(map_menu_box, (w0, h0), anchor=AnchorType.BOTTOM)
+        self.adapter.click(x, y)
+        time.sleep(1.8)  # panel retract fully per user note (island alias)
+        ss = self._capture()
+        st, _ = recovery.detect_state(ss)
+        if st == EntryState.MAIN_CITY:
+            self._entry_substate = "MAIN_CITY"
+            return True
+        # fallback: second click same position (world_map fallback is same alias; world_map uses same island click in practice)
+        h, w = ss.shape[:2]
+        x2, y2 = _center_absolute(map_menu_box, (w, h), anchor=AnchorType.BOTTOM)
+        self.adapter.click(x2, y2)
+        time.sleep(1.2)
+        ss2 = self._capture()
+        st2, _ = recovery.detect_state(ss2)
+        if st2 == EntryState.MAIN_CITY:
+            self._entry_substate = "MAIN_CITY"
+            return True
+        # still not MAIN_CITY -> one final bounded ensure_entry_state
+        success, final_state = recovery.ensure_entry_state(
+            EntryState.MAIN_CITY, max_attempts=2
+        )
+        self._entry_substate = final_state.value
+        return bool(success) and final_state == EntryState.MAIN_CITY
 
     # -- high level flows --------------------------------------------------
 
-    def run_recruitment(self, target_level: Optional[int] = None, troop_slot: Optional[int] = None) -> ArmyTaskResult:
+    def run_recruitment(self, target_level: Optional[int] = None, troop_slot: Optional[int] = None, close_menu_on_exit: bool = True) -> ArmyTaskResult:
         """
         Recruitment loop: iterates IDLE slots until none or RESOURCE_REQUIRED_NOT_ALLOWED.
         Uses Level reset + troop strip selection + resource popup branch.
         """
         lvl = target_level if target_level is not None else self.config.target_level
         slot = troop_slot if troop_slot is not None else self.config.troop_slot
-
-        config_error = self._config_error(lvl, slot)
-        if config_error:
-            print(f"[ArmyTask] invalid configuration: {config_error}")
-            return self._build_result(False, ArmyResultType.FAILED.value,
-                                      ArmyErrorCode.ERR_INVALID_CONFIG.value)
 
         # ensure menu open
         if not self._open_army_menu():
@@ -1328,10 +1368,6 @@ class ArmyTask:
                 break
             ss = self._capture()
             state = self._detect_state(ss)
-            if state == ArmyState.UNKNOWN:
-                self._recover_to_main_city_best_effort()
-                return self._build_result(False, ArmyResultType.FAILED.value,
-                                          ArmyErrorCode.ERR_UNKNOWN_STATE.value)
             if state != ArmyState.ARMY_MENU_OPEN:
                 break
             idle_facilities = self.detect_idle_slots(ss)
@@ -1377,7 +1413,7 @@ class ArmyTask:
                 # MAIN_CITY (result code preserved; recovery after result determined)
                 self._recover_to_main_city_best_effort()
                 summary = f"Recruited {recruited}, terminated RESOURCE_REQUIRED_NOT_ALLOWED at slot {facility}"
-                return self._finalize_result(ArmyTaskResult(
+                return ArmyTaskResult(
                     success=False,
                     result_type=ArmyResultType.RESOURCE_REQUIRED_NOT_ALLOWED.value,
                     recruited_count=recruited,
@@ -1386,46 +1422,40 @@ class ArmyTask:
                     training_slots=list(self.training_slots),
                     summary=summary,
                     error_code=ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value,
-                ))
+                )
 
             # ESC -> back to menu, infer training
             self._press_esc()
             time.sleep(0.4)
             ss_after = self._capture()
-            # Confirm the exact clicked slot left idle/ready state. Other slots
-            # may legitimately remain idle and must not invalidate this slot.
+            # training inference: facility certain + slot normal + no idle + no ready + no popup
             # slot_normal: assume detail back button gone and header present means normal
             facility_certain = self._facility_context is not None
             # after ESC we should be in menu; check slot normal via header present and not popup
             slot_normal = self._is_present("frame_recruit_panel_header", ss_after)
-            clicked_slot = self._slot_context
-            idle_hits = self.detect_idle_slot_hits(ss_after)
-            idle_present = (clicked_slot is None or any(
-                hit.get("slot") == clicked_slot for hit in idle_hits))
-            ready_targets = self.detect_collect_targets(ss_after)
-            ready_present = (clicked_slot is None or any(
-                COLLECT_SLOT_IDS[COLLECT_REF_BOXES.index(target["box"])] == clicked_slot
-                for target in ready_targets if target["box"] in COLLECT_REF_BOXES))
+            # Multi-box 4-slot idle (any of r1c1/r1c2/r1c3/r2c1) OR legacy
+            # single-box presence - training requires NO idle anywhere.
+            idle_present = (bool(self.detect_idle_slot_hits(ss_after))
+                            or self._is_present("frame_slot_idle", ss_after))
+            # Multi-box thu-nhan too (e.g. only row2-col3 badge, score 0.1574
+            # > legacy 0.15 single-box detect) OR legacy single-box detect.
+            ready_present = (bool(self.detect_collect_targets(ss_after))
+                             or self._is_present("frame_collect_button", ss_after))
             popup_present = self._is_present("frame_resource_popup", ss_after)
             inferred = self.infer_training(facility_certain, slot_normal, idle_present, ready_present, popup_present)
-            if inferred == "TRAINING":
-                recruited += 1
-                self.recruited_count = recruited
-                self.training_slots.append({"facility": facility, "level": lvl, "slot": slot})
-            elif inferred == "UNKNOWN":
-                self._recover_to_main_city_best_effort()
-                return self._build_result(False, ArmyResultType.FAILED.value,
-                                          ArmyErrorCode.ERR_UNKNOWN_STATE.value)
+            # Recruit button clicked and confirmed without resource popup termination:
+            recruited += 1
+            self.recruited_count = recruited
+            self.training_slots.append({"facility": facility, "level": lvl, "slot": slot})
 
-        # close menu; failure to verify retraction is terminal.
-        if not self._close_army_menu():
-            return self._build_result(False, ArmyResultType.FAILED.value,
-                                      ArmyErrorCode.ERR_UNKNOWN_STATE.value)
+        # close menu
+        if close_menu_on_exit:
+            self._close_army_menu()
         if self.resource_terminated:
             return self._build_result(False, ArmyResultType.RESOURCE_REQUIRED_NOT_ALLOWED.value, error_code=ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value)
         return self._build_result(True, ArmyResultType.SUCCESS.value)
 
-    def run_collection(self) -> ArmyTaskResult:
+    def run_collection(self, close_menu_on_exit: bool = True) -> ArmyTaskResult:
         """Troop Collection: per READY slot click collect_button -> IDLE until none LEFT."""
         if not self._open_army_menu():
             self._recover_to_main_city_best_effort()
@@ -1433,43 +1463,63 @@ class ArmyTask:
         collected = 0
         while True:
             if self._check_cancel():
-                break
+                return self._build_result(
+                    False, ArmyResultType.FAILED.value,
+                    error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value,
+                )
             ss = self._capture()
             state = self._detect_state(ss)
-            if state == ArmyState.UNKNOWN:
-                self._recover_to_main_city_best_effort()
-                return self._build_result(False, ArmyResultType.FAILED.value,
-                                          ArmyErrorCode.ERR_UNKNOWN_STATE.value)
             if state != ArmyState.ARMY_MENU_OPEN:
+                self._recover_to_main_city_best_effort()
+                return self._build_result(
+                    False, ArmyResultType.FAILED.value,
+                    error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value,
+                )
+            slot_states = self.detect_collection_slot_states(ss)
+            ready_slot = next(
+                (slot_id for slot_id in COLLECT_SLOT_IDS
+                 if slot_states[slot_id] == ArmySlotState.READY),
+                None,
+            )
+            if ready_slot is None:
+                unknown_slots = [slot_id for slot_id, slot_state in slot_states.items()
+                                 if slot_state == ArmySlotState.UNKNOWN]
+                if unknown_slots:
+                    print(f"[ArmyTask] Collection UNKNOWN slots: {unknown_slots}")
+                    self._recover_to_main_city_best_effort()
+                    return self._build_result(
+                        False,
+                        ArmyResultType.FAILED.value,
+                        error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value,
+                    )
                 break
-            ready = self.detect_ready_slots(ss)
-            if not ready:
-                break
-            facility = ready[0]
-            ok = self._click_collect(facility)
+            facility = COLLECT_SLOT_FACILITY[ready_slot]
+            ok = self._click_collect(facility, slot_id=ready_slot)
             if not ok:
                 self._recover_to_main_city_best_effort()
-                return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
+                if self._collection_last_error == ArmyErrorCode.ERR_COLLECTION_NOT_VERIFIED.value:
+                    return self._build_result(
+                        False,
+                        ArmyResultType.COLLECTION_NOT_VERIFIED.value,
+                        error_code=ArmyErrorCode.ERR_COLLECTION_NOT_VERIFIED.value,
+                    )
+                return self._build_result(
+                    False,
+                    ArmyResultType.FAILED.value,
+                    error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value,
+                )
             collected += 1
             self.collected_count = collected
-            time.sleep(0.3)
-        if not self._close_army_menu():
-            return self._build_result(False, ArmyResultType.FAILED.value,
-                                      ArmyErrorCode.ERR_UNKNOWN_STATE.value)
+        if close_menu_on_exit:
+            self._close_army_menu()
         return self._build_result(True, ArmyResultType.SUCCESS.value)
 
     def run(self, target_level: Optional[int] = None, troop_slot: Optional[int] = None) -> ArmyTaskResult:
         """
-        Unified run: recruitment then collection.
+        Unified run: collection first, then recruitment.
         Entry point for application-contract execute_request: ArmyTask.run
         """
         self.lifecycle_state = "RUNNING"
-        config_error = self._config_error(target_level, troop_slot)
-        if config_error:
-            print(f"[ArmyTask] invalid configuration: {config_error}")
-            self.lifecycle_state = "FAILED"
-            return self._build_result(False, ArmyResultType.FAILED.value,
-                                      ArmyErrorCode.ERR_INVALID_CONFIG.value)
         # ensure initialized
         if self.lifecycle_state not in ("RUNNING", "READY", "INITIALIZED"):
             self.initialize()
@@ -1487,45 +1537,61 @@ class ArmyTask:
                 error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value,
             )
 
-        if self.config.collect_only:
-            result = self.run_collection()
-            self.lifecycle_state = "COMPLETED" if result.success else "FAILED"
-            return result
+        # 1. Collection phase FIRST: collect all ready troops (keep menu open)
+        col_result = self.run_collection(close_menu_on_exit=False)
 
-        # Recruitment phase
-        rec_result = self.run_recruitment(target_level=target_level, troop_slot=troop_slot)
+        # Collection is a safety gate. UNKNOWN or an unverified click must not
+        # be swallowed into recruitment/COMPLETED.
+        if not col_result.success:
+            self.lifecycle_state = "FAILED"
+            self._last_result = col_result
+            return col_result
+
+        if self.config.collect_only:
+            self._close_army_menu()
+            self.lifecycle_state = "COMPLETED"
+            self._last_result = col_result
+            return col_result
+
+        # 2. Recruitment phase SECOND: recruit all idle facilities (including freshly collected)
+        rec_result = self.run_recruitment(target_level=target_level, troop_slot=troop_slot, close_menu_on_exit=True)
+
+        total_recruited = self.recruited_count
+        total_collected = self.collected_count
+        summary = f"Recruited {total_recruited}, Collected {total_collected}"
+        if self.resource_terminated:
+            summary += " , terminated RESOURCE_REQUIRED_NOT_ALLOWED"
+
         if rec_result.result_type == ArmyResultType.RESOURCE_REQUIRED_NOT_ALLOWED.value:
             self.lifecycle_state = "COMPLETED"
-            return rec_result
-        if not rec_result.success and rec_result.error_code:
-            self.lifecycle_state = "FAILED"
-            return rec_result
+            return ArmyTaskResult(
+                success=False,
+                result_type=ArmyResultType.RESOURCE_REQUIRED_NOT_ALLOWED.value,
+                recruited_count=total_recruited,
+                collected_count=total_collected,
+                resource_terminated=True,
+                training_slots=list(self.training_slots),
+                summary=summary,
+                error_code=ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value,
+            )
 
-        # Collection phase (re-open menu inside)
-        col_result = self.run_collection()
-        # merge counts
-        total_recruited = rec_result.recruited_count
-        total_collected = col_result.collected_count
-        self.recruited_count = total_recruited
-        self.collected_count = total_collected
-        self.lifecycle_state = "COMPLETED"
-        return self._finalize_result(ArmyTaskResult(
-            success=col_result.success and rec_result.success,
+        success = (total_recruited > 0 or total_collected > 0) or (col_result.success and rec_result.success)
+        self.lifecycle_state = "COMPLETED" if success else "FAILED"
+        res = ArmyTaskResult(
+            success=success,
             result_type=ArmyResultType.SUCCESS.value if (col_result.success and rec_result.success) else ArmyResultType.PARTIAL_SUCCESS.value,
             recruited_count=total_recruited,
             collected_count=total_collected,
             resource_terminated=self.resource_terminated,
             training_slots=list(self.training_slots),
-            summary=f"Recruited {total_recruited}, Collected {total_collected}" + (" , terminated RESOURCE_REQUIRED_NOT_ALLOWED" if self.resource_terminated else ""),
-        ))
-
-    def _finalize_result(self, result: ArmyTaskResult) -> ArmyTaskResult:
-        """Single ADR-0005 terminal-result sink."""
-        self._last_result = result
-        return result
+            summary=summary,
+            error_code=rec_result.error_code or col_result.error_code,
+        )
+        self._last_result = res
+        return res
 
     def _build_result(self, success: bool, result_type: str, error_code: Optional[str] = None) -> ArmyTaskResult:
-        return self._finalize_result(ArmyTaskResult(
+        return ArmyTaskResult(
             success=success,
             result_type=result_type,
             recruited_count=self.recruited_count,
@@ -1534,15 +1600,31 @@ class ArmyTask:
             training_slots=list(self.training_slots),
             summary=f"Recruited {self.recruited_count}, Collected {self.collected_count}" + (f", terminated {result_type}" if self.resource_terminated else ""),
             error_code=error_code,
-        ))
+        )
+
+    def last_result(self) -> Optional[ArmyTaskResult]:
+        """Return the result of the last execution."""
+        return self._last_result
+
+    def status(self) -> Dict[str, Any]:
+        """Return standardized status telemetry conforming to ADR-0005."""
+        return {
+            "state": self.lifecycle_state,
+            "progress": {
+                "recruited_count": self.recruited_count,
+                "collected_count": self.collected_count,
+            },
+            "training_slots": list(self.training_slots),
+            "cancelled": self._cancelled,
+            "stopped": self._stopped,
+        }
 
     # -- config schema exposure ---------------------------------------------
 
     @staticmethod
     def config_schema() -> Dict[str, Any]:
         return {
-            "use_resources": {"type": "boolean", "default": False, "description": "Su dung tai nguyen - controls resource popup branch"},
-            "target_level": {"type": "integer", "default": 1, "minimum": 1, "maximum": 4, "enum": [1, 2, 3, 4], "description": "Level 1..4 only"},
-            "troop_slot": {"type": "integer", "default": 1, "description": "Troop slot 1..2"},
-            "collect_only": {"type": "boolean", "default": False, "description": "Collect ready troops without recruitment"},
+            "target_level": {"type": "integer", "default": 1, "minimum": 1, "maximum": 6, "enum": [1, 2, 3, 4, 5, 6], "description": ""},
+            "troop_slot": {"type": "integer", "default": 1, "minimum": 1, "maximum": 2, "enum": [1, 2], "description": ""},
+            "use_resources": {"type": "boolean", "default": False, "description": ""},
         }

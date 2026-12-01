@@ -55,6 +55,8 @@ FRAME_ANCHOR_MAP = {
     "world_map_castle": AnchorType.BOTTOM,
     "world_map_ready": AnchorType.BOTTOM,
     "mail_select_all": AnchorType.BOTTOM,
+    "mail_dots_button": AnchorType.TOP,
+    "frame_mail_dots_button": AnchorType.TOP,
     "alliance_help_badge": AnchorType.BOTTOM,
     "badge_alliance_help": AnchorType.BOTTOM,
     # Army quick menu panel & resource popups (centered overlay / modal)
@@ -67,6 +69,7 @@ FRAME_ANCHOR_MAP = {
     "frame_resource_popup": AnchorType.CENTER,
     "frame_resource_popup_confirm": AnchorType.CENTER,
     # Army detail screen (TOP and BOTTOM)
+    "detail_back_button": AnchorType.TOP,
     "frame_detail_back_button": AnchorType.TOP,
     "frame_level_tab_strip": AnchorType.TOP,
     "frame_troop_type_strip_odd": AnchorType.BOTTOM,
@@ -204,8 +207,9 @@ def adapt_box_pixel(
         y1_px = int(mid_actual + diff_from_mid1)
         y2_px = int(mid_actual + diff_from_mid2)
     else:  # AnchorType.TOP
-        y1_px = quantize(by1 * baseline_height)
-        y2_px = quantize(by2 * baseline_height)
+        top_inset = 39 if actual_height == 844 else 0
+        y1_px = quantize(by1 * baseline_height) + top_inset
+        y2_px = quantize(by2 * baseline_height) + top_inset
 
     # Đảm bảo y1_px <= y2_px và nằm trong khung hình
     ry1 = max(0, min(min(y1_px, y2_px), actual_height - 1))
@@ -246,7 +250,7 @@ def adapt_point_pixel(
     elif anchor == AnchorType.CENTER:
         shift = int((actual_height - baseline_height) * 0.5)
     else:  # TOP
-        shift = 0
+        shift = 39 if actual_height == 844 else 0
     x_px = int(round(x * actual_width / baseline_width)) if baseline_width != actual_width else x
     y_px = y + shift
     return (max(0, min(actual_width - 1, x_px)), max(0, min(actual_height - 1, y_px)))
