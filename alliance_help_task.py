@@ -30,8 +30,6 @@ from typing import Callable, List, Optional, Tuple, Dict, Any
 import cv2
 import numpy as np
 
-from roi_adapter import AnchorType, adapt_box_pixel
-
 try:
     from entry_recovery import EntryRecovery, EntryState
 except ImportError:
@@ -649,16 +647,66 @@ class AllianceHelpTask:
                     return False, 1.0, None
             roi_x1, roi_y1 = ref_x1, ref_y1
 
+        # LDPlayer's 400x652 rendering is the calibrated baseline and must keep
+        # its original strict, single-scale SQDIFF contract.  Phone captures
+        # retain their aspect ratio (for Hermes: 400x822) and render this small
+        # badge at a slightly different scale, with the chat marquee sometimes
+        # crossing its bottom tip.
+        is_phone_geometry = h != 652 or (
+            self.adapter is not None
+            and self.adapter.__class__.__name__ == "PhoneFarmAdapter"
+        )
+        match_scales = (1.0, 0.95, 1.05, 1.10, 1.15) if is_phone_geometry else (1.0,)
+        phone_sq_threshold = max(self.config.match_threshold, 0.35)
+        phone_cc_threshold = 0.45
+
         def _match_in_roi(roi_img: np.ndarray) -> Tuple[bool, float, Optional[Tuple[int, int]]]:
             try:
-                res = cv2.matchTemplate(roi_img, self._pattern_img, cv2.TM_SQDIFF_NORMED)
-                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
-                score = float(min_val)
-                if score <= self.config.match_threshold:
-                    cx = roi_x1 + min_loc[0] + pat_w // 2
-                    cy = roi_y1 + min_loc[1] + pat_h // 2
+                best_score = 1.0
+                for scale in match_scales:
+                    scaled_w = max(1, int(round(pat_w * scale)))
+                    scaled_h = max(1, int(round(pat_h * scale)))
+                    if scaled_h > roi_img.shape[0] or scaled_w > roi_img.shape[1]:
+                        continue
+                    if scale == 1.0:
+                        pattern = self._pattern_img
+                    else:
+                        interpolation = cv2.INTER_CUBIC if scale > 1.0 else cv2.INTER_AREA
+                        pattern = cv2.resize(
+                            self._pattern_img,
+                            (scaled_w, scaled_h),
+                            interpolation=interpolation,
+                        )
+
+                    sq_res = cv2.matchTemplate(roi_img, pattern, cv2.TM_SQDIFF_NORMED)
+                    min_val, _, min_loc, _ = cv2.minMaxLoc(sq_res)
+                    score = float(min_val)
+                    best_score = min(best_score, score)
+
+                    if not is_phone_geometry:
+                        if score <= self.config.match_threshold:
+                            cx = roi_x1 + min_loc[0] + scaled_w // 2
+                            cy = roi_y1 + min_loc[1] + scaled_h // 2
+                            return True, score, (cx, cy)
+                        continue
+
+                    # CCOEFF is less sensitive to the marquee's brightness
+                    # contamination.  It is phone-only; the calibrated
+                    # LDPlayer threshold above remains exactly unchanged.
+                    cc_res = cv2.matchTemplate(roi_img, pattern, cv2.TM_CCOEFF_NORMED)
+                    _, max_val, _, max_loc = cv2.minMaxLoc(cc_res)
+                    if score <= phone_sq_threshold:
+                        loc = min_loc
+                    elif float(max_val) >= phone_cc_threshold:
+                        loc = max_loc
+                    else:
+                        continue
+
+                    cx = roi_x1 + loc[0] + scaled_w // 2
+                    cy = roi_y1 + loc[1] + scaled_h // 2
                     return True, score, (cx, cy)
-                return False, score, None
+
+                return False, best_score, None
             except Exception as e:
                 print(f"[AllianceHelpTask] Error in matchTemplate: {e}")
                 return False, 1.0, None
@@ -804,8 +852,7 @@ class AllianceHelpTask:
                     stabilized = True
                     break
 
-                # Bounded recovery is the only permitted fallback. This task
-                # never opens a drawer and must not issue blind task-level clicks.
+                # If state is not clean MAIN_CITY, recover safely without blind clicks
                 if hasattr(self.entry_recovery, "ensure_entry_state"):
                     ok_st, cur_st = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY, max_attempts=1)
                     if ok_st and cur_st == EntryState.MAIN_CITY:
