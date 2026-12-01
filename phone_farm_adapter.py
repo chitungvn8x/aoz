@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from device_adapter import DeviceAdapter
+from roi_adapter import AnchorType, get_anchor_for_frame
 
 
 class PhoneFarmAdapter(DeviceAdapter):
@@ -22,6 +23,40 @@ class PhoneFarmAdapter(DeviceAdapter):
 
     # Cache port theo serial giua cac instance
     _PORT_CACHE: dict = {}
+
+    UI_MATCH_THRESHOLDS = dict(
+        DeviceAdapter.UI_MATCH_THRESHOLDS,
+        formation_landmark=0.38, action_menu=0.29, gather_button=0.30,
+        commander_skill_ready=0.38,
+    )
+
+    @classmethod
+    def ui_search_padding(cls, name, ref_box):
+        if name == "resource_search_base_vn":
+            return (10, 10)
+        if get_anchor_for_frame(name, ref_box) in (AnchorType.CENTER, AnchorType.BOTTOM):
+            return (15, 25)
+        return (0, 0)
+
+    @classmethod
+    def ui_center(cls, name, pixel_box, screen_size=None, *, ref_box=None):
+        x, y = super().ui_center(name, pixel_box, screen_size, ref_box=ref_box)
+        if name == "formation_preset_slot":
+            if ref_box is not None and screen_size is not None:
+                y = round((ref_box[0][1] + ref_box[1][1]) * 0.5 * screen_size[1])
+            elif screen_size is not None:
+                y = round(103 * screen_size[1] / cls.UI_BASELINE_SIZE[1])
+            else:
+                y = round(103 * cls.TARGET_SIZE[1] / cls.UI_BASELINE_SIZE[1])
+        return x, y
+
+    def confirm_ratio_input(self, sleep_fn=time.sleep) -> None:
+        """Phone profile: commit through Android ENTER."""
+        sleep_fn(0.2)
+        self.check_cancelled()
+        self.android_keyevent(66)
+        sleep_fn(0.5)
+
 
     def __init__(
         self,
@@ -222,6 +257,60 @@ class PhoneFarmAdapter(DeviceAdapter):
         print(f"[PhoneFarmAdapter] LONG_PRESS norm=({norm_x}, {norm_y}) -> device=({dev_x}, {dev_y}) [{duration_ms}ms]")
         self._run_adb_cmd(["shell", "input", "swipe", str(dev_x), str(dev_y), str(dev_x), str(dev_y), str(duration_ms)])
 
+    @staticmethod
+    def _select_all_toolbar_center(screenshot: np.ndarray) -> Optional[Tuple[int, int]]:
+        """Locate the first item in Android's text-selection toolbar.
+
+        Hermes renders the Vietnamese ``Chọn tất cả`` action immediately above
+        the bottom editor.  Detecting the white toolbar first prevents a blind
+        tap into the game when long-press did not open native selection.
+        """
+        if screenshot is None or screenshot.size == 0:
+            return None
+        h, w = screenshot.shape[:2]
+        x1, x2 = int(0.03 * w), int(0.28 * w)
+        y1, y2 = max(0, h - 130), max(0, h - 111)
+        roi = screenshot[y1:y2, x1:x2]
+        if roi.size == 0:
+            return None
+        white_ratio = float(np.mean(np.all(roi > 200, axis=2)))
+        if white_ratio < 0.75:
+            return None
+        return round(0.145 * w), h - 109
+
+    @staticmethod
+    def _text_selection_visible(screenshot: np.ndarray) -> bool:
+        """Verify Android selection handles/highlight appeared in the editor."""
+        if screenshot is None or screenshot.size == 0:
+            return False
+        h, w = screenshot.shape[:2]
+        roi = screenshot[max(0, h - 97):max(0, h - 47), :int(0.20 * w)]
+        if roi.size == 0:
+            return False
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        cyan = (
+            (hsv[:, :, 0] >= 80) & (hsv[:, :, 0] <= 110)
+            & (hsv[:, :, 1] > 80) & (hsv[:, :, 2] > 100)
+        )
+        return int(np.count_nonzero(cyan)) >= 250
+
+    def select_all_text(self, norm_x: int = 20, norm_y: int = 618, duration_ms: int = 1800) -> bool:
+        """Open and click native ``Chọn tất cả``, then verify selection."""
+        self.android_long_press(norm_x, norm_y, duration_ms)
+        time.sleep(0.35)
+        menu_screen = self.capture_game_area()
+        center = self._select_all_toolbar_center(menu_screen)
+        if center is None:
+            print("[PhoneFarmAdapter] SELECT_ALL toolbar not detected; refusing blind tap")
+            return False
+        print(f"[PhoneFarmAdapter] SELECT_ALL toolbar detected; clicking norm={center}")
+        self.click(*center)
+        time.sleep(0.20)
+        selected_screen = self.capture_game_area()
+        selected = self._text_selection_visible(selected_screen)
+        print(f"[PhoneFarmAdapter] SELECT_ALL selection_verified={selected}")
+        return selected
+
     def get_scale(self) -> float:
         return self.scale
 
@@ -229,7 +318,8 @@ class PhoneFarmAdapter(DeviceAdapter):
         return (self.target_width, self.norm_height or 822)
 
     def get_device_dimensions(self) -> Tuple[int, int]:
-        return (self.raw_width or 1080, self.raw_height or 2220)
+        # Verified Samsung S10+ fallback; live capture dimensions take precedence.
+        return (self.raw_width or 1080, self.raw_height or 2280)
 
     @property
     def device_type(self) -> str:

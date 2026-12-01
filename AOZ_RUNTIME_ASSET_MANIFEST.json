@@ -1,6 +1,6 @@
 {
   "manifest_version": "1.0.0",
-  "total_assets": 289,
+  "total_assets": 299,
   "source_pins_version": "1.0.0",
   "source_pins_baseline": "c7d2881bb30010facda52b3ded5f87acdf9aecd6",
   "source_pins": [
@@ -19,7 +19,7 @@
     {"canonical_path": "city_harvest_task.py", "owner_workspace": "AOZ_CITY_HARVEST", "owner_branch": "feature/city-resource-harvest", "approved_commit": "ad8a49b175f5ab899e9f62bdea238b3dd9e1a789", "git_blob": "fa9900e9b58c6de136390d7da55cf49205855d95", "sha256": "93e29b9b2e634793d18ddf5f701ed5d15b384ade65853073388950dc5a501a0a", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "proven-S10+-PHONE_FARM-UNSUPPORTED_ON_DEVICE-pending-live"},
     {"canonical_path": "entry_recovery.py", "owner_workspace": "AOZ_DESKTOP_DEV", "owner_branch": "feature/desktop-app-system-recovery", "approved_commit": "a433df1553ede6eb3c9557649ecca99563c9e8a3", "git_blob": "b1c563b4f67140655b209151ce9307223f7c63f9", "sha256": "05fd2c541702c4e060c9bbfd2ddd2080f1ba79cc0d86c1759e2149b4325e227f", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "L2-fix:remove-back-arrow-bounded-esc"},
     {"canonical_path": "device_adapter.py", "owner_workspace": "AOZ_DESKTOP_DEV", "owner_branch": "feature/desktop-app-system-recovery", "approved_commit": "a433df1553ede6eb3c9557649ecca99563c9e8a3", "git_blob": "8c8e530b3730b51ad7c9d74f05f436bd7bafd877", "sha256": "3116c3f8a14d4e5be2b28a8844414945e227473af33497caebac421284e51cc2", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "L2-fix:fix/runtime-recovery@a433df15"},
-    {"canonical_path": "phone_farm_adapter.py", "owner_workspace": "AOZ_DESKTOP_DEV", "owner_branch": "feature/desktop-app-system-recovery", "approved_commit": "a433df1553ede6eb3c9557649ecca99563c9e8a3", "git_blob": "c8cbe7681ebddd57631408a39ada0d8020215048", "sha256": "8d45de5a3000277561df444bf7f94399fd2f2b1613e9b504b9ec8b450c1f38aa", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "L2-fix:fix/runtime-recovery@a433df15"},
+    {"canonical_path": "phone_farm_adapter.py", "owner_workspace": "AOZ_DESKTOP_DEV", "owner_branch": "feature/desktop-app-system-recovery", "approved_commit": "a433df1553ede6eb3c9557649ecca99563c9e8a3", "git_blob": "0c5337b2965b2aa27ef3e7bd27fa5fbb5adf5f2b", "sha256": "af8ae2e75b4c65fb53ad2ae80858a668d097a2423245e909fc99033711ebe137", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "L2-fix:fix/runtime-recovery@a433df15"},
     {"canonical_path": "aoz_desktop/core/task_adapter.py", "owner_workspace": "AOZ_RELEASE_ALIGNMENT", "owner_branch": "feature/release-contract-alignment", "approved_commit": "a433df1553ede6eb3c9557649ecca99563c9e8a3", "git_blob": "37cb4abd7d705cf9d7308e1eedbd0128dbb55c40", "sha256": "6f90ef926ef71f5733b6a9bb5fff92dc3856ae3956375dee6d7dcc99d201991a", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "L2-fix:fix/runtime-recovery@a433df15"},
     {"canonical_path": "aoz_desktop/runtime/engine.py", "owner_workspace": "AOZ_RELEASE_ALIGNMENT", "owner_branch": "feature/release-contract-alignment", "approved_commit": "465a30bcf05734c3feb55731a0d8e204b65f347a", "git_blob": "59107259bdc000a79f5984b9401d2c84a1158a47", "sha256": "bb2c0bf5972258461257ac14cb411882053164b4860264660f62ab63c37340a9", "approval_state": "PROVISIONAL_LIVE", "evidence_ref": "L2-fix:fix/runtime-recovery@465a30bc"}
   ],
@@ -41,8 +41,8 @@
     },
     "Gather": {
       "base_path": "patterns/Gather",
-      "asset_count": 27,
-      "required_asset_count": 27
+      "asset_count": 37,
+      "required_asset_count": 37
     },
     "Hospital": {
       "base_path": "patterns/Hospital",
@@ -593,6 +593,86 @@
       "size_bytes": 4258
     },
     {
+      "path": "patterns/Gather/frame_formation_confirm_overwrite.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "392e182efa568cc21badfb48e45fa0a4fe52245a8f0efab32a7b2e626e64c439",
+      "size_bytes": 148
+    },
+    {
+      "path": "patterns/Gather/frame_formation_confirm_overwrite.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "3f8f7d9bd462f514c46f974d1c96d265b1647cbdfec5b40c602dbf07ed247549",
+      "size_bytes": 9166
+    },
+    {
+      "path": "patterns/Gather/frame_formation_percent_box.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "38f8ea2c2a172b02350da80be1a33fc72390cac33f82fa241e59322771b8f44a",
+      "size_bytes": 136
+    },
+    {
+      "path": "patterns/Gather/frame_formation_percent_box.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "d2a66493ec0d70ea98de177edd104d0e2955bf08fae2a949590f16d7a7b994cc",
+      "size_bytes": 1684
+    },
+    {
+      "path": "patterns/Gather/frame_formation_save_floppy.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "654d88bc609b0489142cf7bfb85adbfaee1d79da9f5d8408f3ebe8b1389580a1",
+      "size_bytes": 136
+    },
+    {
+      "path": "patterns/Gather/frame_formation_save_floppy.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "edbabdf12436187831b243425c19ad4d58d57a20cb8fb230ee7c58240cb25e03",
+      "size_bytes": 17376
+    },
+    {
+      "path": "patterns/Gather/frame_formation_save_slots.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "4a22ee3a160471be0aa78644dbfe2adc1e846008a0311d9e82ea9b65021416ce",
+      "size_bytes": 134
+    },
+    {
+      "path": "patterns/Gather/frame_formation_save_slots.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "96d16da181240347d60b98a337284ba88261a365b885ab09b810b7374e64777c",
+      "size_bytes": 16431
+    },
+    {
+      "path": "patterns/Gather/frame_formation_slider_plus.pickle",
+      "component": "Gather",
+      "type": "LANDMARK_PICKLE",
+      "required": true,
+      "sha256": "0788df6af4617c89d2efd6dd316e91d7a79560ce25a2fc2d400bbca6673c7799",
+      "size_bytes": 136
+    },
+    {
+      "path": "patterns/Gather/frame_formation_slider_plus.png",
+      "component": "Gather",
+      "type": "IMAGE_PNG",
+      "required": true,
+      "sha256": "0275661967e446b8ef607616c08d12d3b09d583cccd8df4770c3301f991f1b7f",
+      "size_bytes": 1540
+    },
+    {
       "path": "patterns/Gather/frame_gather_formation.pickle",
       "component": "Gather",
       "type": "LANDMARK_PICKLE",
@@ -749,16 +829,18 @@
       "component": "Gather",
       "type": "LANDMARK_PICKLE",
       "required": true,
-      "sha256": "2c6674b6176e0ebb49f16a032779038ee2232b80a419efd98d4515a711a64d67",
-      "size_bytes": 90
+      "sha256": "7fc37c7a87294bfab6be27b2846bd1269c0aaba8248f57fddd002b596a568624",
+      "git_blob": "d0d1ba0b9b7aab4c3813dc24ec03028ebfbffd27",
+      "size_bytes": 133
     },
     {
       "path": "patterns/Gather/frame_world_map_ready.png",
       "component": "Gather",
       "type": "IMAGE_PNG",
       "required": true,
-      "sha256": "e90f4ff9f6901e6dfd513b3206e1bc440ae0ab3af3decb50c5f947f246504c38",
-      "size_bytes": 602277
+      "sha256": "5c5dd285df9688a2c69aab127183f95f1cf2ce3582521bf60fc6f008ea13f5e4",
+      "git_blob": "ac41e355b99c576207a89302352f9519827d47e2",
+      "size_bytes": 4275
     },
     {
       "path": "patterns/Hospital/btn_hospital_recover_green.pickle",
