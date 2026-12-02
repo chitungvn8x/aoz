@@ -661,28 +661,44 @@ class EntryRecovery:
             if os.path.exists(p_title):
                 title_pat = cv2.imread(p_title)
 
+        # The title is mandatory evidence. The cancel-button pattern alone also
+        # resembles unrelated green/blue action buttons elsewhere in the game.
+        if title_pat is None:
+            return False, None
+
         candidates = [screenshot]
         if len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
+            # Only try the RGB-swapped view when the title does not match in BGR.
             candidates.append(cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB))
 
         for sc in candidates:
-            # 1. Check 'Không' button directly
-            if btn_khong is not None and sc.shape[0] >= btn_khong.shape[0] and sc.shape[1] >= btn_khong.shape[1]:
-                res = cv2.matchTemplate(sc, btn_khong, cv2.TM_SQDIFF_NORMED)
-                min_v, _, min_l, _ = cv2.minMaxLoc(res)
-                if min_v <= 0.15:
-                    cx = min_l[0] + btn_khong.shape[1] // 2
-                    cy = min_l[1] + btn_khong.shape[0] // 2
-                    return True, (cx, cy)
+            if sc.shape[0] < title_pat.shape[0] or sc.shape[1] < title_pat.shape[1]:
+                continue
 
-            # 2. Check title 'Thoat Game ngay bay gio chu ?'
-            if title_pat is not None and sc.shape[0] >= title_pat.shape[0] and sc.shape[1] >= title_pat.shape[1]:
-                res_t = cv2.matchTemplate(sc, title_pat, cv2.TM_SQDIFF_NORMED)
-                min_vt, _, min_lt, _ = cv2.minMaxLoc(res_t)
-                if min_vt <= 0.15:
-                    cx = int(min_lt[0] + title_pat.shape[1] * 0.95)
-                    cy = int(min_lt[1] + title_pat.shape[0] + 35)
-                    return True, (cx, cy)
+            res_t = cv2.matchTemplate(sc, title_pat, cv2.TM_SQDIFF_NORMED)
+            min_vt, _, min_lt, _ = cv2.minMaxLoc(res_t)
+            if min_vt > 0.15:
+                continue
+
+            # Keep button matching in the same color view as the matched title,
+            # and restrict it to the dialog area below the title.
+            button_y0 = min_lt[1] + title_pat.shape[0]
+            if btn_khong is not None:
+                button_region = sc[button_y0:, :]
+                if (
+                    button_region.shape[0] >= btn_khong.shape[0]
+                    and button_region.shape[1] >= btn_khong.shape[1]
+                ):
+                    res = cv2.matchTemplate(button_region, btn_khong, cv2.TM_SQDIFF_NORMED)
+                    min_v, _, min_l, _ = cv2.minMaxLoc(res)
+                    if min_v <= 0.15:
+                        cx = min_l[0] + btn_khong.shape[1] // 2
+                        cy = button_y0 + min_l[1] + btn_khong.shape[0] // 2
+                        return True, (cx, cy)
+
+            cx = int(min_lt[0] + title_pat.shape[1] * 0.95)
+            cy = int(min_lt[1] + title_pat.shape[0] + 35)
+            return True, (cx, cy)
 
         return False, None
 
