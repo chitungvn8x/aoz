@@ -8,11 +8,11 @@ and fail-closed behavior using mock adapters and mock entry recovery.
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-# Resolve imports from this integration candidate only.
+# Ensure scratch directory and AOZ directory are on sys.path
 SCRATCH_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRATCH_DIR not in sys.path:
     sys.path.insert(0, SCRATCH_DIR)
@@ -60,6 +60,9 @@ class TestAllianceTechTask(unittest.TestCase):
     """Offline unit test suite for AllianceTechTask covering all branches."""
 
     def setUp(self):
+        overlay = patch.object(AllianceTechTask, '_cleanup_overlay_present', lambda *a: True)
+        overlay.start()
+        self.addCleanup(overlay.stop)
         self.adapter = MockAdapter()
         self.mock_recovery = MagicMock()
         self.dummy_screen = np.zeros((652, 400, 3), dtype=np.uint8)
@@ -174,8 +177,7 @@ class TestAllianceTechTask(unittest.TestCase):
 
         result = task.run()
 
-        self.assertEqual(result, AllianceTechResult.NO_CHANCES_REMAINING)
-        self.assertEqual(result, AllianceTechResult.ZERO_CHANCES_SKIPPED)
+        self.assertEqual(result, AllianceTechResult.SKIPPED_NO_DONATION)
         self.assertEqual(task.status()["state"], AllianceTechState.COMPLETE.value)
         self.assertTrue(task.last_result().success)
         self.assertEqual(task.last_result().payload["chances_donated"], 0)
@@ -510,12 +512,89 @@ class TestAllianceTechTask(unittest.TestCase):
         task._detect_template = mock_detect
         result = task.run()
 
-        self.assertEqual(result, AllianceTechResult.NO_CHANCES_REMAINING)
+        self.assertEqual(result, AllianceTechResult.SKIPPED_NO_DONATION)
         self.assertGreater(len(state_changes), 0)
         self.assertGreater(len(progress_steps), 0)
         self.assertGreater(len(events), 0)
         event_types = [e["event_type"] for e in events]
         self.assertIn(AllianceTechEventType.COMPLETED.value, event_types)
+
+
+class TestQuickMenuCleanupRegression(unittest.TestCase):
+    """MAIN_CITY can remain visible behind an open drawer or tech overlay."""
+
+    def setUp(self):
+        self.adapter = MockAdapter()
+        self.recovery = MagicMock()
+        self.screen = np.zeros((822, 400, 3), dtype=np.uint8)
+        self.recovery.capture_screenshot.return_value = self.screen
+        self.recovery.detect_state.return_value = (EntryState.MAIN_CITY, 0.95)
+        self.recovery.ensure_entry_state.return_value = (True, EntryState.MAIN_CITY)
+        self.sleep = MagicMock()
+        self.task = AllianceTechTask(
+            adapter=self.adapter, entry_recovery=self.recovery, sleep_fn=self.sleep,
+        )
+        self.task._cleanup_overlay_present = MagicMock(return_value=False)
+        self.matches = {}
+        self.task._detect_template = MagicMock(side_effect=lambda name, *a, **kw:
+            self.matches.get(name, (False, 0.0, None, None)))
+
+    def test_close_drawer_when_city_detector_and_overlay_detector_miss_it(self):
+        self.matches["frame_main_city_island"] = (True, 0.95, (40, 785), None)
+        self.task._close_quick_menu()
+        self.assertEqual(self.adapter.clicks, [(40, 785)])
+        self.sleep.assert_called_once_with(1.5)
+        self.recovery.press_esc.assert_not_called()
+
+    def test_close_drawer_uses_phone_anchor_when_island_template_missing(self):
+        self.task._close_quick_menu()
+        self.assertEqual(self.adapter.clicks, [(40, int(0.9548 * 822))])
+        self.sleep.assert_called_once_with(1.5)
+
+    def test_esc_closes_drawer_via_island_without_back(self):
+        self.matches["slot_alliance_donation"] = (True, 0.95, (200, 465), None)
+        self.task._press_esc()
+        self.assertEqual(self.adapter.clicks, [(40, 784)])
+        self.recovery.press_esc.assert_not_called()
+        self.assertEqual(self.adapter.keys, [])
+
+    def test_tech_overlay_is_dismissed_even_when_city_detector_matches(self):
+        for name in ("header_alliance_tech", "header_tech_donation_detail",
+                     "popup_tech_cooldown_reset", "btn_quick_donate_confirm_green"):
+            with self.subTest(name=name):
+                self.matches.clear()
+                self.matches[name] = (True, 0.95, (200, 150), None)
+                self.task._press_esc()
+        self.assertEqual(self.recovery.press_esc.call_count, 4)
+        self.assertEqual(self.adapter.clicks, [])
+
+    def test_clean_city_does_not_receive_esc(self):
+        self.task._press_esc()
+        self.recovery.press_esc.assert_not_called()
+        self.assertEqual(self.adapter.clicks, [])
+
+    def test_zero_text_fallback_skips_slot_when_historical_badge_misses(self):
+        self.matches.update({
+            "frame_quick_menu_arrow": (True, 0.95, (10, 335), None),
+            "slot_alliance_donation": (True, 0.95, (200, 465), None),
+        })
+        with patch("drawer_early_exit.inspect_status", return_value={"state": "ZERO"}):
+            self.assertEqual(self.task.run(), AllianceTechResult.SKIPPED_NO_DONATION)
+        self.assertEqual(self.adapter.clicks, [(10, 335), (40, 784)])
+        self.recovery.press_esc.assert_not_called()
+        self.assertEqual(self.adapter.keys, [])
+
+    def test_zero_chances_exits_with_only_open_and_close_clicks(self):
+        self.matches.update({
+            "frame_quick_menu_arrow": (True, 0.95, (10, 335), None),
+            "slot_alliance_donation": (True, 0.95, (200, 465), None),
+            "badge_donation_zero_chances": (True, 0.95, (200, 515), None),
+        })
+        self.assertEqual(self.task.run(), AllianceTechResult.SKIPPED_NO_DONATION)
+        self.assertEqual(self.adapter.clicks, [(10, 335), (40, 784)])
+        self.recovery.press_esc.assert_not_called()
+        self.assertEqual(self.adapter.keys, [])
+        self.assertEqual(self.task.last_result().payload["chances_donated"], 0)
 
 
 class TestAllianceTechTemplateMatching(unittest.TestCase):
