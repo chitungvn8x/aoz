@@ -395,19 +395,38 @@ class UnifiedTaskAdapter:
         """Run ReadEmailTask."""
         from read_email_task import ReadEmailTask, ReadEmailConfig, ReadEmailResult
 
-        e_cfg = ReadEmailConfig(
-            transition_timeout=float(cfg.get("transition_timeout", 10.0)),
-        )
+        email_kwargs: Dict[str, Any] = {
+            "transition_timeout": float(cfg.get("transition_timeout", 10.0)),
+        }
+        if cfg.get("poll_interval") is not None:
+            email_kwargs["poll_interval"] = float(cfg["poll_interval"])
+        if "screenshot_dir" in cfg:
+            email_kwargs["screenshot_dir"] = cfg["screenshot_dir"]
+        if cfg.get("green_check_threshold") is not None:
+            email_kwargs["green_check_threshold"] = float(cfg["green_check_threshold"])
+        e_cfg = ReadEmailConfig(**email_kwargs)
         self._task_instance = ReadEmailTask(self.device_adapter, e_cfg)
         raw_res = self._task_instance.run()
         elapsed = time.time() - self._start_time
 
+        last_res_attr = getattr(self._task_instance, "last_result", None)
+        task_result = last_res_attr() if callable(last_res_attr) else last_res_attr
+        if task_result is None:
+            task_result = raw_res
+        error_code = getattr(task_result, "error_code", None) if task_result else None
+
         success = raw_res in (
-            ReadEmailResult.REWARDS_CLAIMED,
+            ReadEmailResult.CONGRATULATIONS_REWARD_REACHED,
             ReadEmailResult.NO_UNREAD_MAIL,
             ReadEmailResult.NO_REWARD_MAIL,
         )
         res_str = raw_res.value if hasattr(raw_res, "value") else str(raw_res)
+        if raw_res == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED:
+            outcome_class = "ACTION_COMPLETED"
+        elif raw_res in (ReadEmailResult.NO_UNREAD_MAIL, ReadEmailResult.NO_REWARD_MAIL):
+            outcome_class = "EXPECTED_NO_ACTION"
+        else:
+            outcome_class = "FAILED"
 
         return TaskExecutionResult(
             task_key=self.canonical_key,
@@ -416,6 +435,8 @@ class UnifiedTaskAdapter:
             result_type=res_str,
             summary=f"Email read result: {res_str}",
             elapsed_seconds=elapsed,
+            telemetry={"outcome_class": outcome_class},
+            error_code=error_code,
         )
 
     def _run_quest_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:

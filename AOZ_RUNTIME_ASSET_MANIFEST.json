@@ -89,8 +89,8 @@
             "owner_workspace": "AOZ_READ_EMAIL",
             "owner_branch": "feature/read-email-task",
             "approved_commit": "6c66c09f5284822c05b2902c95b6b022735b5db6",
-            "git_blob": "7665248ae3927937d9647ea5eb928309b9b6b48d",
-            "sha256": "86cbc98d0489dcef5e8eb880e078f585b7df52904bf96d601d03a36ab220fe38",
+            "git_blob": "3e0088ab5accb454a6aff33336274f5d38ab3a15",
+            "sha256": "0c6753ae06ee4acd8ed481ed4e5f5998f77fec66fed3de689aaf0f86a4456bd7",
             "approval_state": "PROVISIONAL_LIVE",
             "evidence_ref": "L2-popup-reverify-and-ESC-fix@6c66c09f"
         },
@@ -169,8 +169,8 @@
             "owner_workspace": "AOZ_RELEASE_ALIGNMENT",
             "owner_branch": "feature/release-contract-alignment",
             "approved_commit": "a433df1553ede6eb3c9557649ecca99563c9e8a3",
-            "git_blob": "eeb60f3c1de82c3b0a749405758d565b8b4b9b3f",
-            "sha256": "229331bb9c4f9f8d71f9f1e291d1e0abf2c573392ea89d45eac530566a1c7344",
+            "git_blob": "8f9d0457bc5551844fd308d5b1ac7dc8ea10fc7b",
+            "sha256": "628a19b6e23872c3ff9bf8b56a01113b94b00790ca7208cd89c3a9d1749f2ad0",
             "approval_state": "PROVISIONAL_LIVE",
             "evidence_ref": "L2-fix:fix/runtime-recovery@a433df15"
         },

@@ -2,6 +2,7 @@
 Unit tests for UnifiedTaskAdapter (ADR-0005 bridging).
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
 from aoz_desktop.core.task_adapter import UnifiedTaskAdapter, StandardTaskLifecycle, TaskExecutionResult
@@ -164,3 +165,81 @@ def test_exact_device_binding_intact(mock_adapter):
         adapter = UnifiedTaskAdapter(key, mock_adapter)
         assert getattr(adapter.device_adapter, "_target", adapter.device_adapter) is mock_adapter
 
+def test_read_email_execute_with_real_task_handles_last_result_attribute(mock_adapter):
+    from read_email_task import ReadEmailResult, ReadEmailTask
+
+    adapter = UnifiedTaskAdapter("read_email_task", mock_adapter)
+    with patch.object(ReadEmailTask, "_load_frames", lambda self: None), patch.object(
+        ReadEmailTask, "run", lambda self: ReadEmailResult.NO_UNREAD_MAIL
+    ):
+        result = adapter.execute({})
+
+    assert result.success is True
+    assert result.status == "COMPLETED"
+    assert result.result_type == ReadEmailResult.NO_UNREAD_MAIL.value
+    assert result.telemetry == {"outcome_class": "EXPECTED_NO_ACTION"}
+
+
+def test_read_email_execute_accepts_congratulations_reward(mock_adapter):
+    from read_email_task import ReadEmailResult
+
+    adapter = UnifiedTaskAdapter("read_email_task", mock_adapter)
+
+    with patch("read_email_task.ReadEmailTask") as MockReadEmail:
+        MockReadEmail.return_value.run.return_value = (
+            ReadEmailResult.CONGRATULATIONS_REWARD_REACHED
+        )
+        result = adapter.execute({})
+
+    assert result.success is True
+    assert result.status == "COMPLETED"
+    assert result.result_type == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED.value
+    assert result.telemetry == {"outcome_class": "ACTION_COMPLETED"}
+
+
+@pytest.mark.parametrize("result_name", ["NO_UNREAD_MAIL", "NO_REWARD_MAIL"])
+def test_read_email_execute_classifies_expected_no_action(mock_adapter, result_name):
+    from read_email_task import ReadEmailResult
+
+    adapter = UnifiedTaskAdapter("read_email_task", mock_adapter)
+    with patch("read_email_task.ReadEmailTask") as MockReadEmail:
+        MockReadEmail.return_value.run.return_value = getattr(ReadEmailResult, result_name)
+        result = adapter.execute({})
+
+    assert result.success is True
+    assert result.status == "COMPLETED"
+    assert result.result_type == result_name
+    assert result.telemetry == {"outcome_class": "EXPECTED_NO_ACTION"}
+
+
+def test_read_email_execute_classifies_failure(mock_adapter):
+    from read_email_task import ReadEmailResult
+
+    adapter = UnifiedTaskAdapter("read_email_task", mock_adapter)
+    with patch("read_email_task.ReadEmailTask") as MockReadEmail:
+        MockReadEmail.return_value.run.return_value = ReadEmailResult.TECHNICAL_FAILURE
+        result = adapter.execute({})
+
+    assert result.success is False
+    assert result.status == "FAILED"
+    assert result.result_type == ReadEmailResult.TECHNICAL_FAILURE.value
+    assert result.telemetry == {"outcome_class": "FAILED"}
+
+
+def test_read_email_preserves_non_recoverable_postflight_failure(mock_adapter):
+    from read_email_task import ReadEmailResult
+
+    adapter = UnifiedTaskAdapter("read_email_task", mock_adapter)
+    with patch("read_email_task.ReadEmailTask") as MockReadEmail:
+        task = MockReadEmail.return_value
+        task.run.return_value = ReadEmailResult.TECHNICAL_FAILURE
+        task.last_result.return_value = SimpleNamespace(
+            error_code="ERR-READ-EMAIL-TECHNICAL-FAILURE",
+            recoverable=False,
+            recovery_action="INSPECT_DIAGNOSTICS",
+        )
+        result = adapter.execute({})
+
+    assert result.success is False
+    assert result.result_type == ReadEmailResult.TECHNICAL_FAILURE.value
+    assert result.error_code == "ERR-READ-EMAIL-TECHNICAL-FAILURE"

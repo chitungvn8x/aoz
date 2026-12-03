@@ -196,14 +196,18 @@ def test_badge_click_mail_screen():
             return sel_mode_screenshot  # SELECTION_MODE poll + Slice 2b base
         elif call_count[0] <= 8:
             return all_selected_screenshot  # ALL_SELECTED poll + Slice 3 base
+        elif call_count[0] <= 11:
+            return congrats_screenshot  # Popup detection and two dismiss attempts
         else:
-            return congrats_screenshot  # CONGRATULATIONS poll
+            return badge_screenshot  # Back at MAIN_CITY; cleanup stops
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
         result = task.run()
 
     assert result == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED, f"Expected CONGRATULATIONS_REWARD_REACHED, got {result}"
-    assert len(adapter.click_log) == 4, f"Expected 4 clicks (mail + ... + Select All + RACA), got {len(adapter.click_log)}"
+    assert len(adapter.click_log) == 5, f"Expected 5 clicks including popup dismiss, got {len(adapter.click_log)}"
+    assert adapter.click_log[-1] == (200, 500)
+    assert adapter.key_log == ["{ESC}", "{ESC}"]
     print("Test 8 PASS: MAIL_BADGE=True -> full flow -> CONGRATULATIONS_REWARD_REACHED")
 
 
@@ -260,14 +264,18 @@ def test_world_map_entry_badge():
             return sel_mode_screenshot  # SELECTION_MODE poll + Slice 2b base
         elif call_count[0] <= 8:
             return all_selected_screenshot  # ALL_SELECTED poll + Slice 3 base
+        elif call_count[0] <= 11:
+            return congrats_screenshot  # Popup detection and two dismiss attempts
         else:
-            return congrats_screenshot  # CONGRATULATIONS poll
+            return badge_screenshot  # Back at MAIN_CITY; cleanup stops
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
         result = task.run()
 
     assert result == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED, f"Expected CONGRATULATIONS_REWARD_REACHED, got {result}"
-    assert len(adapter.click_log) == 4
+    assert len(adapter.click_log) == 5
+    assert adapter.click_log[-1] == (200, 500)
+    assert adapter.key_log == ["{ESC}", "{ESC}"]
     print("Test 10 PASS: World Map entry -> badge -> full flow -> CONGRATULATIONS_REWARD_REACHED")
 
 
@@ -521,14 +529,18 @@ def test_slice2_full_flow():
             return sel_mode  # SELECTION_MODE poll + Slice 2b base
         elif call_count[0] <= 8:
             return all_selected  # ALL_SELECTED poll + Slice 3 base
+        elif call_count[0] <= 11:
+            return congrats  # Popup detection and two dismiss attempts
         else:
-            return congrats  # CONGRATULATIONS poll
+            return badge_screenshot  # Back at MAIN_CITY; cleanup stops
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
         result = task.run()
 
     assert result == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED, f"Expected CONGRATULATIONS_REWARD_REACHED, got {result}"
-    assert len(adapter.click_log) == 4, f"Expected 4 clicks (... + Select All + mail + ReadAllClaimAll), got {len(adapter.click_log)}"
+    assert len(adapter.click_log) == 5, f"Expected 5 clicks including popup dismiss, got {len(adapter.click_log)}"
+    assert adapter.click_log[-1] == (200, 500)
+    assert adapter.key_log == ["{ESC}", "{ESC}"]
     print("Test 19 PASS: Slice 2+3 full flow -> CONGRATULATIONS_REWARD_REACHED")
 
 
@@ -1084,15 +1096,19 @@ def test_reward_available_dots_path_allowed():
             return sel_mode
         elif call_count[0] <= 8:
             return all_selected
+        elif call_count[0] <= 11:
+            return congrats  # Popup detection and two dismiss attempts
         else:
-            return congrats
+            return badge_screenshot  # Back at MAIN_CITY; cleanup stops
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
         result = task.run()
 
     assert result == ReadEmailResult.CONGRATULATIONS_REWARD_REACHED, f"Expected CONGRATULATIONS_REWARD_REACHED, got {result}"
     # Should have 4 clicks: Mail + dots + Select All + RACA
-    assert len(adapter.click_log) == 4, f"Expected 4 clicks, got {len(adapter.click_log)}"
+    assert len(adapter.click_log) == 5, f"Expected 5 clicks including popup dismiss, got {len(adapter.click_log)}"
+    assert adapter.click_log[-1] == (200, 500)
+    assert adapter.key_log == ["{ESC}", "{ESC}"]
     print("Test 42 PASS: REWARD_MAIL_AVAILABLE=True -> dots path allowed")
 
 
@@ -1122,8 +1138,10 @@ def test_slice2_with_reward_gate_regression():
             return sel_mode
         elif call_count[0] <= 8:
             return all_selected
+        elif call_count[0] <= 11:
+            return congrats  # Popup detection and two dismiss attempts
         else:
-            return congrats
+            return badge_screenshot  # Back at MAIN_CITY; cleanup stops
 
     with patch.object(task, "_capture_screenshot", side_effect=mock_capture):
         result = task.run()
@@ -1159,9 +1177,9 @@ def test_resolver_mail_screen_overrides_both():
     task = ReadEmailTask(adapter, config)
 
     # Mock all detectors to return True
-    task.frames["mail_screen"].detect = lambda s: (True, 0.0)
-    task.main_city_frame.detect = lambda s: (True, 0.0)
-    task.world_map_frame.detect = lambda s: (True, 0.0)
+    task.frames["mail_screen"].detect = lambda s, *args, **kwargs: (True, 0.0)
+    task.main_city_frame.detect = lambda s, *args, **kwargs: (True, 0.0)
+    task.world_map_frame.detect = lambda s, *args, **kwargs: (True, 0.0)
 
     fake = np.zeros((652, 400, 3), dtype=np.uint8)
     result = task._detect_game_state(fake)
@@ -1178,9 +1196,9 @@ def test_resolver_main_city_wins_over_world_map():
     task = ReadEmailTask(adapter, config)
 
     # MAIL_SCREEN=False, both neutral True
-    task.frames["mail_screen"].detect = lambda s: (False, 1.0)
-    task.main_city_frame.detect = lambda s: (True, 0.0)
-    task.world_map_frame.detect = lambda s: (True, 0.0)
+    task.frames["mail_screen"].detect = lambda s, *args, **kwargs: (False, 1.0)
+    task.main_city_frame.detect = lambda s, *args, **kwargs: (True, 0.0)
+    task.world_map_frame.detect = lambda s, *args, **kwargs: (True, 0.0)
 
     fake = np.zeros((652, 400, 3), dtype=np.uint8)
     result = task._detect_game_state(fake)
@@ -1196,9 +1214,9 @@ def test_resolver_world_map_only():
     config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
     task = ReadEmailTask(adapter, config)
 
-    task.frames["mail_screen"].detect = lambda s: (False, 1.0)
-    task.main_city_frame.detect = lambda s: (False, 1.0)
-    task.world_map_frame.detect = lambda s: (True, 0.0)
+    task.frames["mail_screen"].detect = lambda s, *args, **kwargs: (False, 1.0)
+    task.main_city_frame.detect = lambda s, *args, **kwargs: (False, 1.0)
+    task.world_map_frame.detect = lambda s, *args, **kwargs: (True, 0.0)
 
     fake = np.zeros((652, 400, 3), dtype=np.uint8)
     result = task._detect_game_state(fake)
@@ -1214,9 +1232,9 @@ def test_resolver_all_false_unknown():
     config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
     task = ReadEmailTask(adapter, config)
 
-    task.frames["mail_screen"].detect = lambda s: (False, 1.0)
-    task.main_city_frame.detect = lambda s: (False, 1.0)
-    task.world_map_frame.detect = lambda s: (False, 1.0)
+    task.frames["mail_screen"].detect = lambda s, *args, **kwargs: (False, 1.0)
+    task.main_city_frame.detect = lambda s, *args, **kwargs: (False, 1.0)
+    task.world_map_frame.detect = lambda s, *args, **kwargs: (False, 1.0)
 
     fake = np.zeros((652, 400, 3), dtype=np.uint8)
     result = task._detect_game_state(fake)
@@ -1285,6 +1303,89 @@ def test_resolver_diag_world_exit():
 
 
 # ============================================================
+# Tests 53-55: S10+ 400x844 HSV Mail Badge Threshold & Guards
+# ============================================================
+_S10_PRE_LIVE_PATH = (
+    r"C:\Users\chitu\.gemini\antigravity\brain\e25e308b-beee-4cd9-963c-6c2198beaf06\s10_read_email_pre_live.png"
+)
+
+
+def _load_or_synth_s10_badge_image() -> np.ndarray:
+    if os.path.exists(_S10_PRE_LIVE_PATH):
+        img = cv2.imread(_S10_PRE_LIVE_PATH)
+        if img is not None and img.shape[:2] == (844, 400):
+            return img
+    # Fallback synthetic 400x844 BGR image with red badge + white "..." in Mail ROI
+    img = np.zeros((844, 400, 3), dtype=np.uint8)
+    x1, x2 = int(0.635 * 400), int(0.690 * 400)
+    y1, y2 = int(0.900 * 844), int(0.940 * 844)
+    img[y1:y2, x1:x2] = (30, 30, 220)  # BGR red
+    img[y1 + 8 : y1 + 11, x1 + 5 : x1 + 13] = (255, 255, 255)  # white "..."
+    return img
+
+
+def test_s10_mail_badge_positive_400x844():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+    task.frames = {}
+
+    screenshot = _load_or_synth_s10_badge_image()
+    detected, score = task._detect_mail_badge(screenshot)
+    assert detected is True, f"Expected True on S10+ 400x844 badge image, got ({detected}, {score})"
+    assert score == 0.05
+
+
+def test_s10_mail_badge_negative_masked_400x844():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+    task.frames = {}
+
+    screenshot = _load_or_synth_s10_badge_image().copy()
+    h, w = screenshot.shape[:2]
+    x1, x2 = int(0.635 * w), int(0.690 * w)
+    y1, y2 = int(0.900 * h), int(0.940 * h)
+    screenshot[y1:y2, x1:x2] = (40, 40, 40)
+
+    detected, score = task._detect_mail_badge(screenshot)
+    assert detected is False, f"Expected False when S10+ badge ROI is masked, got ({detected}, {score})"
+
+
+def test_s10_mail_badge_false_positive_guards_400x844():
+    adapter = MockAdapter()
+    config = ReadEmailConfig(screenshot_dir=None, transition_timeout=1.0)
+    task = ReadEmailTask(adapter, config)
+    task.frames = {}
+
+    h, w = 844, 400
+    x1, x2 = int(0.635 * w), int(0.690 * w)
+    y1, y2 = int(0.900 * h), int(0.940 * h)
+
+    # (1) Red-only without white digits inside ROI -> False
+    red_only = np.zeros((h, w, 3), dtype=np.uint8)
+    red_only[y1:y2, x1:x2] = (20, 20, 220)
+    assert task._detect_mail_badge(red_only)[0] is False
+
+    # (2) White-only without red circle inside ROI -> False
+    white_only = np.zeros((h, w, 3), dtype=np.uint8)
+    white_only[y1:y2, x1:x2] = (255, 255, 255)
+    assert task._detect_mail_badge(white_only)[0] is False
+
+    # (3) Below pixel-count threshold (5 red, 2 white) -> False
+    below_thresh = np.zeros((h, w, 3), dtype=np.uint8)
+    below_thresh[y1 : y1 + 5, x1 : x1 + 1] = (20, 20, 220)
+    below_thresh[y1 + 6 : y1 + 8, x1 : x1 + 1] = (255, 255, 255)
+    assert task._detect_mail_badge(below_thresh)[0] is False
+
+    # (4) Red + white outside Mail icon ROI -> False
+    outside_roi = np.zeros((h, w, 3), dtype=np.uint8)
+    outside_roi[10:50, 10:50] = (20, 20, 220)
+    outside_roi[20:30, 20:30] = (255, 255, 255)
+    assert task._detect_mail_badge(outside_roi)[0] is False
+
+
+# ============================================================
 # Run all tests
 # ============================================================
 if __name__ == "__main__":
@@ -1344,6 +1445,9 @@ if __name__ == "__main__":
         test_resolver_diag_main_exit,
         test_resolver_diag_world_entry,
         test_resolver_diag_world_exit,
+        test_s10_mail_badge_positive_400x844,
+        test_s10_mail_badge_negative_masked_400x844,
+        test_s10_mail_badge_false_positive_guards_400x844,
     ]
 
     passed = 0
