@@ -7,6 +7,7 @@ and dynamic next_wake_at extraction (specifically for GatherTask).
 
 from __future__ import annotations
 
+import math
 import time
 import threading
 import logging
@@ -166,7 +167,27 @@ class UnifiedTaskAdapter:
 
         merged_config = self.registry.get_default_config(self.canonical_key)
         if config_dict:
-            merged_config.update(config_dict)
+            provided_config = dict(config_dict)
+            if self.canonical_key == "bio_exploration_task" and "max_rounds" in provided_config:
+                if "max_exploration_rounds" not in provided_config:
+                    provided_config["max_exploration_rounds"] = provided_config["max_rounds"]
+                provided_config.pop("max_rounds", None)
+            merged_config.update(provided_config)
+            if self.canonical_key == "monster_task":
+                merged_config["_max_dispatches_explicit"] = "max_dispatches" in provided_config
+
+        if merged_config.get("enabled") is False:
+            result = TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=True,
+                status="SKIPPED_DISABLED",
+                result_type="SKIPPED_DISABLED",
+                summary=f"{self.canonical_key} is disabled",
+                elapsed_seconds=time.time() - self._start_time,
+            )
+            self._last_result = result
+            self.lifecycle_state = StandardTaskLifecycle.COMPLETED
+            return result
 
         result: TaskExecutionResult
         try:
@@ -256,14 +277,104 @@ class UnifiedTaskAdapter:
         """Run MonsterTask."""
         from monster_task import MonsterTask, MonsterConfig, MonsterResult
 
-        m_cfg = MonsterConfig(
-            configured_level=int(cfg.get("configured_level", 15)),
-        )
+        def as_int(name: str, value: Any) -> int:
+            if isinstance(value, bool):
+                raise ValueError(f"{name} must be an integer")
+            if isinstance(value, str) and not value.strip().lstrip("+-").isdigit():
+                raise ValueError(f"{name} must be an integer")
+            try:
+                converted = int(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{name} must be an integer") from exc
+            if isinstance(value, float) and (not math.isfinite(value) or value != converted):
+                raise ValueError(f"{name} must be an integer")
+            return converted
+
+        def as_float(name: str, value: Any) -> float:
+            if isinstance(value, bool):
+                raise ValueError(f"{name} must be numeric")
+            try:
+                converted = float(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{name} must be numeric") from exc
+            if not math.isfinite(converted):
+                raise ValueError(f"{name} must be finite")
+            return converted
+
+        def as_bool(name: str, value: Any) -> bool:
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, int) and value in (0, 1):
+                return bool(value)
+            if isinstance(value, str):
+                normalized = value.strip().lower()
+                if normalized in ("true", "1", "yes"):
+                    return True
+                if normalized in ("false", "0", "no"):
+                    return False
+            raise ValueError(f"{name} must be a boolean")
+
+        try:
+            configured_level = as_int("configured_level", cfg.get("configured_level", 8))
+            if not 1 <= configured_level <= 35:
+                raise ValueError("configured_level must be between 1 and 35")
+
+            march_timeout = as_float("march_timeout", cfg.get("march_timeout", 600.0))
+            poll_interval = as_float("poll_interval", cfg.get("poll_interval", 5.0))
+            if march_timeout <= 0:
+                raise ValueError("march_timeout must be greater than zero")
+            if poll_interval <= 0:
+                raise ValueError("poll_interval must be greater than zero")
+
+            max_dispatches = as_int("max_dispatches", cfg.get("max_dispatches", 0))
+            if max_dispatches < 0:
+                raise ValueError("max_dispatches must be zero or greater")
+
+            raw_fleet_count = cfg.get("fleet_count")
+            fleet_count = None if raw_fleet_count is None else as_int("fleet_count", raw_fleet_count)
+            if fleet_count is not None and not 1 <= fleet_count <= 10:
+                raise ValueError("fleet_count must be between 1 and 10")
+
+            screenshot_dir = cfg.get("screenshot_dir")
+            if screenshot_dir is not None and not isinstance(screenshot_dir, str):
+                raise ValueError("screenshot_dir must be a string or null")
+
+            m_cfg = MonsterConfig(
+                configured_level=configured_level,
+                screenshot_dir=screenshot_dir,
+                search_only=as_bool("search_only", cfg.get("search_only", False)),
+                march_timeout=march_timeout,
+                poll_interval=poll_interval,
+                max_dispatches=max_dispatches,
+                fleet_count=fleet_count,
+                use_preset=as_bool("use_preset", cfg.get("use_preset", True)),
+                override_preset=as_bool("override_preset", cfg.get("override_preset", False)),
+            )
+        except ValueError as exc:
+            return TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=False,
+                status="FAILED",
+                result_type="INVALID_CONFIG",
+                summary=f"Invalid Monster configuration: {exc}",
+                elapsed_seconds=time.time() - self._start_time,
+                error_code="ERR-INVALID-CONFIG",
+            )
         self._task_instance = MonsterTask(self.device_adapter, m_cfg)
-        raw_res = self._task_instance.run()
+        loop_result = None
+        if cfg.get("_max_dispatches_explicit", False) and max_dispatches == 0:
+            loop_result = self._task_instance.run_loop(max_dispatches=None)
+            raw_res = loop_result.terminal_reason
+        else:
+            raw_res = self._task_instance.run()
         elapsed = time.time() - self._start_time
 
-        success = raw_res in (MonsterResult.SUCCESS, MonsterResult.FOUND, MonsterResult.QUEUE_FULL, MonsterResult.OUT_OF_MOBILITY)
+        success = raw_res in (
+            MonsterResult.SUCCESS,
+            MonsterResult.FOUND,
+            MonsterResult.QUEUE_FULL,
+            MonsterResult.OUT_OF_MOBILITY,
+        )
         res_str = raw_res.value if hasattr(raw_res, "value") else str(raw_res)
 
         return TaskExecutionResult(
@@ -273,6 +384,11 @@ class UnifiedTaskAdapter:
             result_type=res_str,
             summary=f"Monster attack result: {res_str}",
             elapsed_seconds=elapsed,
+            telemetry=(
+                {"dispatched_fleets": loop_result.total_dispatches}
+                if loop_result is not None
+                else {}
+            ),
         )
 
     def _run_read_email_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:

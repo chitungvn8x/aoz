@@ -17,6 +17,7 @@ import numpy as np
 import pickle
 import time
 import os
+import re
 from enum import Enum
 from dataclasses import dataclass
 from datetime import datetime
@@ -79,9 +80,9 @@ class MonsterConfig:
     configured_level: int = 8  # 1-35
     screenshot_dir: Optional[str] = None
     search_only: bool = False
-    march_timeout: float = 120.0
+    march_timeout: float = 600.0
     poll_interval: float = 5.0  # Configurable polling interval for map scanning / fleet tracking (default: 5.0s)
-    max_dispatches: int = 0  # 0 or None = unlimited continuous dispatches until OUT_OF_MOBILITY
+    max_dispatches: int = 1
     fleet_count: Optional[int] = None  # None/1=full troops; 2-10=split ratio 100/N%
     use_preset: bool = True  # Use formation preset when fleet_count is configured
     override_preset: bool = False  # If True, re-save preset ratio on initial dispatch of session
@@ -105,7 +106,7 @@ class MonsterTask:
     4. Verify MONSTER_SEARCH_BASE (Auto-Kill landmark)
     5. Set configured_level via direct input
     6. Click Go
-    7. Detect FOUND (cyan arrow) or decrease level and retry
+    7. Detect FOUND (cyan arrow) at configured_level and retry at same level (never change level)
     8. Click Monster entity -> open Monster Action Card
     9. Click Attack button -> open Formation screen
     10. Verify Formation screen & check NO_TROOPS_AVAILABLE guard
@@ -193,6 +194,10 @@ class MonsterTask:
 
         self._verbose = getattr(config, 'verbose', False)
         self._in_search = False
+        self._in_run_loop = False
+        self._session_level_set: Optional[int] = None
+        import roi_adapter as _roi_adapter
+        self.roi_adapter = _roi_adapter
 
         # Load toast banner template (for out of mobility detection)
         self.toast_template = None
@@ -206,7 +211,7 @@ class MonsterTask:
 
         # Load wheel icon templates (EN and VN)
         self.wheel_templates = []
-        for w_name in ["wheel_icon_exact.png", "wheel_icon_vn.png"]:
+        for w_name in ["wheel_icon_exact.png", "wheel_icon_vn.png", "mobility_wheel_icon.png"]:
             w_path = os.path.join("patterns", "Monster", w_name)
             if os.path.exists(w_path):
                 tmpl = cv2.imread(w_path)
@@ -597,6 +602,19 @@ class MonsterTask:
                 time.sleep(2.5)
                 found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=8.0)
                 return found, state
+            if state != MonsterGameState.WORLD_MAP_READY:
+                success, _ = recovery.ensure_entry_state(
+                    EntryState.WORLD_MAP_READY, max_attempts=3, allow_esc=True
+                )
+                screenshot = self._capture_screenshot()
+                state, score = self._detect_state(screenshot)
+                if success or state == MonsterGameState.WORLD_MAP_READY:
+                    return True, MonsterGameState.WORLD_MAP_READY
+                if state == MonsterGameState.MAIN_CITY:
+                    if "main_city_map_menu" in self.frames and self.frames["main_city_map_menu"] is not None:
+                        self.frames["main_city_map_menu"].click_box("click", self.adapter, screenshot)
+                    time.sleep(2.5)
+                    return self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=8.0)
 
         if state == MonsterGameState.MAIN_CITY:
             if "main_city_map_menu" in self.frames and self.frames["main_city_map_menu"] is not None:
@@ -607,14 +625,25 @@ class MonsterTask:
             found, state = self._wait_for_state(MonsterGameState.WORLD_MAP_READY, timeout=8.0)
             return found, state
 
-        # Step 1: Screen is UNKNOWN / obstructed -> dismiss any ads / event banners
-        if recovery.find_close_x_button(screenshot, threshold=0.06) is not None:
-            print("[MonsterTask] Ads/event banner detected at Entry. Dismissing...")
-            recovery.dismiss_all_popups(max_attempts=4)
-            screenshot = self._capture_screenshot()
-            state, score = self._detect_state(screenshot)
-            if state == MonsterGameState.WORLD_MAP_READY:
-                return True, state
+        if state == MonsterGameState.UNKNOWN:
+            if recovery.handle_exit_game_modal(screenshot):
+                screenshot = self._capture_screenshot()
+                state, score = self._detect_state(screenshot)
+            if state == MonsterGameState.UNKNOWN:
+                self._press_esc()
+                time.sleep(1.0)
+                screenshot = self._capture_screenshot()
+                recovery.handle_exit_game_modal(screenshot)
+                screenshot = self._capture_screenshot()
+                state, score = self._detect_state(screenshot)
+                if state == MonsterGameState.WORLD_MAP_READY:
+                    return True, state
+            if state == MonsterGameState.UNKNOWN:
+                recovery.dismiss_all_popups(max_attempts=4, try_esc_on_unknown=True)
+                screenshot = self._capture_screenshot()
+                state, score = self._detect_state(screenshot)
+                if state == MonsterGameState.WORLD_MAP_READY:
+                    return True, state
             if state == MonsterGameState.MAIN_CITY:
                 if "main_city_map_menu" in self.frames and self.frames["main_city_map_menu"] is not None:
                     self.frames["main_city_map_menu"].click_box("click", self.adapter, screenshot)
@@ -642,68 +671,88 @@ class MonsterTask:
         return False, state
 
     def _detect_out_of_mobility(self, screenshot: np.ndarray) -> Tuple[bool, str]:
-        """Detect out of mobility via toast banner or formation screen header reading.
-
-        Returns:
-            (detected: bool, reason: str)
-            reasons: "toast", "mobility_under_10", "ok", "not_detected"
-        """
-        # Method A: Toast banner check
+        """Detect mobility exhaustion from a toast or the formation header counter."""
         if self.toast_template is not None:
-            # Region y: [130, 270], x: [120, 280]
             roi_toast = screenshot[130:270, 120:280]
             if (roi_toast.shape[0] >= self.toast_template.shape[0] and
                     roi_toast.shape[1] >= self.toast_template.shape[1]):
                 res = cv2.matchTemplate(roi_toast, self.toast_template, cv2.TM_SQDIFF_NORMED)
-                min_val, _, _, _ = cv2.minMaxLoc(res)
-                if min_val <= 0.15:
+                if cv2.minMaxLoc(res)[0] <= 0.15:
                     return True, "toast"
 
-        # Method B: Formation screen mobility metric (< 10)
-        # ONLY evaluated if wheel icon is matched (confirming we are on Formation screen)
-        wheel_matched = False
-        roi_wheel = screenshot[60:96, 225:260]
-        if roi_wheel.size > 0:
-            for w_tmpl in getattr(self, "wheel_templates", []):
-                if roi_wheel.shape[0] >= w_tmpl.shape[0] and roi_wheel.shape[1] >= w_tmpl.shape[1]:
-                    res_w = cv2.matchTemplate(roi_wheel, w_tmpl, cv2.TM_SQDIFF_NORMED)
-                    min_w, _, _, _ = cv2.minMaxLoc(res_w)
-                    if min_w <= 0.25:
-                        wheel_matched = True
-                        break
-            if not wheel_matched and getattr(self, "wheel_template", None) is not None:
-                w_tmpl = self.wheel_template
-                if roi_wheel.shape[0] >= w_tmpl.shape[0] and roi_wheel.shape[1] >= w_tmpl.shape[1]:
-                    res_w = cv2.matchTemplate(roi_wheel, w_tmpl, cv2.TM_SQDIFF_NORMED)
-                    min_w, _, _, _ = cv2.minMaxLoc(res_w)
-                    if min_w <= 0.25:
-                        wheel_matched = True
+        from roi_adapter import AnchorType
+        h, w = screenshot.shape[:2]
+        wheel_box = self.roi_adapter.adapt_box_pixel(((205 / 400, 52 / 652), (275 / 400, 102 / 652)), w, h, anchor=AnchorType.TOP)
+        (wx1, wy1), (wx2, wy2) = wheel_box
+        roi_wheel = screenshot[max(0, wy1):min(h, wy2), max(0, wx1):min(w, wx2)]
+        wheel_match = None
+        if roi_wheel.size:
+            templates = list(getattr(self, "wheel_templates", []))
+            fallback_template = getattr(self, "wheel_template", None)
+            if fallback_template is not None and all(t is not fallback_template for t in templates):
+                templates.append(fallback_template)
+            for template in templates:
+                th, tw = template.shape[:2]
+                if roi_wheel.shape[0] < th or roi_wheel.shape[1] < tw:
+                    continue
+                match = cv2.matchTemplate(roi_wheel, template, cv2.TM_SQDIFF_NORMED)
+                min_val, _, min_loc, _ = cv2.minMaxLoc(match)
+                if min_val <= 0.30:
+                    wheel_match = (wx1 + min_loc[0], wy1 + min_loc[1],
+                                   wx1 + min_loc[0] + tw, wy1 + min_loc[1] + th)
+                    break
 
-        if not wheel_matched:
+        if wheel_match is None:
+            ((hx1, hy1), (hx2, hy2)) = self.roi_adapter.adapt_box_pixel(
+                ((245 / 400, 56 / 652), (340 / 400, 98 / 652)), w, h, anchor=AnchorType.TOP)
+        else:
+            _, wheel_y1, wheel_x2, wheel_y2 = wheel_match
+            hx1, hx2 = max(0, wheel_x2 - 2), min(w, wheel_x2 + 80)
+            hy1, hy2 = max(0, wheel_y1 - 6), min(h, wheel_y2 + 6)
+        roi_header = screenshot[max(0, hy1):min(h, hy2), max(0, hx1):min(w, hx2)]
+        if roi_header.size == 0:
             return False, "not_detected"
 
-        # Region y: [64, 92], x: [260, 315]
-        roi_header = screenshot[64:92, 260:315]
-        if roi_header.size > 0:
-            B = roi_header[:, :, 0]
-            G = roi_header[:, :, 1]
-            R = roi_header[:, :, 2]
-            blue_mask = (B > 160) & (R < 100) & (G < 100)
-            text_mask = blue_mask
-            col_sums = np.sum(text_mask, axis=0)
-            if np.any(col_sums > 0):
-                # Text formatted as <cost>/<remaining>, slash is around x=280..284
-                # ROI starts at x=260, so x=285 is relative index 25
-                indices_after_slash = np.where(col_sums[25:] > 0)[0]
-                if len(indices_after_slash) > 0:
-                    max_x_rel = indices_after_slash[-1] + 25
-                    max_x = 260 + max_x_rel
-                    if max_x < 293:
-                        return True, "mobility_under_10"
-                    else:
-                        return False, "ok"
-                return True, "mobility_under_10"
+        # EasyOCR is optional and lazily cached because reader initialization is expensive.
+        try:
+            reader = getattr(self, "_mobility_ocr_reader", None)
+            if reader is None:
+                import easyocr
+                reader = easyocr.Reader(["en"], gpu=False)
+                self._mobility_ocr_reader = reader
+            gray = cv2.cvtColor(roi_header, cv2.COLOR_BGR2GRAY)
+            red = roi_header[:, :, 2]
+            max_channel = np.max(roi_header, axis=2).astype(np.uint8)
+            gray3x = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            red3x = cv2.resize(red, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            max_ch3x = cv2.resize(max_channel, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            candidates = [gray3x, red3x, max_ch3x]
+            _, max_otsu = cv2.threshold(max_ch3x, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            candidates.append(max_otsu)
+            match = None
+            for candidate in candidates:
+                lines = reader.readtext(candidate, allowlist="0123456789/", detail=0)
+                text = "".join(str(line) for line in lines)
+                match = re.search(r"(\d+)\s*/\s*(\d+)", text)
+                if match:
+                    break
+        except (ImportError, ModuleNotFoundError):
+            lines = None
+        except Exception as exc:
+            # Initialization/import failures mean OCR is unavailable; OCR read errors are not
+            # interpreted as exhaustion.
+            if getattr(self, "_mobility_ocr_reader", None) is None:
+                lines = None
+            else:
+                return False, "not_detected"
 
+        if lines is None:
+            match = None
+        if match:
+            cost, remaining = int(match.group(1)), int(match.group(2))
+            if remaining < 10 or (cost > 0 and remaining < cost):
+                return True, "mobility_under_10"
+            return False, "ok"
         return False, "not_detected"
 
     def _detect_queue_full(self, screenshot: np.ndarray) -> bool:
@@ -1201,7 +1250,7 @@ class MonsterTask:
 
         # Update level tracking
         self.configured_level = target
-        self.current_level = level
+        self.current_level = target
         self.search_level = target
         print(f"[MonsterTask] Level successfully set to {target} (verified slider={detected_level})")
         return True
@@ -1385,9 +1434,9 @@ class MonsterTask:
         # Click Go
         self._click_go()
 
-        # Wait exactly 1.0s for camera pan to monster
+        # Wait briefly for the camera pan to the monster.
         poll_interval = 0.25
-        time.sleep(1.0)
+        time.sleep(0.6)
 
         self._in_search = True
         self._last_arrow_info = None
@@ -1651,7 +1700,7 @@ class MonsterTask:
 
         return True
 
-    def _wait_for_march_completion(self, march_timeout: float = 120.0, poll_interval: float = 3.0) -> bool:
+    def _wait_for_march_completion(self, march_timeout: float = 600.0, poll_interval: float = 3.0) -> bool:
         """Poll active march until fleet returns to city or timeout expires."""
         start_time = time.time()
         while time.time() - start_time < march_timeout:
@@ -1695,21 +1744,21 @@ class MonsterTask:
             return MonsterResult.TRANSITION_FAILED
 
         # 2. Click monster entity immediately (arrow_len below arrow)
-        monster_x, monster_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, arrow_len=arrow_len, offset_multiplier=2.0)
+        monster_x, monster_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, arrow_len=arrow_len, offset_multiplier=2.8)
         print(f"[MonsterTask] Clicking monster entity at ({monster_x}, {monster_y}) [arrow_len={arrow_len}]")
         self.adapter.click(monster_x, monster_y)
-        time.sleep(1.2)
+        time.sleep(0.8)
 
         # 3. Detect Monster Action Card / Attack Button
         start_card = time.time()
         atk_matched = False
         atk_cx, atk_cy = 200, 438
-        while time.time() - start_card < 2.5:
+        while time.time() - start_card < 1.5:
             sc = self._capture_screenshot()
             atk_matched, atk_score, (atk_cx, atk_cy) = self._detect_monster_attack_button(sc)
             if atk_matched:
                 break
-            time.sleep(0.3)
+            time.sleep(0.2)
 
         if not atk_matched:
             # Re-localize the animated arrow before retrying the established
@@ -1720,12 +1769,12 @@ class MonsterTask:
             found_arrow, _, retry_cx, retry_cy, retry_len = self._detect_cyan_arrow_location(sc)
             if found_arrow:
                 arrow_cx, arrow_cy, arrow_len = retry_cx, retry_cy, retry_len
-            alt_x, alt_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, arrow_len=arrow_len, offset_multiplier=3.0)
+            alt_x, alt_y = self._calculate_monster_entity_point(arrow_cx, arrow_cy, arrow_len=arrow_len, offset_multiplier=2.0)
             print(f"[MonsterTask] Card not detected. Retrying click at deeper offset ({alt_x}, {alt_y})")
             self.adapter.click(alt_x, alt_y)
-            time.sleep(1.5)
+            time.sleep(0.8)
             start_card2 = time.time()
-            while time.time() - start_card2 < 2.0:
+            while time.time() - start_card2 < 1.5:
                 sc = self._capture_screenshot()
                 atk_matched, atk_score, (atk_cx, atk_cy) = self._detect_monster_attack_button(sc)
                 if atk_matched:
@@ -1768,11 +1817,22 @@ class MonsterTask:
 
         # 5b. Out of Mobility Check on Formation Screen
         oom_detected, oom_reason = self._detect_out_of_mobility(sc)
+        retries = 0
+        while oom_reason == "not_detected" and retries < 2:
+            time.sleep(0.25)
+            sc = self._capture_screenshot()
+            oom_detected, oom_reason = self._detect_out_of_mobility(sc)
+            retries += 1
         if oom_detected:
             print(f"[MonsterTask] OUT_OF_MOBILITY detected ({oom_reason}). Aborting.")
             self._press_esc()
             self._ensure_world_map()
             return MonsterResult.OUT_OF_MOBILITY
+        if oom_reason == "not_detected":
+            print("[MonsterTask] Mobility counter unreadable on Formation; aborting before preset/Set Out.")
+            self._press_esc()
+            self._ensure_world_map()
+            return MonsterResult.TRANSITION_FAILED
 
         # 6. Check NO_TROOPS_AVAILABLE
         if self.no_troops_frame:
@@ -1812,9 +1872,7 @@ class MonsterTask:
                         self._saved_presets.add(preset_idx)
                         self._preset_saved_this_session = True
                     else:
-                        print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: selecting formation Preset [{preset_idx}] (M3/M4 policy: all fleets use Preset 1)...")
-                        select_formation_preset(self.adapter, preset_index=preset_idx)
-                        time.sleep(0.5)
+                        print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops (no preset needed)")
                 else:
                     pos = TOP_PRESET_COORDS.get(preset_idx, (150, 107))
                     print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: selecting formation Preset [{preset_idx}] at {pos}...")
@@ -1857,12 +1915,27 @@ class MonsterTask:
                             print(f"[MonsterTask] Could not save proof screenshot: {e}")
                 else:
                     current_index = getattr(self, 'current_fleet_index', 1)
-                    preset_idx = 1
-                    print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: M3/M4 policy enforced - selecting Preset [{preset_idx}] instead of 100% remaining troops")
-                    select_formation_preset(self.adapter, preset_index=preset_idx)
-                    time.sleep(0.5)
+                    print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops")
 
         # 8. Click Set Out
+        sc_pre_setout = self._capture_screenshot()
+        oom_detected, oom_reason = self._detect_out_of_mobility(sc_pre_setout)
+        retries = 0
+        while oom_reason == "not_detected" and retries < 2:
+            time.sleep(0.25)
+            sc_pre_setout = self._capture_screenshot()
+            oom_detected, oom_reason = self._detect_out_of_mobility(sc_pre_setout)
+            retries += 1
+        if oom_detected:
+            print(f"[MonsterTask] OUT_OF_MOBILITY detected ({oom_reason}). Aborting before Set Out.")
+            self._press_esc()
+            self._ensure_world_map()
+            return MonsterResult.OUT_OF_MOBILITY
+        if oom_reason == "not_detected":
+            print("[MonsterTask] Mobility counter unreadable on Formation; refusing Set Out.")
+            self._press_esc()
+            self._ensure_world_map()
+            return MonsterResult.TRANSITION_FAILED
         print(f"[MonsterTask] Clicking Set Out at {set_out_center}")
         self._click_set_out(set_out_center)
 
@@ -1920,7 +1993,7 @@ class MonsterTask:
             return MonsterResult.SUCCESS
 
         # 9. Wait for March Completion
-        march_timeout = getattr(self.config, "march_timeout", 120.0)
+        march_timeout = getattr(self.config, "march_timeout", 600.0)
         poll_interval = getattr(self.config, "poll_interval", 3.0)
         returned = self._wait_for_march_completion(march_timeout, poll_interval)
         if not returned:
@@ -2001,17 +2074,26 @@ class MonsterTask:
 
         print(f"[MonsterTask] MONSTER_SEARCH_BASE detected (score={score:.4f})")
 
-        # Set configured level
-        if not self._set_level(self.configured_level):
-            print(f"[MonsterTask] Failed to set level {self.configured_level}")
-            self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
-            return MonsterResult.TRANSITION_FAILED
+        # Set configured level once per run_loop session; standalone run() always sets it.
+        already_set = (self._in_run_loop and
+                       self._session_level_set == self.config.configured_level and
+                       self.current_level == self.config.configured_level)
+        if already_set:
+            print(f"[MonsterTask] Level {self.configured_level} is already set in this session")
+        else:
+            if not self._set_level(self.configured_level):
+                print(f"[MonsterTask] Failed to set level {self.configured_level}")
+                self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+                return MonsterResult.TRANSITION_FAILED
+            if self._in_run_loop:
+                self._session_level_set = self.config.configured_level
 
         print(f"[MonsterTask] Level set to {self.configured_level}")
 
-        # Main search loop: decrease level until found or level 1 fails
+        # Search and attack only at the configured level.
+        self.current_level = self.configured_level
+        self.search_level = self.configured_level
         while True:
-            self.search_level = self.current_level
             print(f"[MonsterTask] Searching at level {self.search_level}")
 
             # Scan current level (Attempt 1)
@@ -2044,50 +2126,46 @@ class MonsterTask:
                 self.last_world_state = MonsterGameState.MONSTER_SEARCH_FOUND
                 if getattr(self.config, "search_only", False):
                     return MonsterResult.FOUND
-                return self._handle_attack_and_march(wait_march=wait_march)
+                for attempt in range(3):
+                    result = self._handle_attack_and_march(wait_march=wait_march)
+                    if result != MonsterResult.TRANSITION_FAILED or attempt == 2:
+                        return result
+                    print("[MonsterTask] Attack landmark not verified (misclick). Escaped to World Map, retrying search at same level...")
+                    self.current_level = self.configured_level
+                    self.search_level = self.configured_level
+                    ok, _ = self._ensure_world_map()
+                    if not ok:
+                        continue
+                    opened, retry_state = self._open_resource_search()
+                    if not opened:
+                        continue
+                    if retry_state == MonsterGameState.RESOURCE_SEARCH_BASE:
+                        if not self._select_monster_report():
+                            continue
+                    elif retry_state != MonsterGameState.MONSTER_SEARCH_BASE:
+                        continue
+                    if not self._verify_monster_search_base()[0]:
+                        continue
+                    if not self._verify_exact_search_level():
+                        if not self._set_level(self.configured_level) or not self._verify_exact_search_level():
+                            continue
+                    retry_state, retry_score = self._scan_level()
+                    if retry_state != MonsterGameState.MONSTER_SEARCH_FOUND:
+                        self.current_level = self.configured_level
+                        self.search_level = self.configured_level
+                        return MonsterResult.MONSTER_NOT_FOUND
+                    self.found_level = self.configured_level
+                    print(f"[MonsterTask] FOUND at level {self.found_level} (score={retry_score:.4f})")
+                return MonsterResult.TRANSITION_FAILED
 
             # Not found at this level after retry
             print(f"[MonsterTask] Not found at level {self.current_level} after retry")
 
-            if self.current_level <= 1:
-                print(f"[MonsterTask] Level 1 also failed")
-                self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
-                return MonsterResult.MONSTER_NOT_FOUND
-
-            # Decrease level
-            self.current_level -= 1
-            self.search_level = self.current_level
-            print(f"[MonsterTask] Decreasing to level {self.search_level}")
-
-            decreased = self._click_level_decrease()
-            if decreased:
-                step_screen = self._capture_screenshot()
-                step_state, _ = self._detect_state(step_screen)
-                step_level = self._detect_level_from_slider(step_screen)
-                if (
-                    step_state != MonsterGameState.MONSTER_SEARCH_BASE
-                    or step_level != int(self.current_level)
-                ):
-                    print(
-                        "[MonsterTask] Descending level verification failed: "
-                        f"expected={self.current_level}, detected={step_level}, state={step_state.value}; "
-                        "trying direct input"
-                    )
-                    if not self._set_level(self.current_level):
-                        self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
-                        return MonsterResult.TRANSITION_FAILED
-            else:
-                print(f"[MonsterTask] Failed to decrease level via minus button, trying direct input")
-                if not self._set_level(self.current_level):
-                    print(f"[MonsterTask] Failed to decrease level")
-                    self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
-                    return MonsterResult.TRANSITION_FAILED
-
-            # Wait for clean base before next Go
-            if not self._wait_for_clean_base():
-                print(f"[MonsterTask] Clean base failed after level decrease")
-                self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
-                return MonsterResult.TRANSITION_FAILED
+            print(f"[MonsterTask] Not found at configured level {self.configured_level} after retry")
+            self.current_level = self.configured_level
+            self.search_level = self.configured_level
+            self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
+            return MonsterResult.MONSTER_NOT_FOUND
 
         # Should not reach here
         self.last_world_state = MonsterGameState.UNKNOWN
@@ -2115,142 +2193,169 @@ class MonsterTask:
         - QUEUE_FULL or NO_TROOPS: waits for active fleet return via FleetTracker; if returned, resumes loop
         - Unrecoverable error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.): stops and returns terminal reason
         """
-        raw_limit = max_dispatches if max_dispatches is not None else getattr(self.config, 'max_dispatches', None)
-        limit = raw_limit if (raw_limit is not None and raw_limit > 0) else None
-        fleet_count = getattr(self.config, 'fleet_count', None)
-        tracker = getattr(self, 'fleet_tracker', None) or FleetTracker()
-        poll_interval = getattr(self.config, 'poll_interval', 5.0)
-        dispatch_count = 0
+        self._in_run_loop = True
+        self._session_level_set = None
+        try:
+            success_wm, wm_state = self._ensure_world_map()
+            if not success_wm:
+                print(f"[MonsterLoop] Failed to reach WORLD_MAP_READY. State: {wm_state}")
+                return MonsterLoopResult(total_dispatches=0, terminal_reason=MonsterResult.MAIN_CITY_UNREACHABLE)
+            raw_limit = max_dispatches if max_dispatches is not None else getattr(self.config, 'max_dispatches', None)
+            limit = raw_limit if (raw_limit is not None and raw_limit > 0) else None
+            fleet_count = getattr(self.config, 'fleet_count', None)
+            tracker = getattr(self, 'fleet_tracker', None) or FleetTracker()
+            poll_interval = getattr(self.config, 'poll_interval', 5.0)
+            dispatch_count = 0
+            consecutive_transition_failures = 0
 
-        while True:
-            if limit is not None and dispatch_count >= limit:
-                return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.SUCCESS)
-
-            # Proactive queue check: measure active fleets on World Map
-            if fleet_count is not None:
-                timeout_val = getattr(self.config, 'march_timeout', 180.0)
-                timeout = float(timeout_val if timeout_val is not None and timeout_val > 0 else 180.0)
-                fleet_gate_deadline = time.monotonic() + timeout
-                consecutive_free = 0
-                active = None
-
-                # A slot is usable only after two consecutive WORLD_MAP_READY
-                # observations agree that the active count is below the limit.
-                while consecutive_free < 2:
-                    # Check for stop / cooperative cancellation
-                    if getattr(self, "check_cancelled", None) and self.check_cancelled():
-                        print("[MonsterLoop] Stop requested. Terminating loop cleanly.")
-                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.STOPPED)
-
-                    sc_verify = self._capture_screenshot()
-                    verify_state, _ = self._detect_state(sc_verify)
-                    if verify_state == MonsterGameState.WORLD_MAP_READY:
-                        active = tracker.count_active_fleets(sc_verify)
-                    else:
-                        active = None
-
-                    if active is not None and active < fleet_count:
-                        consecutive_free += 1
-                        if consecutive_free >= 2:
-                            print(f"[MonsterLoop] Confirmed free fleet slot in 2 consecutive World Map observations: {active}/{fleet_count} active.")
-                            break
-                        time.sleep(1.0)
-                        continue
-
-                    consecutive_free = 0
-                    remaining = fleet_gate_deadline - time.monotonic()
-                    if remaining <= 0:
-                        print("[MonsterLoop] Timeout waiting for fleet return.")
-                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TIMEOUT)
-
-                    if active is None:
-                        print("[MonsterLoop] Fleet state UNKNOWN; fail-closed while waiting for WORLD_MAP_READY.")
-                        time.sleep(min(poll_interval, remaining))
-                        continue
-
-                    print(f"[MonsterLoop] All {fleet_count} fleets occupied ({active} active/returning). Standing still at WORLD_MAP_READY ({poll_interval}s polling)...")
-                    returned, _ = tracker.wait_for_fleet_return(
-                        self.adapter,
-                        initial_count=fleet_count,
-                        timeout=remaining,
-                        poll_interval=poll_interval,
-                        cancel_check=getattr(self, "check_cancelled", None),
-                        world_map_check=lambda screen: self._detect_state(screen)[0] == MonsterGameState.WORLD_MAP_READY,
-                    )
-                    if not returned:
-                        print("[MonsterLoop] Timeout waiting for fleet return.")
-                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TIMEOUT)
-
-                # Dynamic troop ratio calculation based on free fleet slots:
-                s_free = max(1, fleet_count - active)
-                self.current_remaining_fleets = s_free
-                self.current_fleet_index = (dispatch_count % fleet_count) + 1
-                ratio_val = calculate_fleet_ratio(remaining_fleets=s_free)
-                ratio_str = f"{ratio_val}%" if ratio_val is not None else "100%"
-                print(f"[MonsterLoop] Active fleets: {active}/{fleet_count} -> S_free = {s_free}. Next dispatch ratio: {ratio_str}")
-
-            result = self.run_dispatch()
-
-            if result == MonsterResult.OUT_OF_MOBILITY:
-                if dispatch_count == 0:
-                    print("[MonsterLoop] OUT_OF_MOBILITY on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
-                    self._ensure_world_map()
-                    return MonsterLoopResult(total_dispatches=0, terminal_reason=result)
-                print(f"[MonsterLoop] Out of mobility after {dispatch_count} dispatches. Waiting for all fleets to return cleanly...")
-                tracker.wait_for_all_fleets_return(self.adapter, poll_interval=poll_interval, cancel_check=getattr(self, "check_cancelled", None))
-                self._ensure_world_map()
-                return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
-
-            elif result in (MonsterResult.QUEUE_FULL, MonsterResult.NO_TROOPS):
-                if dispatch_count == 0:
-                    print(f"[MonsterLoop] {result.value} on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
-                    self._ensure_world_map()
-                    return MonsterLoopResult(total_dispatches=0, terminal_reason=result)
-
-                print(f"[MonsterLoop] {result.value}: Checking active fleets...")
-                sc = self._capture_screenshot()
-                active = tracker.count_active_fleets(sc)
-                if active > 0:
-                    print(f"[MonsterLoop] Waiting for at least 1 of {active} active fleets to return ({poll_interval}s polling)...")
-                    timeout_val = getattr(self.config, 'march_timeout', 180.0)
-                    timeout = max(float(timeout_val if timeout_val is not None and timeout_val > 0 else 180.0), 180.0)
-                    returned, remaining = tracker.wait_for_fleet_return(
-                        self.adapter,
-                        initial_count=active,
-                        timeout=timeout,
-                        poll_interval=poll_interval,
-                        cancel_check=getattr(self, "check_cancelled", None),
-                    )
-                    if returned:
-                        print(f"[MonsterLoop] Fleet returned! Active fleets now {remaining}. Continuing loop.")
-                        continue
-                    else:
-                        time.sleep(2.0)
-                        sc_recheck = self._capture_screenshot()
-                        active_recheck = tracker.count_active_fleets(sc_recheck)
-                        if active_recheck < active:
-                            print(f"[MonsterLoop] Settle re-check confirmed fleet returned! Active fleets now {active_recheck}.")
-                            continue
-                        print("[MonsterLoop] Timeout waiting for fleet return.")
-                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
-                else:
-                    print(f"[MonsterLoop] Zero active fleets and {result.value}. Ending loop.")
-                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
-
-            elif result == MonsterResult.SUCCESS:
-                dispatch_count += 1
-                print(f"[MonsterLoop] Dispatch #{dispatch_count} complete.")
-                time.sleep(2.0)  # Wait for formation window to close and march bar to render
-
+            while True:
                 if limit is not None and dispatch_count >= limit:
                     return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.SUCCESS)
 
-                # Verify return to WORLD_MAP_READY before beginning the next search cycle
-                success_wm, wm_state = self._ensure_world_map()
-                if not success_wm:
-                    print(f"[MonsterLoop] Failed to verify WORLD_MAP_READY after dispatch #{dispatch_count}. State: {wm_state}")
-                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TRANSITION_FAILED)
+                # Proactive queue check: measure active fleets on World Map
+                if fleet_count is not None:
+                    timeout_val = getattr(self.config, 'march_timeout', 600.0)
+                    timeout = float(timeout_val if timeout_val is not None and timeout_val > 0 else 600.0)
+                    fleet_gate_deadline = time.monotonic() + timeout
+                    consecutive_free = 0
+                    consecutive_unknown = 0
+                    active = None
 
-            else:
-                # Terminal error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.)
-                return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+                    # A slot is usable only after two consecutive WORLD_MAP_READY
+                    # observations agree that the active count is below the limit.
+                    while consecutive_free < 2:
+                        # Check for stop / cooperative cancellation
+                        if getattr(self, "check_cancelled", None) and self.check_cancelled():
+                            print("[MonsterLoop] Stop requested. Terminating loop cleanly.")
+                            return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.STOPPED)
+
+                        sc_verify = self._capture_screenshot()
+                        verify_state, _ = self._detect_state(sc_verify)
+                        if verify_state == MonsterGameState.WORLD_MAP_READY:
+                            active = tracker.count_active_fleets(sc_verify)
+                            consecutive_unknown = 0
+                        else:
+                            active = None
+                            consecutive_unknown += 1
+                            if consecutive_unknown >= 2:
+                                self._ensure_world_map()
+                                consecutive_unknown = 0
+
+                        if active is not None and active < fleet_count:
+                            consecutive_free += 1
+                            if consecutive_free >= 2:
+                                print(f"[MonsterLoop] Confirmed free fleet slot in 2 consecutive World Map observations: {active}/{fleet_count} active.")
+                                break
+                            time.sleep(1.0)
+                            continue
+
+                        consecutive_free = 0
+                        remaining = fleet_gate_deadline - time.monotonic()
+                        if remaining <= 0:
+                            print("[MonsterLoop] Timeout waiting for fleet return.")
+                            return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TIMEOUT)
+
+                        if active is None:
+                            print("[MonsterLoop] Fleet state UNKNOWN; fail-closed while waiting for WORLD_MAP_READY.")
+                            time.sleep(min(poll_interval, remaining))
+                            continue
+
+                        print(f"[MonsterLoop] All {fleet_count} fleets occupied ({active} active/returning). Standing still at WORLD_MAP_READY ({poll_interval}s polling)...")
+                        returned, _ = tracker.wait_for_fleet_return(
+                            self.adapter,
+                            initial_count=fleet_count,
+                            timeout=remaining,
+                            poll_interval=poll_interval,
+                            cancel_check=getattr(self, "check_cancelled", None),
+                            world_map_check=lambda screen: self._detect_state(screen)[0] == MonsterGameState.WORLD_MAP_READY,
+                        )
+                        if not returned:
+                            print("[MonsterLoop] Timeout waiting for fleet return.")
+                            return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TIMEOUT)
+
+                    # Dynamic troop ratio calculation based on free fleet slots:
+                    s_free = max(1, fleet_count - active)
+                    self.current_remaining_fleets = s_free
+                    self.current_fleet_index = (dispatch_count % fleet_count) + 1
+                    ratio_val = calculate_fleet_ratio(remaining_fleets=s_free)
+                    ratio_str = f"{ratio_val}%" if ratio_val is not None else "100%"
+                    print(f"[MonsterLoop] Active fleets: {active}/{fleet_count} -> S_free = {s_free}. Next dispatch ratio: {ratio_str}")
+
+                result = self.run_dispatch()
+
+                if result == MonsterResult.SUCCESS:
+                    consecutive_transition_failures = 0
+                elif result == MonsterResult.TRANSITION_FAILED:
+                    if consecutive_transition_failures >= 2:
+                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+                    consecutive_transition_failures += 1
+                    self._press_esc()
+                    self._ensure_world_map()
+                    continue
+
+                if result == MonsterResult.OUT_OF_MOBILITY:
+                    if dispatch_count == 0:
+                        print("[MonsterLoop] OUT_OF_MOBILITY on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
+                        self._ensure_world_map()
+                        return MonsterLoopResult(total_dispatches=0, terminal_reason=result)
+                    print(f"[MonsterLoop] Out of mobility after {dispatch_count} dispatches. Waiting for all fleets to return cleanly...")
+                    tracker.wait_for_all_fleets_return(self.adapter, poll_interval=poll_interval, cancel_check=getattr(self, "check_cancelled", None))
+                    self._ensure_world_map()
+                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+
+                elif result in (MonsterResult.QUEUE_FULL, MonsterResult.NO_TROOPS):
+                    if dispatch_count == 0:
+                        print(f"[MonsterLoop] {result.value} on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
+                        self._ensure_world_map()
+                        return MonsterLoopResult(total_dispatches=0, terminal_reason=result)
+
+                    print(f"[MonsterLoop] {result.value}: Checking active fleets...")
+                    sc = self._capture_screenshot()
+                    active = tracker.count_active_fleets(sc)
+                    if active > 0:
+                        print(f"[MonsterLoop] Waiting for at least 1 of {active} active fleets to return ({poll_interval}s polling)...")
+                        timeout_val = getattr(self.config, 'march_timeout', 600.0)
+                        timeout = max(float(timeout_val if timeout_val is not None and timeout_val > 0 else 600.0), 180.0)
+                        returned, remaining = tracker.wait_for_fleet_return(
+                            self.adapter,
+                            initial_count=active,
+                            timeout=timeout,
+                            poll_interval=poll_interval,
+                            cancel_check=getattr(self, "check_cancelled", None),
+                        )
+                        if returned:
+                            print(f"[MonsterLoop] Fleet returned! Active fleets now {remaining}. Continuing loop.")
+                            continue
+                        else:
+                            time.sleep(2.0)
+                            sc_recheck = self._capture_screenshot()
+                            active_recheck = tracker.count_active_fleets(sc_recheck)
+                            if active_recheck < active:
+                                print(f"[MonsterLoop] Settle re-check confirmed fleet returned! Active fleets now {active_recheck}.")
+                                continue
+                            print("[MonsterLoop] Timeout waiting for fleet return.")
+                            return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+                    else:
+                        print(f"[MonsterLoop] Zero active fleets and {result.value}. Ending loop.")
+                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+
+                elif result == MonsterResult.SUCCESS:
+                    dispatch_count += 1
+                    print(f"[MonsterLoop] Dispatch #{dispatch_count} complete.")
+                    time.sleep(2.0)  # Wait for formation window to close and march bar to render
+
+                    if limit is not None and dispatch_count >= limit:
+                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.SUCCESS)
+
+                    # Verify return to WORLD_MAP_READY before beginning the next search cycle
+                    success_wm, wm_state = self._ensure_world_map()
+                    if not success_wm:
+                        print(f"[MonsterLoop] Failed to verify WORLD_MAP_READY after dispatch #{dispatch_count}. State: {wm_state}")
+                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TRANSITION_FAILED)
+
+                else:
+                    # Terminal error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.)
+                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+
+        finally:
+            self._in_run_loop = False

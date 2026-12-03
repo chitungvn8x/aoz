@@ -1134,6 +1134,24 @@ class TestSafeTaskLevelEscFallback(unittest.TestCase):
         self.assertEqual(len(self.adapter.keyevents), 0)
 
 
+    def test_dismiss_all_popups_optional_unknown_esc_is_once_and_exit_safe(self):
+        img = np.full((652, 400, 3), 80, dtype=np.uint8)
+        self.recovery.capture_screenshot = MagicMock(return_value=img)
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
+        self.recovery.handle_exit_game_modal = MagicMock(side_effect=[False, True])
+        self.recovery.find_close_x_button = MagicMock(return_value=None)
+        self.recovery.press_esc = MagicMock()
+
+        self.recovery.dismiss_all_popups(max_attempts=1, try_esc_on_unknown=True)
+        self.recovery.press_esc.assert_called_once()
+        self.recovery.handle_exit_game_modal.assert_called_with(img)
+
+        self.recovery.press_esc.reset_mock()
+        self.recovery.handle_exit_game_modal.side_effect = lambda _: False
+        self.recovery.dismiss_all_popups(max_attempts=1)
+        self.recovery.press_esc.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
 

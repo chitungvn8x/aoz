@@ -1522,6 +1522,7 @@ class EntryRecovery:
     def dismiss_all_popups(
         self,
         max_attempts: int = 8,
+        try_esc_on_unknown: bool = False,
     ) -> Tuple[bool, EntryState]:
         """
         Dismiss any modal popups or promotional ads banners by clicking Close X buttons
@@ -1532,6 +1533,7 @@ class EntryRecovery:
             (success: bool, final_state: EntryState)
         """
         tried_esc_for_banner = False
+        tried_esc_for_unknown = False
         for attempt in range(max_attempts):
             screenshot = self.capture_screenshot()
             if screenshot is None:
@@ -1577,6 +1579,16 @@ class EntryRecovery:
                     continue
             else:
                 tried_esc_for_banner = False
+
+            if close_pos is None:
+                if try_esc_on_unknown and not tried_esc_for_unknown:
+                    print("[EntryRecovery] Unknown obstructing screen (no X button). Trying ESC first...")
+                    self.press_esc()
+                    self.sleep_fn(1.2)
+                    fresh_sc = self.capture_screenshot()
+                    self.handle_exit_game_modal(fresh_sc)
+                    tried_esc_for_unknown = True
+                    continue
 
             # Fail-safe (Rule A.7): If no modal is confirmed, do NOT guess-click
             print("[EntryRecovery] No modal confirmed in dismiss_all_popups. Fail-safe: suppress blind click.")
