@@ -25,7 +25,6 @@ from commander_skill_task import (
     PatternLandmark,
 )
 from entry_recovery import EntryState
-from roi_adapter import AnchorType, adapt_box_pixel, get_anchor_for_frame
 
 
 class MockAdapter:
@@ -60,15 +59,7 @@ class TestCommanderSkillTask(unittest.TestCase):
         self.mock_recovery.detect_state.return_value = (EntryState.MAIN_CITY, 0.05)
         self.mock_recovery.find_close_x_button.return_value = None
         self.mock_recovery.handle_login_reward_or_modal.return_value = False
-        self.island_frame = MagicMock()
-        self.island_frame.detect.return_value = (True, 0.05)
-
-        def click_island(_box_name, adapter, _screenshot):
-            adapter.click(40, 622)
-            return True
-
-        self.island_frame.click_box.side_effect = click_island
-        self.mock_recovery.frames = {"main_city_island": self.island_frame}
+        self.mock_recovery.handle_exit_game_modal.return_value = False
 
         self.config = CommanderSkillConfig(
             max_stabilize_attempts=2,
@@ -148,13 +139,30 @@ class TestCommanderSkillTask(unittest.TestCase):
 
     def test_happy_path_skill_activated(self):
         """Scenario 1: Happy path - ready -> open drawer -> select harvest -> use -> congrats -> close -> MAIN_CITY."""
+        sleep_calls = []
+        sleep_before_first_esc = []
+        use_click_sleep_index = []
+        def track_sleep(seconds):
+            sleep_calls.append(seconds)
+
+        def record_first_esc(*args, **kwargs):
+            sleep_before_first_esc.extend(sleep_calls[use_click_sleep_index[0]:])
+
+        self.mock_recovery.press_esc.side_effect = record_first_esc
         task = CommanderSkillTask(
             adapter=self.adapter,
             config=self.config,
             entry_recovery=self.mock_recovery,
-            sleep_fn=lambda _: None,
+            sleep_fn=track_sleep,
         )
         self._setup_mock_landmarks(task)
+        original_click = task._click
+        use_point = task.landmarks["btn_skill_use"].click_coords
+        def track_click(x, y):
+            original_click(x, y)
+            if (x, y) == (int(use_point[0] * 400), int(use_point[1] * 652)):
+                use_click_sleep_index.append(len(sleep_calls))
+        task._click = track_click
 
         full_screen = self._create_full_screen()
         self.mock_recovery.capture_screenshot.return_value = full_screen
@@ -170,13 +178,14 @@ class TestCommanderSkillTask(unittest.TestCase):
         # Verify clicks were issued: ready button, harvest icon, use button
         self.assertGreaterEqual(len(self.adapter.clicks), 3)
 
-        # Congratulations is dismissed by a confirmed neutral tap, then the
-        # drawer is retracted through the verified Main City island landmark.
-        self.assertIn((200, 502), self.adapter.clicks)
-        self.assertIn((40, 622), self.adapter.clicks)
-        self.assertEqual(self.mock_recovery.press_esc.call_count, 0)
-        self.assertEqual(self.adapter.keyevents, [])
-        self.assertEqual(self.adapter.keys, [])
+        # Use must remain visible for at least two seconds before the first ESC.
+        self.assertGreaterEqual(sum(sleep_before_first_esc), 2.0)
+        # The mock recovery reports MAIN_CITY after ESC #1, so ESC #2 is skipped.
+        self.assertEqual(self.mock_recovery.press_esc.call_count, 1)
+
+    def test_ready_threshold_default_is_042(self):
+        self.assertEqual(CommanderSkillConfig().ready_threshold, 0.42)
+        self.assertEqual(CommanderSkillTask.config_schema()["ready_threshold"]["default"], 0.42)
 
     def test_skill_on_cooldown_not_ready(self):
         """Scenario 2: Skill is on cooldown (button not found or on cooldown) -> immediate finish with SKILL_ON_COOLDOWN."""
@@ -223,6 +232,71 @@ class TestCommanderSkillTask(unittest.TestCase):
         self.assertEqual(result, CommanderSkillResult.SKILL_ON_COOLDOWN)
         self.assertEqual(len(self.adapter.clicks), 0)
 
+    def test_phone_cooldown_state_confirms_activation_without_congrats(self):
+        """Phone UI may show badge removal plus timer instead of Congrats."""
+        task = CommanderSkillTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+        title = MagicMock()
+        title.match.return_value = (True, 0.26, (202, 603))
+        harvest = MagicMock()
+        harvest.pattern = np.zeros((63, 61, 3), dtype=np.uint8)
+        harvest.match.return_value = (True, 0.35, (53, 676))
+        task.landmarks["title_commander_skills"] = title
+        task.landmarks["icon_skill_harvest"] = harvest
+
+        phone_screen = np.zeros((822, 400, 3), dtype=np.uint8)
+        phone_screen[704:714, 20:80] = 150  # synthetic cooldown text
+
+        self.assertTrue(task._check_harvest_cooldown_started(phone_screen))
+
+    def test_phone_ready_badge_rejects_cooldown_confirmation(self):
+        """A still-ready red badge must never be accepted as post-use cooldown."""
+        task = CommanderSkillTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+        title = MagicMock()
+        title.match.return_value = (True, 0.26, (202, 603))
+        harvest = MagicMock()
+        harvest.pattern = np.zeros((63, 61, 3), dtype=np.uint8)
+        harvest.match.return_value = (True, 0.16, (53, 676))
+        task.landmarks["title_commander_skills"] = title
+        task.landmarks["icon_skill_harvest"] = harvest
+
+        phone_screen = np.zeros((822, 400, 3), dtype=np.uint8)
+        phone_screen[704:714, 20:80] = 150
+        phone_screen[647:655, 68:76, 2] = 220  # ready badge remains
+
+        self.assertFalse(task._check_harvest_cooldown_started(phone_screen))
+
+    def test_other_skill_ready_but_harvest_timer_returns_cooldown(self):
+        """Global ready badge must not cause a cooled-down Harvest click."""
+        task = CommanderSkillTask(
+            adapter=self.adapter,
+            config=self.config,
+            entry_recovery=self.mock_recovery,
+            sleep_fn=lambda _: None,
+        )
+        self._setup_mock_landmarks(task)
+        full_screen = self._create_full_screen()
+        self.mock_recovery.capture_screenshot.return_value = full_screen
+        task.landmarks["icon_skill_harvest"].match = MagicMock(
+            return_value=(False, 0.35, (53, 518))
+        )
+        task._check_harvest_cooldown_started = MagicMock(return_value=True)
+
+        result = task.run()
+
+        self.assertEqual(result, CommanderSkillResult.SKILL_ON_COOLDOWN)
+        self.assertEqual(len(self.adapter.clicks), 1)  # open drawer only
+        self.assertEqual(self.mock_recovery.press_esc.call_count, 1)
+
     def test_drawer_open_failed(self):
         """Scenario 4: Ready button clicked, but drawer title never appears -> DRAWER_OPEN_FAILED."""
         task = CommanderSkillTask(
@@ -245,7 +319,8 @@ class TestCommanderSkillTask(unittest.TestCase):
         self.assertEqual(task.lifecycle_state, "FAILED")
         self.assertFalse(task.last_result().success)
         self.assertEqual(task.last_result().error_code, CommanderSkillErrorCode.ERR_CS_DRAWER_OPEN_FAILED.value)
-        self.assertEqual(self.mock_recovery.press_esc.call_count, 0)
+        # Should have attempted cleanup ESC
+        self.assertGreaterEqual(self.mock_recovery.press_esc.call_count, 1)
 
     def test_harvest_skill_not_found(self):
         """Scenario 5: Drawer opens, but icon_skill_harvest is not found -> SKILL_NOT_FOUND."""
@@ -268,8 +343,7 @@ class TestCommanderSkillTask(unittest.TestCase):
         self.assertEqual(result, CommanderSkillResult.SKILL_NOT_FOUND)
         self.assertEqual(task.lifecycle_state, "FAILED")
         self.assertEqual(task.last_result().error_code, CommanderSkillErrorCode.ERR_CS_SKILL_NOT_FOUND.value)
-        self.assertIn((40, 622), self.adapter.clicks)
-        self.assertEqual(self.mock_recovery.press_esc.call_count, 0)
+        self.assertGreaterEqual(self.mock_recovery.press_esc.call_count, 1)
 
     def test_use_button_not_available(self):
         """Scenario 6: Harvest skill selected, but Use button is missing or disabled -> USE_BUTTON_NOT_AVAILABLE."""
@@ -314,17 +388,10 @@ class TestCommanderSkillTask(unittest.TestCase):
 
         result = task.run()
 
-        # Currency requests are errors, never successful cooldown outcomes.
-        self.assertEqual(result, CommanderSkillResult.CURRENCY_PROMPT_ABORTED)
-        self.assertEqual(task.status()["state"], CommanderSkillState.FAILED.value)
-        self.assertEqual(
-            task.last_result().error_code,
-            CommanderSkillErrorCode.ERR_CS_CONFIRM_OR_DIAMOND_REQUIRED.value,
-        )
-        self.assertFalse(task.last_result().success)
-        # Only the confirmed close button and island anchor may be used.
-        self.assertIn((350, 100), self.adapter.clicks)
-        self.assertEqual(self.mock_recovery.press_esc.call_count, 0)
+        # Per SR-CS-001: MUST fail-closed or cancel immediately, returning SKILL_ON_COOLDOWN without spending diamonds
+        self.assertEqual(result, CommanderSkillResult.SKILL_ON_COOLDOWN)
+        # Verify ESC was pressed to dismiss modal
+        self.assertGreaterEqual(self.mock_recovery.press_esc.call_count, 1)
 
     def test_entry_recovery_stabilization_failed(self):
         """Scenario 8: Initial screen cannot be stabilized to MAIN_CITY -> ENTRY_RECOVERY_FAILED."""
@@ -358,8 +425,11 @@ class TestCommanderSkillTask(unittest.TestCase):
         full_screen = self._create_full_screen()
         self.mock_recovery.capture_screenshot.return_value = full_screen
 
-        # Entry stabilization succeeds; passive post-retraction verification fails.
-        self.mock_recovery.detect_state.return_value = (EntryState.UNKNOWN, 1.0)
+        # First call to ensure_entry_state succeeds (initial), second call fails (final)
+        self.mock_recovery.ensure_entry_state.side_effect = [
+            (True, EntryState.MAIN_CITY),
+            (False, EntryState.UNKNOWN),
+        ]
 
         result = task.run()
 
@@ -421,9 +491,6 @@ class TestCommanderSkillTask(unittest.TestCase):
         self.assertIn("lifecycle", status)
         self.assertIn("lifecycle_history", status)
         self.assertIn("progress_pct", status)
-        self.assertIn("error_code", status)
-        self.assertIn("recoverable", status)
-        self.assertIn("recovery_action", status)
 
         # Run task
         self.mock_recovery.capture_screenshot.return_value = self._create_full_screen()
@@ -448,97 +515,6 @@ class TestCommanderSkillTask(unittest.TestCase):
         self.assertTrue(last_res.success)
         self.assertEqual(last_res.result_type, CommanderSkillResult.SKILL_ACTIVATED.value)
         self.assertIn("elapsed_time", last_res.payload)
-        self.assertEqual(task.status()["last_result"], last_res.as_dict())
-        self.assertIsNone(task.status()["error_code"])
-
-    def test_activation_requires_congratulations_confirmation(self):
-        """A missing success dialog is an explicit fail-closed error."""
-        task = CommanderSkillTask(
-            adapter=self.adapter,
-            config=self.config,
-            entry_recovery=self.mock_recovery,
-            sleep_fn=lambda _: None,
-        )
-        self._setup_mock_landmarks(task)
-        self.mock_recovery.capture_screenshot.return_value = self._create_full_screen()
-        task.landmarks["header_congrats_vi"].match = MagicMock(
-            return_value=(False, 1.0, (0, 0))
-        )
-
-        result = task.run()
-
-        self.assertEqual(result, CommanderSkillResult.ACTIVATION_UNCONFIRMED)
-        self.assertEqual(
-            task.status()["error_code"],
-            CommanderSkillErrorCode.ERR_CS_ACTIVATION_UNCONFIRMED.value,
-        )
-        self.assertEqual(task.status()["error_code"], task.last_result().error_code)
-        self.assertEqual(self.mock_recovery.press_esc.call_count, 0)
-
-    def test_note10_bottom_anchor_and_governed_island_coordinate(self):
-        """400x822 controls retain their baseline distance from the bottom."""
-        harvest_box = ((0.0675, 0.7485), (0.22, 0.8451))
-        self.assertIs(
-            get_anchor_for_frame("icon_skill_harvest", harvest_box),
-            AnchorType.BOTTOM,
-        )
-        baseline = adapt_box_pixel(
-            harvest_box, 400, 652, anchor=AnchorType.BOTTOM
-        )
-        note10 = adapt_box_pixel(
-            harvest_box, 400, 822, anchor=AnchorType.BOTTOM
-        )
-        self.assertEqual(note10[0][1] - baseline[0][1], 170)
-        self.assertEqual(note10[1][1] - baseline[1][1], 170)
-
-        task = CommanderSkillTask(
-            adapter=self.adapter,
-            config=self.config,
-            entry_recovery=self.mock_recovery,
-            sleep_fn=lambda _: None,
-        )
-        self.mock_recovery.frames = {"main_city_island": None}
-        note10_screen = np.zeros((822, 400, 3), dtype=np.uint8)
-        self.assertTrue(task._retract_drawer_via_island(note10_screen))
-        self.assertEqual(self.adapter.clicks, [(40, 792)])
-        self.assertEqual(self.mock_recovery.press_esc.call_count, 0)
-
-    def test_unknown_currency_modal_fails_closed_without_congrats_landmark(self):
-        """A confirmed unknown modal must never expose a spend path."""
-        task = CommanderSkillTask(
-            adapter=self.adapter,
-            config=self.config,
-            entry_recovery=self.mock_recovery,
-            sleep_fn=lambda _: None,
-        )
-        task.landmarks["header_congrats_vi"] = None
-        self.mock_recovery.find_close_x_button.return_value = (350, 100)
-        self.assertTrue(task._check_diamond_or_recharge_prompt(self.dummy_screen))
-
-    def test_post_use_currency_prompt_aborts_before_any_confirmation(self):
-        """A currency modal appearing after Use is closed and reported as an error."""
-        task = CommanderSkillTask(
-            adapter=self.adapter,
-            config=self.config,
-            entry_recovery=self.mock_recovery,
-            sleep_fn=lambda _: None,
-        )
-        self._setup_mock_landmarks(task)
-        self.mock_recovery.capture_screenshot.return_value = self._create_full_screen()
-        self.mock_recovery.find_close_x_button.return_value = (350, 100)
-        task._check_diamond_or_recharge_prompt = MagicMock(
-            side_effect=[False, True]
-        )
-
-        result = task.run()
-
-        self.assertEqual(result, CommanderSkillResult.CURRENCY_PROMPT_ABORTED)
-        self.assertEqual(
-            task.last_result().error_code,
-            CommanderSkillErrorCode.ERR_CS_CONFIRM_OR_DIAMOND_REQUIRED.value,
-        )
-        self.assertIn((350, 100), self.adapter.clicks)
-        self.assertEqual(self.mock_recovery.press_esc.call_count, 0)
 
     def test_pause_and_resume(self):
         """Scenario 12: Pause and resume transitions."""

@@ -69,8 +69,8 @@
             "owner_workspace": "AOZ_COMMANDER_SKILL",
             "owner_branch": "feature/commander-skill-harvest",
             "approved_commit": "3969b47224668e5b797959536997d1f12721aa78",
-            "git_blob": "c70ba7a9906833eb35626714236d2b356672e93a",
-            "sha256": "6033da2b24ede716b9d11873e2bf6212ff159ae98ba5c24e70a4f4628bc22be2",
+            "git_blob": "5f1618b086ff0a1ce7e26bcca0a7747997127f96",
+            "sha256": "76840c25477a2fa9676ace5103ee6ad9900139d7c97539554c547aa2e6bfdfba",
             "approval_state": "PROVISIONAL_LIVE",
             "evidence_ref": "L2-fix:fix/p0-commander-skill-l2-recovery@3969b472"
         },

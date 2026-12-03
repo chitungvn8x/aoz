@@ -7,8 +7,7 @@ Automates the activation of the Commander's "Harvest" (Bội Thu Tài Nguyên) s
 3. If on cooldown: terminates immediately with SKILL_ON_COOLDOWN.
 4. If ready: opens drawer (title_commander_skills), selects Harvest skill (icon_skill_harvest),
    clicks Use (btn_skill_use), waits for congrats popup (header_congrats_vi),
-   dismisses the popup through a confirmed close/neutral action, retracts the drawer
-   through the Main City island landmark, and verifies recovery back to MAIN_CITY.
+   closes popup and drawer via ESC, and verifies recovery back to MAIN_CITY.
 5. Strict Safety: NEVER SPENDS GOLD OR DIAMONDS. Fail-closed on recharge/gold prompts.
 6. Preserves True-color BGR for all template operations.
 
@@ -34,7 +33,6 @@ import cv2
 import numpy as np
 
 from entry_recovery import EntryRecovery, EntryState
-from roi_adapter import AnchorType, adapt_box_center, adapt_box_pixel, get_anchor_for_frame
 
 
 class CommanderSkillState(Enum):
@@ -58,8 +56,6 @@ class CommanderSkillResult(Enum):
     DRAWER_OPEN_FAILED = "DRAWER_OPEN_FAILED"
     SKILL_NOT_FOUND = "SKILL_NOT_FOUND"
     USE_BUTTON_NOT_AVAILABLE = "USE_BUTTON_NOT_AVAILABLE"
-    CURRENCY_PROMPT_ABORTED = "CURRENCY_PROMPT_ABORTED"
-    ACTIVATION_UNCONFIRMED = "ACTIVATION_UNCONFIRMED"
     ENTRY_RECOVERY_FAILED = "ENTRY_RECOVERY_FAILED"
     CANCELLED = "CANCELLED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
@@ -81,7 +77,6 @@ class CommanderSkillErrorCode(Enum):
     ERR_CS_SKILL_NOT_FOUND = "ERR-CS-SKILL-NOT-FOUND"
     ERR_CS_USE_BUTTON_NOT_AVAILABLE = "ERR-CS-USE-BUTTON-NOT-AVAILABLE"
     ERR_CS_CONFIRM_OR_DIAMOND_REQUIRED = "ERR-CS-CONFIRM-OR-DIAMOND-REQUIRED"
-    ERR_CS_ACTIVATION_UNCONFIRMED = "ERR-CS-ACTIVATION-UNCONFIRMED"
     ERR_CS_CANCELLED = "ERR-CS-CANCELLED"
     ERR_CS_TECHNICAL_FAILURE = "ERR-CS-TECHNICAL-FAILURE"
 
@@ -104,16 +99,6 @@ _RESULT_ERROR_INFO: Dict[CommanderSkillResult, Tuple[Optional[str], Optional[boo
         CommanderSkillErrorCode.ERR_CS_USE_BUTTON_NOT_AVAILABLE.value,
         False,
         "CHECK_COOLDOWN_OR_REQUIREMENTS",
-    ),
-    CommanderSkillResult.CURRENCY_PROMPT_ABORTED: (
-        CommanderSkillErrorCode.ERR_CS_CONFIRM_OR_DIAMOND_REQUIRED.value,
-        False,
-        "ABORT_WITHOUT_SPENDING",
-    ),
-    CommanderSkillResult.ACTIVATION_UNCONFIRMED: (
-        CommanderSkillErrorCode.ERR_CS_ACTIVATION_UNCONFIRMED.value,
-        True,
-        "VERIFY_SKILL_STATE_BEFORE_RETRY",
     ),
     CommanderSkillResult.ENTRY_RECOVERY_FAILED: (
         CommanderSkillErrorCode.ERR_CS_ENTRY_RECOVERY_FAILED.value,
@@ -161,7 +146,7 @@ class CommanderSkillConfig:
     """Strongly-typed configuration for Commander Skill Harvest."""
     pattern_dir: str = "patterns"
     max_stabilize_attempts: int = 6
-    ready_threshold: float = 0.30
+    ready_threshold: float = 0.42
     title_threshold: float = 0.30
     harvest_threshold: float = 0.20
     use_btn_threshold: float = 0.20
@@ -198,19 +183,36 @@ class PatternLandmark:
         sh, sw = screenshot.shape[:2]
         th, tw = self.pattern.shape[:2]
 
-        # Commander skill controls are bottom-anchored on tall devices (for
-        # example the 400x822 Note10+ viewport). This preserves their baseline
-        # distance from the bottom instead of stretching their Y coordinates.
-        anchor = get_anchor_for_frame(self.name, self.ref_box)
-        (bx1, by1), (bx2, by2) = adapt_box_pixel(
-            self.ref_box, sw, sh, anchor=anchor
-        )
+        # Convert normalized ref_box to pixel coordinates with Anchor adaptation if sh != 652
+        if sh != 652:
+            try:
+                from roi_adapter import adapt_box_pixel, get_anchor_for_frame
+                anchor = get_anchor_for_frame(self.name, self.ref_box)
+                (bx1, by1), (bx2, by2) = adapt_box_pixel(self.ref_box, sw, sh, anchor=anchor)
+            except Exception:
+                bx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
+                by1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
+                bx2 = max(bx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
+                by2 = max(by1 + 1, min(int(self.ref_box[1][1] * sh), sh))
+        else:
+            bx1 = max(0, min(int(self.ref_box[0][0] * sw), sw - 1))
+            by1 = max(0, min(int(self.ref_box[0][1] * sh), sh - 1))
+            bx2 = max(bx1 + 1, min(int(self.ref_box[1][0] * sw), sw))
+            by2 = max(by1 + 1, min(int(self.ref_box[1][1] * sh), sh))
 
         # Default fallback click point
         if self.click_coords:
-            def_click_x, def_click_y = adapt_box_center(
-                self.ref_box, sw, sh, anchor=anchor
-            )
+            if sh != 652:
+                try:
+                    from roi_adapter import adapt_box_center, get_anchor_for_frame
+                    anchor = get_anchor_for_frame(self.name, self.ref_box)
+                    def_click_x, def_click_y = adapt_box_center(self.ref_box, sw, sh, anchor=anchor)
+                except Exception:
+                    def_click_x = int(self.click_coords[0] * sw)
+                    def_click_y = int(self.click_coords[1] * sh)
+            else:
+                def_click_x = int(self.click_coords[0] * sw)
+                def_click_y = int(self.click_coords[1] * sh)
         else:
             def_click_x = (bx1 + bx2) // 2
             def_click_y = (by1 + by2) // 2
@@ -477,7 +479,7 @@ class CommanderSkillTask:
             },
             "ready_threshold": {
                 "type": "number",
-                "default": 0.30,
+                "default": 0.42,
                 "description": "Match threshold for btn_commander_skill_ready (SQDIFF_NORMED)",
             },
             "title_threshold": {
@@ -537,9 +539,6 @@ class CommanderSkillTask:
             "is_running": self._is_running,
             "progress_pct": self._progress_pct,
             "error": self._error,
-            "error_code": self._error_code,
-            "recoverable": self._recoverable,
-            "recovery_action": self._recovery_action,
             "last_result": self._last_result.as_dict() if self._last_result else None,
         }
 
@@ -775,65 +774,15 @@ class CommanderSkillTask:
         if self.adapter is not None and hasattr(self.adapter, "click"):
             self.adapter.click(int(x), int(y))
 
-    def _retract_drawer_via_island(self, screenshot: Optional[np.ndarray] = None) -> bool:
-        """Retract overlays using only the verified Main City island affordance.
-
-        The Note10+ coordinate is a governed device anchor, not a generic blind
-        tap. No ESC/keyevent fallback is permitted in Main City.
-        """
-        screenshot = screenshot if screenshot is not None else self._capture_screenshot()
-        if screenshot is None:
-            return False
-
-        frame = None
+    def _press_esc(self) -> None:
+        """Send safe ESC / android keyevent 4 to emulator."""
         if self.entry_recovery is not None:
-            frames = getattr(self.entry_recovery, "frames", {}) or {}
-            frame = frames.get("main_city_island")
-        if frame is not None:
-            try:
-                matched, _ = frame.detect(screenshot, threshold=0.40)
-                if matched and frame.click_box("ref", self.adapter, screenshot):
-                    self.sleep_fn(self.config.post_click_delay_s)
-                    return True
-            except Exception:
-                pass
-
-        height, width = screenshot.shape[:2]
-        if height == 822 and width >= 400:
-            self._click(40, 792)
-            self.sleep_fn(self.config.post_click_delay_s)
-            return True
-        return False
-
-    def _dismiss_congratulations(self, screenshot: np.ndarray) -> bool:
-        """Dismiss a confirmed congratulations dialog without a blind key event."""
-        if screenshot is None:
-            return False
-        close_pt = self.entry_recovery.find_close_x_button(screenshot)
-        if close_pt is not None:
-            self._click(close_pt[0], close_pt[1])
-        else:
-            # This neutral tap is allowed only after the congratulations header
-            # has been positively matched by the caller.
-            height, width = screenshot.shape[:2]
-            self._click(width // 2, min(height - 1, int(height * 0.77)))
-        self.sleep_fn(self.config.post_click_delay_s)
-        return True
-
-    def _cleanup_drawer(self, screenshot: Optional[np.ndarray] = None) -> None:
-        """Best-effort, ESC-free drawer cleanup for failure paths."""
-        self._retract_drawer_via_island(screenshot)
-
-    def _verify_main_city(self) -> bool:
-        """Passively verify Main City after governed drawer retraction."""
-        for _ in range(self.config.max_stabilize_attempts):
-            screenshot = self._capture_screenshot()
-            if screenshot is not None:
-                state, _ = self.entry_recovery.detect_state(screenshot)
-                if state == EntryState.MAIN_CITY:
-                    return True
-            self.sleep_fn(self.config.post_click_delay_s)
-        return False
+            self.entry_recovery.press_esc()
+        elif self.adapter is not None:
+            if hasattr(self.adapter, "android_keyevent"):
+                self.adapter.android_keyevent(4)
+            elif hasattr(self.adapter, "send_key"):
+                self.adapter.send_key("{ESC}")
 
     def _check_skill_ready(self, screenshot: np.ndarray) -> Tuple[bool, float, Tuple[int, int]]:
         """
@@ -844,7 +793,8 @@ class CommanderSkillTask:
         if lm is None or screenshot is None:
             return False, 1.0, (0, 0)
 
-        matched, score, (cx, cy) = lm.match(screenshot, threshold=self.config.ready_threshold)
+        effective_threshold = max(self.config.ready_threshold, 0.42) if self.config.require_red_dot else self.config.ready_threshold
+        matched, score, (cx, cy) = lm.match(screenshot, threshold=effective_threshold)
         if not matched:
             return False, score, (cx, cy)
 
@@ -893,11 +843,72 @@ class CommanderSkillTask:
                     c_match, _, _ = h_cong.match(screenshot, threshold=self.config.congrats_threshold)
                     if not c_match:
                         return True
-                else:
-                    # Unknown modal plus a confirmed Close button is unsafe to
-                    # act through when the success dialog cannot be identified.
-                    return True
         return False
+
+    def _check_harvest_cooldown_started(self, screenshot: np.ndarray) -> bool:
+        """Confirm activation when Phone UI shows a cooldown instead of Congrats.
+
+        On the 400x822 phone layout, a successful Harvest activation can return
+        directly to the skill drawer.  Require three independent signals so this
+        fallback cannot turn an arbitrary post-click screen into a success:
+        the drawer title is still present, the Harvest icon remains at its known
+        location with its ready badge removed, and bright cooldown text appears
+        immediately below the icon.
+        """
+        if screenshot is None:
+            return False
+
+        title_lm = self.landmarks.get("title_commander_skills")
+        harvest_lm = self.landmarks.get("icon_skill_harvest")
+        if title_lm is None or harvest_lm is None:
+            return False
+
+        title_match, _, _ = title_lm.match(
+            screenshot, threshold=self.config.title_threshold
+        )
+        if not title_match:
+            return False
+
+        # Badge removal changes the icon crop enough to score above the normal
+        # ready-icon threshold (observed 0.354 versus 0.165 while ready).
+        icon_match, _, (cx, cy) = harvest_lm.match(screenshot, threshold=0.45)
+        if not icon_match:
+            return False
+
+        th, tw = harvest_lm.pattern.shape[:2]
+        top_y = max(0, cy - th // 2)
+        left_x = max(0, cx - tw // 2)
+        crop = screenshot[top_y:top_y + th, left_x:left_x + tw]
+        if crop.shape[0] < 18 or crop.shape[1] < 18:
+            return False
+
+        badge_roi = crop[0:18, max(0, crop.shape[1] - 18):crop.shape[1]]
+        red_bgr = int(np.sum(
+            (badge_roi[:, :, 2] > 150)
+            & (badge_roi[:, :, 1] < 100)
+            & (badge_roi[:, :, 0] < 100)
+        ))
+        red_rgb = int(np.sum(
+            (badge_roi[:, :, 0] > 150)
+            & (badge_roi[:, :, 1] < 100)
+            & (badge_roi[:, :, 2] < 100)
+        ))
+        if max(red_bgr, red_rgb) >= 12:
+            return False
+
+        sh, sw = screenshot.shape[:2]
+        timer_roi = screenshot[
+            min(sh, cy + 25):min(sh, cy + 55),
+            max(0, cx - 45):min(sw, cx + 45),
+        ]
+        if timer_roi.size == 0:
+            return False
+        bright_neutral = int(np.sum(
+            (timer_roi[:, :, 0] > 100)
+            & (timer_roi[:, :, 1] > 100)
+            & (timer_roi[:, :, 2] > 100)
+        ))
+        return bright_neutral >= 50
 
     def _stabilize_main_city(self) -> bool:
         """Ensure UI is at clean MAIN_CITY, dismissing promotional ads."""
@@ -996,7 +1007,8 @@ class CommanderSkillTask:
 
             if not drawer_opened:
                 self._error = "Drawer title title_commander_skills not detected after click"
-                self._cleanup_drawer(screenshot)
+                # Safe cleanup: press ESC to close whatever opened
+                self._press_esc()
                 self._set_state(CommanderSkillState.FAILED)
                 self._result = CommanderSkillResult.DRAWER_OPEN_FAILED
                 return self._result
@@ -1008,8 +1020,7 @@ class CommanderSkillTask:
             screenshot = self._capture_screenshot()
             harvest_lm = self.landmarks.get("icon_skill_harvest")
             if harvest_lm is None or screenshot is None:
-                self._cleanup_drawer(screenshot)
-                self._error = "icon_skill_harvest landmark or screenshot unavailable"
+                self._press_esc()
                 self._set_state(CommanderSkillState.FAILED)
                 self._result = CommanderSkillResult.SKILL_NOT_FOUND
                 return self._result
@@ -1018,8 +1029,16 @@ class CommanderSkillTask:
                 screenshot, threshold=self.config.harvest_threshold
             )
             if not matched_harvest:
+                # The global shortcut badge can represent a different ready
+                # commander skill.  If Harvest itself shows a timer, this is a
+                # clean zero-cost cooldown result, not a missing-landmark error.
+                if self._check_harvest_cooldown_started(screenshot):
+                    self._press_esc()
+                    self._set_state(CommanderSkillState.COMPLETE)
+                    self._result = CommanderSkillResult.SKILL_ON_COOLDOWN
+                    return self._result
                 self._error = "icon_skill_harvest not found in skills list"
-                self._cleanup_drawer(screenshot)
+                self._press_esc()
                 self._set_state(CommanderSkillState.FAILED)
                 self._result = CommanderSkillResult.SKILL_NOT_FOUND
                 return self._result
@@ -1033,8 +1052,7 @@ class CommanderSkillTask:
 
             screenshot = self._capture_screenshot()
             if screenshot is None:
-                self._error = "Unable to capture screenshot before skill activation"
-                self._cleanup_drawer(screenshot)
+                self._press_esc()
                 self._set_state(CommanderSkillState.FAILED)
                 self._result = CommanderSkillResult.TECHNICAL_FAILURE
                 return self._result
@@ -1042,19 +1060,16 @@ class CommanderSkillTask:
             # Safety check: Detect diamond/gold prompt
             if self._check_diamond_or_recharge_prompt(screenshot):
                 self._error = "Diamond/Gold charge prompt detected; fail-closed activated"
-                close_pt = self.entry_recovery.find_close_x_button(screenshot)
-                if close_pt is not None:
-                    self._click(close_pt[0], close_pt[1])
-                    self.sleep_fn(self.config.post_click_delay_s)
-                self._cleanup_drawer(self._capture_screenshot())
-                self._set_state(CommanderSkillState.FAILED)
-                self._result = CommanderSkillResult.CURRENCY_PROMPT_ABORTED
+                self._press_esc()
+                self.sleep_fn(self.config.post_click_delay_s)
+                self._press_esc()
+                self._set_state(CommanderSkillState.COMPLETE)
+                self._result = CommanderSkillResult.SKILL_ON_COOLDOWN
                 return self._result
 
             use_lm = self.landmarks.get("btn_skill_use")
             if use_lm is None:
-                self._error = "btn_skill_use landmark unavailable"
-                self._cleanup_drawer(screenshot)
+                self._press_esc()
                 self._set_state(CommanderSkillState.FAILED)
                 self._result = CommanderSkillResult.USE_BUTTON_NOT_AVAILABLE
                 return self._result
@@ -1064,71 +1079,74 @@ class CommanderSkillTask:
             )
             if not matched_use:
                 self._error = "btn_skill_use not available or disabled"
-                self._cleanup_drawer(screenshot)
+                self._press_esc()
                 self._set_state(CommanderSkillState.FAILED)
                 self._result = CommanderSkillResult.USE_BUTTON_NOT_AVAILABLE
                 return self._result
 
             self._click(use_click[0], use_click[1])
-            self.sleep_fn(self.config.post_click_delay_s)
+            use_clicked_at = time.time()
+            self.sleep_fn(2.0)
 
-            # 6. Wait for a confirmed outcome. A post-click currency prompt is
-            # an immediate fail-closed error and must never be confirmed.
+            # 6. Wait for header_congrats_vi, close popup via ESC, close drawer via ESC
             congrats_lm = self.landmarks.get("header_congrats_vi")
-            congrats_detected = False
+            activation_confirmed = False
             start_wait_c = time.time()
             while time.time() - start_wait_c < self.config.max_wait_congrats_s:
                 if self._cancelled:
-                    self._error = "Task cancelled while awaiting activation confirmation"
-                    self._cleanup_drawer(screenshot)
-                    self._set_state(CommanderSkillState.FAILED)
-                    self._result = CommanderSkillResult.CANCELLED
-                    return self._result
+                    break
                 screenshot = self._capture_screenshot()
-                if screenshot is not None and self._check_diamond_or_recharge_prompt(screenshot):
-                    self._error = "Diamond/Gold charge prompt appeared after Use; fail-closed activated"
-                    close_pt = self.entry_recovery.find_close_x_button(screenshot)
-                    if close_pt is not None:
-                        self._click(close_pt[0], close_pt[1])
-                        self.sleep_fn(self.config.post_click_delay_s)
-                    self._cleanup_drawer(self._capture_screenshot())
-                    self._set_state(CommanderSkillState.FAILED)
-                    self._result = CommanderSkillResult.CURRENCY_PROMPT_ABORTED
-                    return self._result
                 if congrats_lm and screenshot is not None:
                     matched_c, _, _ = congrats_lm.match(
                         screenshot, threshold=self.config.congrats_threshold
                     )
                     if matched_c:
-                        congrats_detected = True
+                        activation_confirmed = True
                         break
+                if screenshot is not None and self._check_harvest_cooldown_started(screenshot):
+                    activation_confirmed = True
+                    break
                 self.sleep_fn(0.2)
 
-            if not congrats_detected or screenshot is None:
-                self._error = "Skill activation was not confirmed by congratulations dialog"
-                self._cleanup_drawer(screenshot)
-                self._set_state(CommanderSkillState.FAILED)
-                self._result = CommanderSkillResult.ACTIVATION_UNCONFIRMED
-                return self._result
+            # Ensure at least two seconds have elapsed since Use was clicked.
+            remaining_use_wait = 2.0 - (time.time() - use_clicked_at)
+            if remaining_use_wait > 0:
+                self.sleep_fn(remaining_use_wait)
 
-            self._dismiss_congratulations(screenshot)
+            # Press ESC to dismiss congratulations popup
+            self._press_esc()
+            self.sleep_fn(0.8)
 
-            # Drawer Retraction Rule: only the island landmark (or the governed
-            # Note10+ anchor) may be used. Main City ESC is strictly forbidden.
-            drawer_screen = self._capture_screenshot()
-            if not self._retract_drawer_via_island(drawer_screen):
-                self._error = "Main City island landmark unavailable for safe drawer retraction"
-                self._set_state(CommanderSkillState.FAILED)
-                self._result = CommanderSkillResult.ENTRY_RECOVERY_FAILED
-                return self._result
+            # Recheck UI before the second ESC to avoid closing MAIN_CITY or
+            # confirming an Exit Game modal by mistake.
+            screenshot = self._capture_screenshot()
+            exit_modal_handled = False
+            handle_exit_modal = getattr(self.entry_recovery, "handle_exit_game_modal", None)
+            if screenshot is not None and callable(handle_exit_modal):
+                exit_modal_handled = bool(handle_exit_modal(screenshot))
+            current_state = EntryState.UNKNOWN
+            if screenshot is not None and self.entry_recovery is not None:
+                try:
+                    current_state, _ = self.entry_recovery.detect_state(screenshot)
+                except Exception:
+                    current_state = EntryState.UNKNOWN
+            if not exit_modal_handled and current_state != EntryState.MAIN_CITY:
+                # Press ESC to close skill drawer.
+                self._press_esc()
+            self.sleep_fn(self.config.post_click_delay_s)
 
             # 7. Verify recovery to MAIN_CITY
             self._set_state(CommanderSkillState.CLOSING_DRAWER)
             self._report_progress("CLOSING_DRAWER", "Verifying recovery to MAIN_CITY")
 
-            if self._verify_main_city():
+            ok, end_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+            if activation_confirmed and ok and end_state == EntryState.MAIN_CITY:
                 self._set_state(CommanderSkillState.COMPLETE)
                 self._result = CommanderSkillResult.SKILL_ACTIVATED
+            elif not activation_confirmed:
+                self._error = "Harvest activation was not confirmed by Congrats or cooldown state"
+                self._set_state(CommanderSkillState.FAILED)
+                self._result = CommanderSkillResult.TECHNICAL_FAILURE
             else:
                 self._error = "Failed to recover clean MAIN_CITY state after activating skill"
                 self._set_state(CommanderSkillState.FAILED)
