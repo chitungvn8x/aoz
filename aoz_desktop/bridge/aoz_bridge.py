@@ -3448,6 +3448,17 @@ class ExecutionBridge(QObject):
         super().__init__(parent)
         self.engine = engine
         self._is_running = False
+        if self.engine is not None and hasattr(self.engine, "engine_log"):
+            try:
+                self.engine.engine_log.connect(self._on_engine_log)
+            except Exception as exc:
+                logger.warning("ExecutionBridge failed to connect engine_log: %s", exc)
+
+    def _on_engine_log(self, level: str, tag: str, message: str):
+        from datetime import datetime
+
+        ts = datetime.now().strftime("%H:%M:%S")
+        self.logEmitted.emit(level, f"[{tag}] {message}", ts)
 
     @Slot()
     def startRunAll(self):

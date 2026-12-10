@@ -276,22 +276,34 @@ class LandmarkPattern:
         if search_region.shape[0] < pat_h or search_region.shape[1] < pat_w:
             return False, 0.0, None
 
-        def _match_region(region: np.ndarray) -> Tuple[float, Tuple[int, int]]:
-            res = cv2.matchTemplate(region, self.pattern, cv2.TM_CCOEFF_NORMED)
+        def _match_region(region: np.ndarray, pattern: np.ndarray) -> Tuple[float, Tuple[int, int]]:
+            res = cv2.matchTemplate(region, pattern, cv2.TM_CCOEFF_NORMED)
             _, max_val, _, max_loc = cv2.minMaxLoc(res)
             best_s = float(max_val)
             best_l = max_loc
             # Dual-channel resilience (handles BGR <-> RGB swapped channels / blue tint)
             if region.ndim == 3 and region.shape[2] == 3 and best_s < thr:
                 conv = cv2.cvtColor(region, cv2.COLOR_RGB2BGR)
-                res_c = cv2.matchTemplate(conv, self.pattern, cv2.TM_CCOEFF_NORMED)
+                res_c = cv2.matchTemplate(conv, pattern, cv2.TM_CCOEFF_NORMED)
                 _, max_c, _, max_lc = cv2.minMaxLoc(res_c)
                 if float(max_c) > best_s:
                     best_s = float(max_c)
                     best_l = max_lc
             return best_s, best_l
 
-        best_score, best_loc = _match_region(search_region)
+        best_score, best_loc = _match_region(search_region, self.pattern)
+        # The player-info HUD icon also renders 10% larger than the saved crop.
+        # TC02 MAIN_CITY/WORLD_MAP captures reproduce this scale mismatch. Keep
+        # the same bounded ROI, threshold and anchor; do not alter other landmarks.
+        if best_score < thr and self.name == "btn_open_player_info" and self.ref_box is not None:
+            dyn_scale = 1.10 * (sw / 400.0)
+            scaled = cv2.resize(self.pattern, None, fx=dyn_scale, fy=dyn_scale,
+                                interpolation=cv2.INTER_LINEAR)
+            if (search_region.shape[0] >= scaled.shape[0]
+                    and search_region.shape[1] >= scaled.shape[1]):
+                scaled_score, scaled_loc = _match_region(search_region, scaled)
+                if scaled_score > best_score:
+                    best_score, best_loc = scaled_score, scaled_loc
         if best_score >= thr:
             if self.ref_box is not None:
                 cx, cy = adapt_box_center(self.ref_box, actual_width=sw, actual_height=sh, anchor=anchor)

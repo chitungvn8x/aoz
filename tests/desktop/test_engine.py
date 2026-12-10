@@ -454,3 +454,135 @@ class TestScopedPhoneRunReady:
         for ph in env["phone_with_accounts"]:
             assert ph.id in engine._runners
 
+
+class TestPostSwitchIdentityVerification:
+    """Verify post-switch EntryRecovery retry and MISMATCH-only blocking."""
+
+    def _make_runner(self, scoped_engine_env):
+        from aoz_desktop.runtime.engine import ProfileRunner
+
+        env = scoped_engine_env
+        ph = env["phone_with_accounts"][0]
+        acc = env["p_service"].list_accounts_for_profile(ph.id)[0]
+        runner = ProfileRunner(
+            profile_id=ph.id,
+            profile_service=env["p_service"],
+            script_service=env["s_service"],
+            scheduler=env["scheduler"],
+            device_adapter_factory=lambda _: MagicMock(),
+        )
+        runner._device_adapter = MagicMock()
+        return runner, ph, acc
+
+    def test_post_switch_unavailable_recovers_via_entry_recovery_and_proceeds(self, scoped_engine_env):
+        from aoz_desktop.runtime.engine import IDENTITY_MATCH, IDENTITY_UNAVAILABLE
+
+        runner, ph, acc = self._make_runner(scoped_engine_env)
+        with patch.object(
+            runner,
+            "_verify_in_game_account_identity",
+            side_effect=[IDENTITY_UNAVAILABLE, IDENTITY_UNAVAILABLE, IDENTITY_MATCH],
+        ) as mock_verify, \
+             patch("switch_account_task.SwitchAccountTask") as MockSwitchTask, \
+             patch("entry_recovery.EntryRecovery") as MockRecovery:
+            MockSwitchTask.return_value.run.return_value = MagicMock(success=True, summary="OK", error_code="")
+            MockRecovery.return_value.safe_return_to_target.return_value = (True, None, "REACHED_TARGET")
+
+            ok = runner._switch_to_account_if_needed(ph, acc.id)
+
+        assert ok is True
+        assert mock_verify.call_count == 3
+        MockRecovery.return_value.safe_return_to_target.assert_called_once()
+        assert ph.status != "BLOCKED"
+
+    def test_post_switch_still_unavailable_after_recovery_warns_and_proceeds(self, scoped_engine_env):
+        from aoz_desktop.runtime.engine import IDENTITY_UNAVAILABLE
+
+        runner, ph, acc = self._make_runner(scoped_engine_env)
+        logs = []
+        runner.log_emitted.connect(lambda lvl, cat, msg: logs.append((lvl, cat, msg)))
+
+        with patch.object(
+            runner,
+            "_verify_in_game_account_identity",
+            side_effect=[IDENTITY_UNAVAILABLE, IDENTITY_UNAVAILABLE, IDENTITY_UNAVAILABLE],
+        ) as mock_verify, \
+             patch("switch_account_task.SwitchAccountTask") as MockSwitchTask, \
+             patch("entry_recovery.EntryRecovery") as MockRecovery:
+            MockSwitchTask.return_value.run.return_value = MagicMock(success=True, summary="OK", error_code="")
+            MockRecovery.return_value.safe_return_to_target.return_value = (False, None, "MAX_STEPS")
+
+            ok = runner._switch_to_account_if_needed(ph, acc.id)
+
+        assert ok is True
+        assert mock_verify.call_count == 3
+        MockRecovery.return_value.safe_return_to_target.assert_called_once()
+        assert any(lvl == "WARNING" and "unavailable" in msg.lower() for lvl, _, msg in logs)
+        assert ph.status != "BLOCKED"
+
+    def test_post_switch_explicit_mismatch_fails(self, scoped_engine_env):
+        from aoz_desktop.runtime.engine import IDENTITY_MISMATCH, IDENTITY_UNAVAILABLE
+
+        runner, ph, acc = self._make_runner(scoped_engine_env)
+        with patch.object(
+            runner,
+            "_verify_in_game_account_identity",
+            side_effect=[IDENTITY_UNAVAILABLE, IDENTITY_MISMATCH],
+        ) as mock_verify, \
+             patch("switch_account_task.SwitchAccountTask") as MockSwitchTask, \
+             patch("entry_recovery.EntryRecovery") as MockRecovery:
+            MockSwitchTask.return_value.run.return_value = MagicMock(success=True, summary="OK", error_code="")
+
+            ok = runner._switch_to_account_if_needed(ph, acc.id)
+
+        assert ok is False
+        assert mock_verify.call_count == 2
+        MockRecovery.return_value.safe_return_to_target.assert_not_called()
+
+
+def test_emit_log_emitted_writes_to_python_logger(scoped_engine_env, caplog):
+    import logging
+    from aoz_desktop.runtime.engine import ProfileRunner
+
+    env = scoped_engine_env
+    ph = env["phone_with_accounts"][0]
+    runner = ProfileRunner(
+        profile_id=ph.id,
+        profile_service=env["p_service"],
+        script_service=env["s_service"],
+        scheduler=env["scheduler"],
+        device_adapter_factory=lambda _: MagicMock(),
+    )
+
+    with caplog.at_level(logging.INFO, logger="aoz_desktop.runtime.engine"):
+        runner._emit("log_emitted", "INFO", "TASK", "Task started")
+        runner._emit("log_emitted", "WARNING", "ACCOUNT", "Identity unavailable")
+        runner._emit("log_emitted", "ERROR", "SCRIPT", "Account switch failed")
+
+    assert any(r.levelno == logging.INFO and f"[{ph.id}][TASK] Task started" in r.message for r in caplog.records)
+    assert any(r.levelno == logging.WARNING and f"[{ph.id}][ACCOUNT] Identity unavailable" in r.message for r in caplog.records)
+    assert any(r.levelno == logging.ERROR and f"[{ph.id}][SCRIPT] Account switch failed" in r.message for r in caplog.records)
+
+
+def test_execution_bridge_wires_engine_log_to_log_emitted(scoped_engine_env):
+    from aoz_desktop.runtime.engine import ExecutionEngine
+    from aoz_desktop.bridge.aoz_bridge import ExecutionBridge
+
+    env = scoped_engine_env
+    engine = ExecutionEngine(
+        profile_service=env["p_service"],
+        script_service=env["s_service"],
+        scheduler=env["scheduler"],
+    )
+    bridge = ExecutionBridge(engine=engine)
+    received = []
+    bridge.logEmitted.connect(lambda lvl, msg, ts: received.append((lvl, msg, ts)))
+
+    engine.engine_log.emit("ERROR", "ACCOUNT", "Post-switch mismatch")
+
+    assert len(received) == 1
+    lvl, msg, ts = received[0]
+    assert lvl == "ERROR"
+    assert msg == "[ACCOUNT] Post-switch mismatch"
+    assert isinstance(ts, str) and len(ts) == 8
+

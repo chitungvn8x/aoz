@@ -238,6 +238,16 @@ class ProfileRunner(QObject):
 
     def _emit(self, signal_name: str, *args):
         """Safely emit signal by name, catching underlying C++ object deletion during shutdown."""
+        if signal_name == "log_emitted" and len(args) >= 3:
+            level, tag, message = args[0], args[1], args[2]
+            lvl_upper = str(level).upper()
+            log_msg = f"[{self.profile_id}][{tag}] {message}"
+            if lvl_upper == "ERROR":
+                logger.error(log_msg)
+            elif lvl_upper in ("WARN", "WARNING"):
+                logger.warning(log_msg)
+            else:
+                logger.info(log_msg)
         try:
             signal = getattr(self, signal_name, None)
             if signal is not None:
@@ -636,13 +646,35 @@ class ProfileRunner(QObject):
 
         # Switch succeeded -> re-verify actual in-game commander identity before certifying
         post_identity = self._verify_in_game_account_identity(profile, target_account_id)
-        if post_identity != IDENTITY_MATCH:
+        if post_identity == IDENTITY_UNAVAILABLE:
+            try:
+                from entry_recovery import EntryRecovery, EntryState
+
+                patterns_root = os.path.join(os.path.dirname(__file__), "..", "..", "patterns")
+                rec = EntryRecovery(adapter=self._device_adapter, pattern_dir=patterns_root)
+                rec.safe_return_to_target(
+                    target_state=EntryState.MAIN_CITY,
+                    navigation_context={"phase": "ENTRY", "task_key": "switch_account"},
+                    max_steps=4,
+                    stop_event=self._stop_event,
+                )
+            except Exception as exc:
+                logger.warning("Post-switch EntryRecovery failed for '%s': %s", acc.account_name, exc)
+            post_identity = self._verify_in_game_account_identity(profile, target_account_id)
+
+        if post_identity == IDENTITY_MISMATCH:
             self._emit(
                 "log_emitted",
                 "ERROR", "ACCOUNT",
                 f"Post-switch identity verification failed for '{acc.account_name}' (result={post_identity})."
             )
             return False
+        if post_identity != IDENTITY_MATCH:
+            self._emit(
+                "log_emitted",
+                "WARNING", "ACCOUNT",
+                f"Post-switch identity verification unavailable for '{acc.account_name}' (result={post_identity}); proceeding after successful switch."
+            )
 
         self._clear_verified_account_block(profile)
         self._current_account_id = target_account_id

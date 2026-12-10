@@ -243,3 +243,65 @@ def test_read_email_preserves_non_recoverable_postflight_failure(mock_adapter):
     assert result.success is False
     assert result.result_type == ReadEmailResult.TECHNICAL_FAILURE.value
     assert result.error_code == "ERR-READ-EMAIL-TECHNICAL-FAILURE"
+
+
+@pytest.mark.parametrize(
+    "quest_result,expected_success",
+    [
+        ("SUCCESS_MAIN_CITY", True),
+        ("SUCCESS_WORLD_MAP", True),
+        ("GROWTH_COMPLETE", True),
+        ("NO_QUEST_REWARD_AVAILABLE", True),
+        ("DAILY_NO_REWARD", True),
+        ("TRANSITION_FAILED", False),
+    ],
+)
+def test_quest_task_valid_results_and_tuple_unwrapping(quest_result, expected_success):
+    from quest_task import QuestResult
+
+    mock_adapter = MagicMock()
+    adapter = UnifiedTaskAdapter("quest_task", mock_adapter)
+    member = getattr(QuestResult, quest_result)
+
+    with patch("quest_task.QuestTask") as MockQuest:
+        MockQuest.return_value.run.return_value = (member, None)
+        result = adapter.execute({})
+
+    assert result.success is expected_success
+    assert result.status == ("COMPLETED" if expected_success else "FAILED")
+    assert result.result_type == member.value
+
+
+def test_adr0005_building_upgrade_receives_typed_config():
+    from building_upgrade_task import BuildingUpgradeConfig
+
+    mock_adapter = MagicMock()
+    captured = {}
+
+    class FakeBuildingUpgradeTask:
+        def __init__(self, adapter, config=None):
+            captured["adapter"] = adapter
+            captured["config"] = config
+
+        def run(self):
+            return True
+
+        def last_result(self):
+            return SimpleNamespace(success=True, result_type="SUCCESS", summary="Upgraded", error_code=None)
+
+    adapter = UnifiedTaskAdapter("building_upgrade_task", mock_adapter)
+    with patch("building_upgrade_task.BuildingUpgradeTask", FakeBuildingUpgradeTask):
+        result = adapter.execute({
+            "target_building": "building_main_hall",
+            "use_resources": True,
+            "dependency_policy": "AUTO_UPGRADE_DEPENDENCY",
+            "unknown_extra_key": "ignored",
+        })
+
+    assert result.success is True
+    assert captured["adapter"] is mock_adapter
+    cfg_obj = captured["config"]
+    assert isinstance(cfg_obj, BuildingUpgradeConfig)
+    assert cfg_obj.target_building == "building_main_hall"
+    assert cfg_obj.use_resources is True
+    assert cfg_obj.dependency_policy == "AUTO_UPGRADE_DEPENDENCY"

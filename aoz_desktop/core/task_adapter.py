@@ -451,9 +451,17 @@ class UnifiedTaskAdapter:
         q_cfg = QuestConfig()
         self._task_instance = QuestTask(self.device_adapter, q_cfg)
         raw_res = self._task_instance.run()
+        if isinstance(raw_res, tuple) and len(raw_res) >= 1:
+            raw_res = raw_res[0]
         elapsed = time.time() - self._start_time
 
-        success = raw_res == QuestResult.SUCCESS
+        success = raw_res in (
+            QuestResult.SUCCESS_MAIN_CITY,
+            QuestResult.SUCCESS_WORLD_MAP,
+            QuestResult.GROWTH_COMPLETE,
+            QuestResult.NO_QUEST_REWARD_AVAILABLE,
+            QuestResult.DAILY_NO_REWARD,
+        )
         res_str = raw_res.value if hasattr(raw_res, "value") else str(raw_res)
 
         return TaskExecutionResult(
@@ -467,18 +475,53 @@ class UnifiedTaskAdapter:
 
     def _run_adr0005_standard_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run fully standardized ADR-0005 task."""
-        from aoz_desktop.core.task_registry import TASK_CLASS_MAPPING
+        from aoz_desktop.core.task_registry import TASK_CLASS_MAPPING, ADR0005_CONFIG_MAPPING
+        import dataclasses
         import importlib
+        import inspect
 
         mod_name, cls_name = TASK_CLASS_MAPPING[self.canonical_key]
         mod = importlib.import_module(mod_name)
         cls_obj = getattr(mod, cls_name)
 
-        # Instantiate task
-        try:
-            self._task_instance = cls_obj(self.device_adapter)
-        except Exception:
-            self._task_instance = cls_obj(self.device_adapter, **cfg)
+        # Build typed ConfigClass instance from UI/script cfg when available
+        config_obj = None
+        cfg_entry = ADR0005_CONFIG_MAPPING.get(self.canonical_key)
+        if cfg_entry:
+            cfg_mod_name, cfg_cls_name = cfg_entry
+            cfg_mod = mod if cfg_mod_name == mod_name else importlib.import_module(cfg_mod_name)
+            cfg_cls = getattr(cfg_mod, cfg_cls_name, None)
+        else:
+            cfg_cls = getattr(mod, cls_name.replace("Task", "Config"), None)
+
+        if cfg_cls is not None:
+            if dataclasses.is_dataclass(cfg_cls):
+                valid_fields = {f.name for f in dataclasses.fields(cfg_cls)}
+            else:
+                sig = inspect.signature(cfg_cls)
+                valid_fields = {
+                    name
+                    for name, param in sig.parameters.items()
+                    if name != "self"
+                    and param.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                }
+            filtered_cfg = {k: v for k, v in (cfg or {}).items() if k in valid_fields and v is not None}
+            config_obj = cfg_cls(**filtered_cfg)
+
+        # Instantiate task with config object, falling back gracefully for non-standard signatures
+        if config_obj is not None:
+            try:
+                self._task_instance = cls_obj(self.device_adapter, config=config_obj)
+            except TypeError:
+                try:
+                    self._task_instance = cls_obj(self.device_adapter, config_obj)
+                except TypeError:
+                    self._task_instance = cls_obj(self.device_adapter)
+        else:
+            try:
+                self._task_instance = cls_obj(self.device_adapter)
+            except Exception:
+                self._task_instance = cls_obj(self.device_adapter, **(cfg or {}))
 
         raw_res = None
         if hasattr(self._task_instance, "run"):

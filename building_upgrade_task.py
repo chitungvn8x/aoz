@@ -3439,8 +3439,9 @@ class BuildingUpgradeTask:
         if screen is None:
             return fail("Forward camera did not settle")
         target, dep_key = self._identify_dependency_target(screen)
+        requested_target = BUILDING_KEY_ALIASES.get(self.config.target_building, self.config.target_building)
         if target is None:
-            if self._requested_target in ("building_main_hall", "building_city_wall"):
+            if requested_target in ("building_main_hall", "building_city_wall"):
                 target = (0.5, 0.5, "CENTER_FALLBACK")
                 dep_key = f"dep_hop_{self._dependency_depth + 1}"
             else:
@@ -3457,7 +3458,7 @@ class BuildingUpgradeTask:
                     return fail("Unexpected panel before dependency selection retry")
                 target, dep_key = self._identify_dependency_target(screen)
                 if target is None:
-                    if self._requested_target in ("building_main_hall", "building_city_wall"):
+                    if requested_target in ("building_main_hall", "building_city_wall"):
                         target = (0.5, 0.5, "CENTER_FALLBACK")
                         dep_key = f"dep_hop_{self._dependency_depth + 1}"
                     else:

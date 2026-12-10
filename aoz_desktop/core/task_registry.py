@@ -54,6 +54,21 @@ TASK_CLASS_MAPPING: Dict[str, tuple[str, str]] = {
     "building_upgrade_task": ("building_upgrade_task", "BuildingUpgradeTask"),
 }
 
+# Registry mapping ADR-0005 task_key to (module_name, config_class_name)
+ADR0005_CONFIG_MAPPING: Dict[str, tuple[str, str]] = {
+    "city_harvest_task": ("city_harvest_task", "CityHarvestConfig"),
+    "alliance_help_task": ("alliance_help_task", "AllianceHelpConfig"),
+    "alliance_tech_task": ("alliance_tech_task", "AllianceTechConfig"),
+    "bio_exploration_task": ("bio_exploration_task", "BioExplorationConfig"),
+    "commander_skill_task": ("commander_skill_task", "CommanderSkillConfig"),
+    "daily_login_task": ("daily_login_task", "DailyLoginConfig"),
+    "officer_recruit_task": ("officer_recruit_task", "OfficerRecruitConfig"),
+    "wounded_healing_task": ("wounded_healing_task", "WoundedHealingConfig"),
+    "army_task": ("army_task", "ArmyConfig"),
+    "switch_account_task": ("switch_account_task", "SwitchAccountConfig"),
+    "building_upgrade_task": ("building_upgrade_task", "BuildingUpgradeConfig"),
+}
+
 # The authoring catalog is intentionally fixed. Core services are registered
 # below for runtime lookup, but must never appear as user-addable gameplay tasks.
 GAMEPLAY_TASK_KEYS: tuple[str, ...] = (
