@@ -1693,6 +1693,20 @@ class BuildingUpgradeTask:
                 return True
             except Exception:
                 pass
+        if hasattr(self.adapter, "send_key") and callable(self.adapter.send_key):
+            try:
+                self.adapter.send_key("{ESC}")
+                self.sleep_fn(0.5)
+                return True
+            except Exception:
+                pass
+        if hasattr(self.adapter, "android_keyevent") and callable(self.adapter.android_keyevent):
+            try:
+                self.adapter.android_keyevent(4)
+                self.sleep_fn(0.5)
+                return True
+            except Exception:
+                pass
         return False
 
     # -- Popup Handling & Screen Stabilization Helpers ------------------------
@@ -2015,7 +2029,9 @@ class BuildingUpgradeTask:
             )
             if ok_entry:
                 sc = self._last_screen
-        started_on_world_map = bool(sc is not None and self._is_world_map_screen(sc))
+        started_on_world_map = bool(
+            sc is not None and not self._is_main_city_screen(sc) and self._is_world_map_screen(sc)
+        )
         for _ in range(3):
             if started_on_world_map:
                 break
@@ -2062,7 +2078,7 @@ class BuildingUpgradeTask:
 
             self._report_progress("RESET_TO_MAIN_ZONE", f"Switching to World Map via ({map_match[0]:.3f}, {map_match[1]:.3f})...")
             self._click_norm(map_match[0], map_match[1])
-            self.sleep_fn(getattr(self.config, "ClickDelay", .8))
+            self.sleep_fn(max(2.0, getattr(self.config, "ClickDelay", .8) + getattr(self.config, "stabilize_delay", .8)))
 
         # Step 5 & 6: Verify World Map with popup handling
         ok_wm, err_wm = self._verify_screen_with_popup_handling(
@@ -2081,9 +2097,13 @@ class BuildingUpgradeTask:
 
         # Step 7: Return to Main City using Castle toggle
         sc_wm = self._last_screen if hasattr(self, "_last_screen") and self._last_screen is not None else self._capture_screen()
-        castle_match = self._match_landmark(sc_wm, "world_map_castle", threshold=0.45) if sc_wm is not None else None
+        castle_ref = self.store.get_ref_box("world_map_castle")
+        castle_match = (
+            self._match_landmark(sc_wm, "world_map_castle", threshold=0.45, roi_norm=castle_ref)
+            if sc_wm is not None
+            else None
+        )
         if castle_match is None:
-            castle_ref = self.store.get_ref_box("world_map_castle")
             if castle_ref is not None:
                 castle_match = ((castle_ref[0][0] + castle_ref[1][0]) / 2.0, (castle_ref[0][1] + castle_ref[1][1]) / 2.0, 1.0)
         if castle_match is None:
@@ -2095,7 +2115,7 @@ class BuildingUpgradeTask:
         self._report_progress("RESET_TO_MAIN_ZONE", f"Returning to Main City via ({castle_match[0]:.3f}, {castle_match[1]:.3f})...")
         self._click_norm(castle_match[0], castle_match[1])
         # Step 8: Wait for game screen loading & camera stabilization
-        self.sleep_fn(getattr(self.config, "ClickDelay", .8) + getattr(self.config, "stabilize_delay", .8))
+        self.sleep_fn(max(2.0, getattr(self.config, "ClickDelay", .8) + getattr(self.config, "stabilize_delay", .8)))
 
         # Step 9 & 10: Verify Main City with popup handling
         ok_city2, err_city2 = self._verify_screen_with_popup_handling(
@@ -2314,6 +2334,11 @@ class BuildingUpgradeTask:
             return True
         if self._match_landmark(screen, "main_city_island", threshold=0.45) is not None:
             return True
+        # Suppress weak main_city_map_menu / fallback matches when the World Map
+        # return-to-city castle button is clearly present in the bottom-left ROI.
+        castle_ref = self.store.get_ref_box("world_map_castle")
+        if self._match_landmark(screen, "world_map_castle", threshold=0.70, roi_norm=castle_ref) is not None:
+            return False
         if self._match_landmark(screen, "main_city_map_menu", threshold=0.45) is not None:
             return True
         if self.entry_recovery is not None:
@@ -2334,7 +2359,8 @@ class BuildingUpgradeTask:
         # castle correlations against textured city buildings.
         if self._has_queue_landmarks(screen):
             return False
-        if self._match_landmark(screen, "world_map_castle", threshold=0.45) is not None:
+        castle_ref = self.store.get_ref_box("world_map_castle")
+        if self._match_landmark(screen, "world_map_castle", threshold=0.45, roi_norm=castle_ref) is not None:
             return True
         if self._match_landmark(screen, "world_map_ready", threshold=0.45) is not None:
             return True
@@ -2446,7 +2472,7 @@ class BuildingUpgradeTask:
         hx, hy, conf = help_match
         logger.info("Alliance Help icon detected at (%.3f, %.3f) conf=%.4f. Clicking help...", hx, hy, conf)
         self._click_norm(hx, hy)
-        self.sleep_fn(1.0)
+        self.sleep_fn(1.5)
 
         # 5. Capture fresh frame & verify Help icon disappears
         screen_post = self._capture_screen()
@@ -2599,18 +2625,18 @@ class BuildingUpgradeTask:
         last_entry_screen = getattr(self, "_last_screen", None)
         sc = last_entry_screen if last_entry_screen is not None else sc
 
-        if self._is_world_map_screen(sc):
+        if not self._is_main_city_screen(sc) and self._is_world_map_screen(sc):
             logger.info("[ENTRY_RECOVERY] Starting from WORLD_MAP; transitioning to MAIN_CITY via world_map_castle.")
-            castle = self._match_landmark(sc, "world_map_castle", threshold=.45)
+            castle_ref = self.store.get_ref_box("world_map_castle")
+            castle = self._match_landmark(sc, "world_map_castle", threshold=.45, roi_norm=castle_ref)
             if castle is None:
-                ref = self.store.get_ref_box("world_map_castle")
-                if ref is not None:
-                    castle = ((ref[0][0] + ref[1][0]) / 2, (ref[0][1] + ref[1][1]) / 2, 1.0)
+                if castle_ref is not None:
+                    castle = ((castle_ref[0][0] + castle_ref[1][0]) / 2, (castle_ref[0][1] + castle_ref[1][1]) / 2, 1.0)
             if castle is None:
                 self.last_error_code = "ERR_ZONE00_RESET_FAILED"
                 return False, BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED, sc
             self._click_norm(castle[0], castle[1])
-            self.sleep_fn(getattr(self.config, "ClickDelay", .8) + getattr(self.config, "stabilize_delay", .8))
+            self.sleep_fn(max(2.0, getattr(self.config, "ClickDelay", .8) + getattr(self.config, "stabilize_delay", .8)))
             city_ok, _ = self._verify_screen_with_popup_handling(
                 self._is_main_city_screen, "Main City from World Map", max_popup_dismissals=3
             )
@@ -2772,7 +2798,7 @@ class BuildingUpgradeTask:
                                     self._error = "Unique building is blocked by City Hall requirement"
                                     return self._finalize_run()
                                 continue
-                            elif self._dependency_depth > 0 or cand_res in (BuildingUpgradeResult.CANCELLED,
+                            elif (not viable and self._dependency_depth > 0) or cand_res in (BuildingUpgradeResult.CANCELLED,
                                               BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST,
                                               BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED,
                                               BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED):
@@ -2810,47 +2836,75 @@ class BuildingUpgradeTask:
 
             # Fallback Path: City Scanner patrol sweep (e.g. if building not in zone config or pass-based scanner requested)
             if not candidate_found and not blocked_by_city_hall_encountered:
-                for pass_idx in range(self.config.max_scan_passes):
-                    if self._check_cancellation(cancel_token):
-                        self._result = BuildingUpgradeResult.CANCELLED
+                is_center_fallback_target = target_key in ("building_main_hall", "building_city_wall")
+                if is_center_fallback_target:
+                    cand = CandidateBuilding(
+                        building_type=target_key, norm_x=0.5, norm_y=0.5,
+                        screen_x=0, screen_y=0, confidence=0.0,
+                        zone_id="ZONE_00_MAIN", pass_index=0,
+                    )
+                    viable, cand_res = self._evaluate_candidate(cand, zone_id="ZONE_00_MAIN", cancel_token=cancel_token)
+                    evaluated_results.append(cand_res)
+                    if cand_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
+                        blocked_by_city_hall_encountered = True
+                        if target_key in UNIQUE_BUILDING_KEYS:
+                            self._result = cand_res
+                            self._error_code = BuildingUpgradeErrorCode.ERR_BLOCKED_BY_CITY_HALL.value
+                            self._error = "Unique building is blocked by City Hall requirement"
+                            return self._finalize_run()
+                    elif (not viable and self._dependency_depth > 0) or cand_res in (BuildingUpgradeResult.CANCELLED,
+                                      BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST,
+                                      BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED,
+                                      BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED):
+                        self._result = cand_res
                         return self._finalize_run()
+                    elif viable:
+                        chosen_candidate = cand
+                        candidate_found = True
+                        self._upgraded_building_norm = (cand.norm_x, cand.norm_y)
+                        self._upgraded_zone_id = cand.zone_id
+                else:
+                    for pass_idx in range(self.config.max_scan_passes):
+                        if self._check_cancellation(cancel_token):
+                            self._result = BuildingUpgradeResult.CANCELLED
+                            return self._finalize_run()
 
-                    screen = self._capture_screen()
-                    if screen is not None:
-                        candidates = self.scanner.scan_current_view(screen)
-                        for cand in candidates:
-                            cand.pass_index = pass_idx
-                            if self.scanner.is_visited_or_blacklisted(cand.norm_x, cand.norm_y):
-                                continue
+                        screen = self._capture_screen()
+                        if screen is not None:
+                            candidates = self.scanner.scan_current_view(screen)
+                            for cand in candidates:
+                                cand.pass_index = pass_idx
+                                if self.scanner.is_visited_or_blacklisted(cand.norm_x, cand.norm_y):
+                                    continue
 
-                            viable, cand_res = self._evaluate_candidate(cand, zone_id=None, cancel_token=cancel_token)
-                            evaluated_results.append(cand_res)
-                            if cand_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
-                                blocked_by_city_hall_encountered = True
-                                if target_key in UNIQUE_BUILDING_KEYS:
+                                viable, cand_res = self._evaluate_candidate(cand, zone_id=None, cancel_token=cancel_token)
+                                evaluated_results.append(cand_res)
+                                if cand_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
+                                    blocked_by_city_hall_encountered = True
+                                    if target_key in UNIQUE_BUILDING_KEYS:
+                                        self._result = cand_res
+                                        self._error_code = BuildingUpgradeErrorCode.ERR_BLOCKED_BY_CITY_HALL.value
+                                        self._error = "Unique building is blocked by City Hall requirement"
+                                        return self._finalize_run()
+                                    continue
+                                elif (not viable and self._dependency_depth > 0) or cand_res in (BuildingUpgradeResult.CANCELLED,
+                                                  BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST,
+                                                  BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED,
+                                                  BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED):
                                     self._result = cand_res
-                                    self._error_code = BuildingUpgradeErrorCode.ERR_BLOCKED_BY_CITY_HALL.value
-                                    self._error = "Unique building is blocked by City Hall requirement"
                                     return self._finalize_run()
-                                continue
-                            elif self._dependency_depth > 0 or cand_res in (BuildingUpgradeResult.CANCELLED,
-                                              BuildingUpgradeResult.NAVIGATION_REFERENCE_LOST,
-                                              BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED,
-                                              BuildingUpgradeResult.DEPENDENCY_LOOP_DETECTED):
-                                self._result = cand_res
-                                return self._finalize_run()
-                            elif viable:
-                                chosen_candidate = cand
-                                candidate_found = True
-                                self._upgraded_building_norm = (cand.norm_x, cand.norm_y)
+                                elif viable:
+                                    chosen_candidate = cand
+                                    candidate_found = True
+                                    self._upgraded_building_norm = (cand.norm_x, cand.norm_y)
+                                    break
+
+                            if candidate_found:
                                 break
 
-                        if candidate_found:
-                            break
-
-                    if pass_idx < self.config.max_scan_passes - 1:
-                        if self.scanner.patrol_swipe(pass_idx):
-                            self._mark_zone00_verified(False, "UNKNOWN_ZONE")
+                        if pass_idx < self.config.max_scan_passes - 1:
+                            if self.scanner.patrol_swipe(pass_idx):
+                                self._mark_zone00_verified(False, "UNKNOWN_ZONE")
 
             if not candidate_found or chosen_candidate is None:
                 if evaluated_results and all(
@@ -2952,6 +3006,7 @@ class BuildingUpgradeTask:
             # 9. Alliance Help dispatch
             self._set_state(BuildingUpgradeState.SENDING_ALLIANCE_HELP)
             self._report_progress("ALLIANCE_HELP", "Checking alliance help button...")
+            self.sleep_fn(1.5)
             help_status, help_match = self.check_and_send_alliance_help(
                 screen=screen_final,
                 upgraded_building_norm=self._upgraded_building_norm,
@@ -3351,11 +3406,21 @@ class BuildingUpgradeTask:
         if screen is None or self._match_landmark(screen, "building_upgrade_panel", threshold=.45) is None:
             return False
         h, w = screen.shape[:2]
-        roi = screen[int(.52*h):int(.72*h), int(.25*w):int(.68*w)]
+        y1_roi, y2_roi = int(.52*h), int(.72*h)
+        roi = screen[y1_roi:y2_roi, int(.25*w):int(.68*w)]
         if roi.size == 0:
             return False
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         red = cv2.inRange(hsv, (0, 120, 120), (10, 255, 255)) | cv2.inRange(hsv, (170, 120, 120), (180, 255, 255))
+        # Exclude red resource-shortage row paired with a "Nhiều hơn" (building_resource_more) button
+        # so _handle_resource_guard() can process use_resources instead of failing closed here.
+        res_more_match = self._match_landmark(screen, "building_resource_more")
+        if res_more_match is not None:
+            my = res_more_match[1]
+            row_y1 = max(0, int((my - 0.045) * h) - y1_roi)
+            row_y2 = min(red.shape[0], int((my + 0.045) * h) - y1_roi)
+            if row_y2 > row_y1:
+                red[row_y1:row_y2, :] = 0
         return int(cv2.countNonZero(red)) >= 120
 
     def _open_forward_dependency_panel(self, cancel_token=None):
@@ -3375,7 +3440,11 @@ class BuildingUpgradeTask:
             return fail("Forward camera did not settle")
         target, dep_key = self._identify_dependency_target(screen)
         if target is None:
-            return fail("No verified highlighted building or Garage template")
+            if self._requested_target in ("building_main_hall", "building_city_wall"):
+                target = (0.5, 0.5, "CENTER_FALLBACK")
+                dep_key = f"dep_hop_{self._dependency_depth + 1}"
+            else:
+                return fail("No verified highlighted building or Garage template")
         self._last_dependency_key = dep_key
         self._dependency_navigation["target"] = target
         up = None
@@ -3388,7 +3457,11 @@ class BuildingUpgradeTask:
                     return fail("Unexpected panel before dependency selection retry")
                 target, dep_key = self._identify_dependency_target(screen)
                 if target is None:
-                    return fail("Dependency target lost before retry")
+                    if self._requested_target in ("building_main_hall", "building_city_wall"):
+                        target = (0.5, 0.5, "CENTER_FALLBACK")
+                        dep_key = f"dep_hop_{self._dependency_depth + 1}"
+                    else:
+                        return fail("Dependency target lost before retry")
                 self._last_dependency_key = dep_key
             if not self._click_norm(target[0], target[1]):
                 return fail("Dependency building click failed")
@@ -3625,6 +3698,8 @@ class BuildingUpgradeTask:
 
         # Dialog not recognized or failed
         self._error = "Resource dialog confirmation button not found"
+        self._press_esc()
+        self.sleep_fn(0.5)
         self._press_esc()
         return BuildingUpgradeResult.INSUFFICIENT_RESOURCES
 
