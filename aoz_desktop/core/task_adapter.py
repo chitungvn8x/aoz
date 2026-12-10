@@ -244,6 +244,11 @@ class UnifiedTaskAdapter:
             min_level=cfg.get("min_level", 1),
             max_level=cfg.get("max_level", 6),
             fleet_count=cfg.get("fleet_count", 3),
+            poll_interval=cfg.get("poll_interval", 0.5),
+            transition_timeout=cfg.get("transition_timeout", 10.0),
+            screenshot_dir=cfg.get("screenshot_dir", None),
+            use_preset=cfg.get("use_preset", True),
+            override_preset=cfg.get("override_preset", True),
         )
         self._task_instance = GatherTask(self.device_adapter, g_cfg)
         

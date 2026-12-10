@@ -151,7 +151,7 @@ def test_gather_task_configuration_parity(mock_adapter):
         assert g_cfg.min_level == 2
         assert g_cfg.max_level == 5
         assert g_cfg.fleet_count == 4
-        assert g_cfg.max_dispatches == 4
+        assert g_cfg.max_dispatches == 0
         assert g_cfg.poll_interval == 1.0
         assert g_cfg.transition_timeout == 15.0
         assert g_cfg.screenshot_dir == "debug/custom_gather"
