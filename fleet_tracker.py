@@ -15,6 +15,7 @@ Features:
 """
 
 import os
+import re
 import time
 from enum import Enum
 from typing import Tuple, Optional, Callable
@@ -32,8 +33,9 @@ class FleetState(Enum):
 class FleetTracker:
     """Tracks active marching fleets on World Map."""
 
-    def __init__(self, pattern_dir: str = "patterns/Monster"):
+    def __init__(self, pattern_dir: str = "patterns/Monster", ocr_reader=None):
         self.pattern_dir = pattern_dir
+        self.ocr_reader = ocr_reader
         self.speed_up_template = None
         self.dropdown_triangle_template = None
         self.digit_1_more_template = None
@@ -194,7 +196,12 @@ class FleetTracker:
         if not has_triangle:
             return 0
 
-        # If triangle is present, read the digit (default is at least 1)
+        # If triangle is present, read the digit (1..10) via OCR before template fallback
+        ocr_count = self._read_more_fleets_ocr(roi_drop)
+        if ocr_count is not None:
+            return ocr_count
+
+        # Fallback: match digit_1_more template or default to 1
         if self.digit_1_more_template is not None:
             if (roi_drop.shape[0] >= self.digit_1_more_template.shape[0] and
                     roi_drop.shape[1] >= self.digit_1_more_template.shape[1]):
@@ -204,6 +211,33 @@ class FleetTracker:
                     return 1
 
         return 1
+
+    def _read_more_fleets_ocr(self, roi_drop: np.ndarray) -> Optional[int]:
+        """Extract hidden fleet count (1..10) from dropdown ROI using EasyOCR."""
+        reader = self.ocr_reader
+        if reader is None:
+            try:
+                from gather_scheduler import get_easyocr_reader
+                reader = get_easyocr_reader()
+            except Exception:
+                reader = None
+        if reader is None:
+            return None
+
+        try:
+            upscaled = cv2.resize(roi_drop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            results = reader.readtext(upscaled, allowlist="0123456789", detail=0)
+            if not results:
+                return None
+            for item in results:
+                text = item[1] if isinstance(item, (tuple, list)) and len(item) >= 2 else str(item)
+                for token in re.findall(r"\d+", text):
+                    value = int(token)
+                    if 1 <= value <= 10:
+                        return value
+        except Exception:
+            return None
+        return None
 
     def count_active_fleets(self, screenshot: np.ndarray) -> int:
         """Count total active marching fleets (visible bars + dropdown more)."""

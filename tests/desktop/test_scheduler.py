@@ -67,3 +67,38 @@ def test_priority_scheduler_gather_dynamic_wake():
     assert due_item is not None
     assert due_item.script_id == "gather_loop"
     assert due_item.source == "GATHER"
+
+
+def test_get_gather_wake_returns_recorded_timestamp():
+    scheduler = PriorityScheduler()
+    now = time.time()
+    assert scheduler.get_gather_wake("p1", "acc_1", "gather_loop") is None
+
+    wake_time = now + 3600.0
+    scheduler.record_gather_wake("p1", "acc_1", "gather_loop", 0, wake_time)
+    assert scheduler.get_gather_wake("p1", "acc_1", "gather_loop") == pytest.approx(wake_time)
+
+
+def test_requeue_after_completion_ignore_building_wake():
+    scheduler = PriorityScheduler()
+    now = time.time()
+    building_due = now + 120.0
+    gather_due = now + 3600.0
+
+    scheduler.record_gather_wake("p1", "acc_1", "auto_script", 0, gather_due)
+    scheduler.record_building_wake("p1", "acc_1", "auto_script", 0, building_due)
+
+    # Run 1 (ignore_building_wake=False): earliest deadline is BUILDING_UPGRADE
+    decision_1 = scheduler.requeue_after_completion(
+        "p1", "acc_1", "auto_script", 0, schedule_mode="GATHER", ignore_building_wake=False
+    )
+    assert decision_1["selected_trigger_source"] == "BUILDING_UPGRADE"
+    assert decision_1["next_run_at"] == pytest.approx(building_due)
+
+    # Run 2+ (ignore_building_wake=True): building wake is cleared, GATHER drives schedule
+    decision_2 = scheduler.requeue_after_completion(
+        "p1", "acc_1", "auto_script", 0, schedule_mode="GATHER", ignore_building_wake=True
+    )
+    assert decision_2["selected_trigger_source"] == "GATHER"
+    assert decision_2["building_due_at"] is None
+    assert decision_2["next_run_at"] == pytest.approx(gather_due)

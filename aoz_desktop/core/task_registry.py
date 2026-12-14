@@ -207,7 +207,7 @@ GLOBAL_PARAMETER_METADATA: Dict[str, Dict[str, Any]] = {
         "title": "Thời gian hành quân tối đa (giây)",
         "description": "Thời gian tối đa chờ đoàn quân di chuyển và đánh quái xong",
         "type": "number",
-        "default": 120.0,
+        "default": 600.0,
         "minimum": 10.0,
         "maximum": 600.0,
     },
@@ -997,7 +997,7 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "march_timeout": {
             "title": "Thời gian hành quân tối đa (giây)",
             "type": "number",
-            "default": 120.0,
+            "default": 600.0,
             "minimum": 10.0,
             "maximum": 600.0,
             "description": "Thời gian tối đa chờ đoàn quân di chuyển và đánh quái xong",

@@ -1579,4 +1579,213 @@ class TestCheckGameScreenStateAndLandmarkContract:
             )
 
 
+class TestMessySubscreenStartupRecovery:
+    """
+    Tests for Gap 1 & Gap 2:
+    - Gap 1: Foreground non-splash UNKNOWN in-game subscreens (Alliance, Mail, Bag, Event, Settings)
+      do not stall for 150s in WAIT_SCREEN_READY; after bounded splash grace they transition to IN_GAME_OBSTRUCTED.
+    - Gap 1 safety: LOADING_OR_SPLASH and non-foreground UNKNOWN continue polling up to timeout_s.
+    - Gap 2: ensure_entry_ready does not suppress recovery on non-modal UNKNOWN subscreens;
+      it invokes safe_return_to_target(max_steps=6) and bounded ESC fallback while respecting protected states.
+    - End-to-end: messy UNKNOWN in-game subscreen -> IN_GAME_OBSTRUCTED -> EntryRecovery -> MAIN_CITY.
+    """
+
+    def test_gap1_foreground_non_splash_unknown_returns_in_game_obstructed_quickly(self):
+        """Foreground non-splash UNKNOWN promotes to IN_GAME_OBSTRUCTED after 3 polls (no 150s stall)."""
+        sleep_calls: List[float] = []
+        orchestrator = ProfileStartupOrchestrator(
+            sleep_fn=lambda s: sleep_calls.append(s),
+            poll_interval=1.0,
+        )
+        mock_adapter = MockDeviceAdapter()
+        textured_subscreen = np.full((652, 400, 3), 120, dtype=np.uint8)
+        mock_adapter.capture_screenshot = MagicMock(return_value=textured_subscreen)
+
+        with patch.object(orchestrator, "is_game_foreground", return_value=True), \
+             patch.object(orchestrator, "check_game_screen_state", return_value="UNKNOWN"), \
+             patch("aoz_desktop.runtime.profile_startup_orchestrator.EntryRecovery") as mock_rec_cls:
+            mock_rec = MagicMock()
+            mock_rec.is_loading_or_splash.return_value = False
+            mock_rec._is_protected_state.return_value = (False, "NOT_PROTECTED")
+            mock_rec_cls.return_value = mock_rec
+
+            state, sc = orchestrator.wait_for_game_screen_ready(mock_adapter, timeout_s=150.0)
+
+        assert state == "IN_GAME_OBSTRUCTED"
+        assert sc is textured_subscreen
+        # 3 polls -> 2 sleeps (breaks on 3rd poll before sleeping)
+        assert len(sleep_calls) == 2
+
+    def test_gap1_loading_or_splash_keeps_full_wait_and_returns_unknown_on_timeout(self):
+        """LOADING_OR_SPLASH must NOT prematurely promote to IN_GAME_OBSTRUCTED."""
+        orchestrator = ProfileStartupOrchestrator(
+            sleep_fn=lambda _: None,
+            poll_interval=0.01,
+        )
+        mock_adapter = MockDeviceAdapter()
+        dark_splash = np.full((652, 400, 3), 2, dtype=np.uint8)
+        mock_adapter.capture_screenshot = MagicMock(return_value=dark_splash)
+
+        with patch.object(orchestrator, "is_game_foreground", return_value=True), \
+             patch.object(orchestrator, "check_game_screen_state", return_value="UNKNOWN"), \
+             patch("aoz_desktop.runtime.profile_startup_orchestrator.EntryRecovery") as mock_rec_cls:
+            mock_rec = MagicMock()
+            mock_rec.is_loading_or_splash.return_value = True
+            mock_rec_cls.return_value = mock_rec
+
+            state, _ = orchestrator.wait_for_game_screen_ready(mock_adapter, timeout_s=0.05)
+
+        assert state == "UNKNOWN"
+
+    def test_gap1_non_foreground_keeps_full_wait_and_returns_unknown_on_timeout(self):
+        """Non-foreground UNKNOWN must NOT promote to IN_GAME_OBSTRUCTED."""
+        orchestrator = ProfileStartupOrchestrator(
+            sleep_fn=lambda _: None,
+            poll_interval=0.01,
+        )
+        mock_adapter = MockDeviceAdapter()
+        textured_other_app = np.full((652, 400, 3), 120, dtype=np.uint8)
+        mock_adapter.capture_screenshot = MagicMock(return_value=textured_other_app)
+
+        with patch.object(orchestrator, "is_game_foreground", return_value=False), \
+             patch.object(orchestrator, "check_game_screen_state", return_value="UNKNOWN"):
+            state, _ = orchestrator.wait_for_game_screen_ready(mock_adapter, timeout_s=0.05)
+
+        assert state == "UNKNOWN"
+
+    def test_gap2_ensure_entry_ready_recovers_non_modal_unknown_via_safe_return(self):
+        """Non-modal UNKNOWN subscreen (no modal/close_x/overlay) still runs safe_return_to_target(max_steps=6)."""
+        orchestrator = ProfileStartupOrchestrator(sleep_fn=lambda _: None)
+        mock_adapter = MockDeviceAdapter()
+        subscreen = np.full((652, 400, 3), 120, dtype=np.uint8)
+
+        with patch("aoz_desktop.runtime.profile_startup_orchestrator.EntryRecovery") as mock_rec_cls:
+            mock_rec = MagicMock()
+            mock_rec.capture_screenshot.return_value = subscreen
+            mock_rec.is_login_screen_present.return_value = False
+            mock_rec._is_protected_state.return_value = (False, "NOT_PROTECTED")
+            mock_rec.is_modal_container_confirmed.return_value = (False, "")
+            mock_rec.find_contextual_close_x.return_value = None
+            mock_rec.has_overlay_evidence.return_value = False
+            mock_rec.ensure_entry_state.return_value = (False, EntryState.UNKNOWN)
+            mock_rec.safe_return_to_target.return_value = (True, EntryState.MAIN_CITY, "REACHED_TARGET")
+            mock_rec_cls.return_value = mock_rec
+
+            ok = orchestrator.ensure_entry_ready(mock_adapter, timeout_s=5.0)
+
+        assert ok is True
+        mock_rec.safe_return_to_target.assert_called_once_with(
+            target_state=EntryState.MAIN_CITY,
+            navigation_context={"phase": "STARTUP_RECOVERY", "has_overlay_evidence": True},
+            max_steps=6,
+        )
+
+    def test_gap2_ensure_entry_ready_falls_back_to_bounded_esc_when_safe_return_exceeds(self):
+        """When safe_return_to_target returns False on non-modal subscreen, bounded ensure_entry_state(allow_esc=True) recovers."""
+        orchestrator = ProfileStartupOrchestrator(sleep_fn=lambda _: None)
+        mock_adapter = MockDeviceAdapter()
+        subscreen = np.full((652, 400, 3), 120, dtype=np.uint8)
+
+        with patch("aoz_desktop.runtime.profile_startup_orchestrator.EntryRecovery") as mock_rec_cls:
+            mock_rec = MagicMock()
+            mock_rec.capture_screenshot.return_value = subscreen
+            mock_rec.is_login_screen_present.return_value = False
+            mock_rec._is_protected_state.return_value = (False, "NOT_PROTECTED")
+            mock_rec.is_modal_container_confirmed.return_value = (False, "")
+            mock_rec.find_contextual_close_x.return_value = None
+            mock_rec.has_overlay_evidence.return_value = False
+            mock_rec.ensure_entry_state.side_effect = [
+                (False, EntryState.UNKNOWN),
+                (True, EntryState.MAIN_CITY),
+            ]
+            mock_rec.safe_return_to_target.return_value = (False, EntryState.UNKNOWN, "MAX_STEPS_EXCEEDED")
+            mock_rec_cls.return_value = mock_rec
+
+            ok = orchestrator.ensure_entry_ready(mock_adapter, timeout_s=5.0)
+
+        assert ok is True
+        assert mock_rec.ensure_entry_state.call_count == 2
+        second_call = mock_rec.ensure_entry_state.call_args_list[1]
+        assert second_call.kwargs["allow_esc"] is True
+        assert second_call.kwargs["allow_task_esc_fallback"] is True
+        assert second_call.kwargs["target_state"] == EntryState.MAIN_CITY
+
+    def test_gap2_ensure_entry_ready_suppresses_esc_on_purchase_or_resource_protected_state(self):
+        """Hard-protected PURCHASE/RESOURCE confirmation must suppress safe_return_to_target and ESC."""
+        orchestrator = ProfileStartupOrchestrator(sleep_fn=lambda _: None)
+        mock_adapter = MockDeviceAdapter()
+        protected_sc = np.full((652, 400, 3), 120, dtype=np.uint8)
+
+        with patch("aoz_desktop.runtime.profile_startup_orchestrator.EntryRecovery") as mock_rec_cls:
+            mock_rec = MagicMock()
+            mock_rec.capture_screenshot.return_value = protected_sc
+            mock_rec.is_login_screen_present.return_value = False
+            mock_rec._is_protected_state.return_value = (True, "PURCHASE_OR_RESOURCE_CONFIRM")
+            mock_rec.ensure_entry_state.return_value = (False, EntryState.UNKNOWN)
+            mock_rec_cls.return_value = mock_rec
+
+            ok = orchestrator.ensure_entry_ready(mock_adapter, timeout_s=0.05)
+
+        assert ok is False
+        mock_rec.safe_return_to_target.assert_not_called()
+        # Only allow_esc=False checks were attempted (never allow_esc=True)
+        assert mock_rec.ensure_entry_state.call_count >= 1
+        assert all(c.kwargs.get("allow_esc") is False for c in mock_rec.ensure_entry_state.call_args_list)
+
+    def test_end_to_end_messy_unknown_subscreen_recovers_to_main_city(self, temp_environment):
+        """End-to-end: messy UNKNOWN subscreen -> IN_GAME_OBSTRUCTED -> EntryRecovery -> MAIN_CITY -> COMPLETED."""
+        storage, p_service, _, _ = temp_environment
+        prof = p_service.create_profile(name="MessySubscreenE2E", device_type="LDPLAYER", device_id="0")
+
+        mock_discovery = MagicMock(spec=DeviceDiscoveryService)
+        desc_online = DeviceDescriptor(
+            device_id="0",
+            device_kind=DeviceKind.LDPLAYER,
+            display_name="MessySubscreenE2E",
+            serial="emulator-5554",
+            instance_index=0,
+            is_running=True,
+            adb_state="device",
+        )
+        mock_discovery.discover_ldplayer_instances.return_value = [desc_online]
+        mock_discovery._check_adb_state.return_value = "device"
+
+        mock_adapter = MockDeviceAdapter(serial="emulator-5554")
+        mock_adapter.shell_responses = {"pidof com.camelgames.aoz.vn": "1234"}
+        messy_subscreen = np.full((652, 400, 3), 120, dtype=np.uint8)
+        mock_adapter.capture_screenshot = MagicMock(return_value=messy_subscreen)
+
+        orchestrator = ProfileStartupOrchestrator(
+            discovery_service=mock_discovery,
+            storage=storage,
+            profile_service=p_service,
+            sleep_fn=lambda _: None,
+            poll_interval=0.01,
+        )
+
+        with patch.object(orchestrator, "is_game_foreground", return_value=True), \
+             patch.object(orchestrator, "check_game_screen_state", return_value="UNKNOWN"), \
+             patch("aoz_desktop.runtime.profile_startup_orchestrator.EntryRecovery") as mock_rec_cls:
+            mock_rec = MagicMock()
+            mock_rec.is_loading_or_splash.return_value = False
+            mock_rec._is_protected_state.return_value = (False, "NOT_PROTECTED")
+            mock_rec.is_login_screen_present.return_value = False
+            mock_rec.capture_screenshot.return_value = messy_subscreen
+            mock_rec.is_modal_container_confirmed.return_value = (False, "")
+            mock_rec.find_contextual_close_x.return_value = None
+            mock_rec.has_overlay_evidence.return_value = False
+            mock_rec.ensure_entry_state.side_effect = [
+                (False, EntryState.UNKNOWN),
+                (True, EntryState.MAIN_CITY),
+            ]
+            mock_rec.safe_return_to_target.return_value = (False, EntryState.UNKNOWN, "MAX_STEPS_EXCEEDED")
+            mock_rec_cls.return_value = mock_rec
+
+            res = orchestrator.orchestrate_startup(profile=prof, adapter=mock_adapter, timeout_s=10.0)
+
+        assert res.success is True
+        assert res.stage == "COMPLETED"
+
+
+
 

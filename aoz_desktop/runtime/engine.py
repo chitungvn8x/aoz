@@ -15,7 +15,7 @@ import time
 import logging
 import re
 import threading
-from typing import Dict, List, Optional, Any, Callable
+from typing import Dict, List, Optional, Any, Callable, Tuple
 from PyQt6.QtCore import pyqtSignal, QObject
 
 from aoz_desktop.core.models import Profile, FarmAccount, SavedScript
@@ -110,6 +110,7 @@ class ProfileRunner(QObject):
         self.task_history: List[Dict[str, Any]] = []
         self.script_history: List[Dict[str, Any]] = []
         self._script_errors: List[Dict[str, Any]] = []
+        self._script_cycle_counts: Dict[Tuple[str, str, str], int] = {}
         self._resource_control_lock = threading.RLock()
         self._resource_requests_lock = threading.Lock()
         self._resource_refresh_pending = set()
@@ -989,6 +990,7 @@ class ProfileRunner(QObject):
             self.scheduler._task_offsets.pop(cycle_key, None)
 
             # Requeue script after completion
+            cycle_count = self._script_cycle_counts.get(cycle_key, 0)
             self.scheduler.requeue_after_completion(
                 profile_id=self.profile_id,
                 account_id=account_id,
@@ -997,8 +999,10 @@ class ProfileRunner(QObject):
                 source="MANUAL" if priority_index < 0 else "USER",
                 schedule_mode=eff_sched.get("schedule_mode", script.schedule_mode),
                 auto_schedule_enabled=auto_sched_enabled,
-                schedule_config=eff_sched.get("schedule_config")
+                schedule_config=eff_sched.get("schedule_config"),
+                ignore_building_wake=(cycle_count >= 1),
             )
+            self._script_cycle_counts[cycle_key] = cycle_count + 1
             self._emit("log_emitted", "INFO", "SCRIPT", f"Script '{script.name}' cycle finished for account '{account_id}'.")
             self._current_task_key = None
             self._current_task_name = None
@@ -1059,6 +1063,11 @@ class ProfileRunner(QObject):
                 task_key=task_key,
                 profile_id=profile.id if profile else None,
             )
+            cfg_copy = dict(effective_cfg or {})
+            if task_key == "gather_task":
+                cfg_copy["_existing_gather_due_at"] = self.scheduler.get_gather_wake(
+                    self.profile_id, account_id, script_id
+                )
             adapter_wrapper = UnifiedTaskAdapter(
                 task_key=task_key,
                 adapter=self._device_adapter,
@@ -1089,7 +1098,13 @@ class ProfileRunner(QObject):
                     max_steps=4,
                     stop_event=self._stop_event
                 )
-                if not rec_ok and rec_reason in ("UNKNOWN_SCREEN_WITHOUT_DISMISSAL_EVIDENCE", "LOADING_OR_SPLASH", "NO_VISUAL_PROGRESS"):
+                if not rec_ok and rec_reason in (
+                    "UNKNOWN_SCREEN_WITHOUT_DISMISSAL_EVIDENCE",
+                    "LOADING_OR_SPLASH",
+                    "PROTECTED_STATE: LOADING_OR_SPLASH",
+                    "PROTECTED_STATE: EXIT_GAME_MODAL",
+                    "NO_VISUAL_PROGRESS",
+                ):
                     # Give transient animation / loading screen a bounded opportunity to settle
                     time.sleep(1.5)
                     retry_sc = recovery.capture_screenshot()
@@ -1105,6 +1120,23 @@ class ProfileRunner(QObject):
                             max_steps=2,
                             stop_event=self._stop_event
                         )
+                if (not rec_ok or actual_entry_st != target_entry) and not (
+                    rec_reason == "USER_STOP_REQUESTED"
+                    or "LOGIN_SCREEN" in str(rec_reason)
+                    or "PURCHASE" in str(rec_reason)
+                    or "RESOURCE" in str(rec_reason)
+                ):
+                    # Bounded full entry-recovery fallback before locking the device
+                    ensured_ok, ensured_st = recovery.ensure_entry_state(
+                        target_state=target_entry,
+                        max_attempts=3,
+                        allow_esc=False,
+                        allow_task_esc_fallback=True,
+                        navigation_context={"task_key": task_key, "phase": "ENTRY"},
+                    )
+                    if ensured_ok and ensured_st == target_entry:
+                        rec_ok = True
+                        actual_entry_st = ensured_st
                 if not rec_ok or actual_entry_st != target_entry:
                     # Entry contract violated and unrecoverable -> CANNOT DISPATCH TASK!
                     err_msg = f"Entry contract violation for '{task_key}': expected {target_entry.value}, got {actual_entry_st.value} ({rec_reason})"
@@ -1126,7 +1158,7 @@ class ProfileRunner(QObject):
 
 
             # Attempt 1
-            res = adapter_wrapper.execute(effective_cfg)
+            res = adapter_wrapper.execute(cfg_copy)
 
             if self._stop_event.is_set():
                 self._task_status = "CANCELLED"
@@ -1173,7 +1205,7 @@ class ProfileRunner(QObject):
                     rec_ok, actual_retry_st, rec_reason = recovery.safe_return_to_target(
                         target_state=target_entry,
                         navigation_context={"task_key": task_key, "phase": "ENTRY"},
-                        max_steps=4,
+                        max_steps=8,
                         stop_event=self._stop_event
                     )
                     if not rec_ok or actual_retry_st != target_entry:
@@ -1192,13 +1224,13 @@ class ProfileRunner(QObject):
                         time.sleep(1.0)
                         if self._stop_event.is_set():
                             return False
-                        res = adapter_wrapper.execute(effective_cfg)
+                        res = adapter_wrapper.execute(cfg_copy)
                 else:
                     # Attempt 2 (Retry 1)
                     time.sleep(1.0)
                     if self._stop_event.is_set():
                         return False
-                    res = adapter_wrapper.execute(effective_cfg)
+                    res = adapter_wrapper.execute(cfg_copy)
                 result_type = str(getattr(res, "result_type", "") or "").upper()
                 status_str = str(getattr(res, "status", "") or "").upper()
                 error_code_str = str(getattr(res, "error_code", "") or "").upper()
@@ -1369,7 +1401,7 @@ class ProfileRunner(QObject):
             rec_ok, final_st, rec_reason = recovery.safe_return_to_target(
                 target_state=target_state,
                 navigation_context=nav_ctx,
-                max_steps=4,
+                max_steps=8,
                 stop_event=self._stop_event
             )
             self._emit(
@@ -1556,6 +1588,13 @@ class ExecutionEngine(QObject):
         if not scripts:
             self.disarm_profile(profile_id)
             return False
+
+        selected_id = getattr(profile, "selected_account_id", None)
+        if selected_id and accounts:
+            matched = [a for a in accounts if getattr(a, "id", None) == selected_id]
+            if matched:
+                others = [a for a in accounts if getattr(a, "id", None) != selected_id]
+                accounts = matched + others
 
         for acc in accounts:
             for priority_idx, s in enumerate(scripts):

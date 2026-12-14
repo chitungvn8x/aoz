@@ -663,6 +663,8 @@ class ProfileStartupOrchestrator:
         start_t = time.time()
         last_sc: Optional[np.ndarray] = None
         detected_state = "UNKNOWN"
+        non_splash_unknown_polls = 0
+        splash_grace_polls = 3
 
         while (time.time() - start_t) < effective_timeout:
             if self._is_cancelled():
@@ -673,6 +675,45 @@ class ProfileStartupOrchestrator:
             if st in ("LOGIN_SCREEN", "IN_GAME", "IN_GAME_OBSTRUCTED"):
                 detected_state = st
                 break
+
+            # Gap 1 fix: When game is foreground with a non-empty, non-zero screenshot
+            # that is NOT LOADING_OR_SPLASH, do not stall for full timeout_s on
+            # arbitrary in-game subscreens (Alliance, Mail, Bag, Event, Settings, etc.).
+            # After a short bounded splash-grace check, hand off as IN_GAME_OBSTRUCTED.
+            is_non_splash_foreground = False
+            if (
+                last_sc is not None
+                and getattr(last_sc, "size", 0) > 0
+                and float(np.max(last_sc)) > 0
+                and self.is_game_foreground(adapter)
+            ):
+                is_loading = False
+                try:
+                    recovery = EntryRecovery(adapter=adapter, pattern_dir=_PATTERNS_DIR, sleep_fn=self.sleep_fn)
+                    if recovery.is_loading_or_splash(last_sc):
+                        is_loading = True
+                    else:
+                        is_prot, prot_reason = recovery._is_protected_state(last_sc)
+                        if is_prot and prot_reason == "LOADING_OR_SPLASH":
+                            is_loading = True
+                except Exception as e:
+                    logger.debug("Splash check error during WAIT_SCREEN_READY: %s", e)
+
+                if not is_loading:
+                    is_non_splash_foreground = True
+
+            if is_non_splash_foreground:
+                non_splash_unknown_polls += 1
+                if non_splash_unknown_polls >= splash_grace_polls:
+                    logger.info(
+                        "[Startup] Foreground non-splash UNKNOWN persisted for %d polls; "
+                        "treating as IN_GAME_OBSTRUCTED for EntryRecovery.",
+                        non_splash_unknown_polls,
+                    )
+                    detected_state = "IN_GAME_OBSTRUCTED"
+                    break
+            else:
+                non_splash_unknown_polls = 0
 
             logger.debug("[Startup] Screen state is still UNKNOWN / loading. Polling...")
             self.sleep_fn(self.poll_interval)
@@ -813,27 +854,78 @@ class ProfileStartupOrchestrator:
                 return True
 
             # 2. If screen remains UNKNOWN (e.g. game was already running inside a subview),
-            # verify tangible dismissal evidence before executing bounded safe return.
+            # check hard-protected states before executing bounded safe return / ESC recovery.
             sc = recovery.capture_screenshot()
+            if sc is not None and recovery.is_login_screen_present(sc):
+                logger.info("[Startup] ensure_entry_ready detected LOGIN_SCREEN. Halting entry recovery to permit login.")
+                return False
+
+            is_prot, prot_reason = (False, "NULL_SCREENSHOT")
+            if sc is not None:
+                try:
+                    prot_res = recovery._is_protected_state(sc)
+                    if isinstance(prot_res, tuple) and len(prot_res) == 2:
+                        is_prot, prot_reason = prot_res
+                except Exception as exc:
+                    logger.debug("[Startup] Protected state check error in ensure_entry_ready: %s", exc)
+
+            if is_prot:
+                prot_reason_str = str(prot_reason)
+                if prot_reason_str == "LOGIN_SCREEN":
+                    logger.info("[Startup] ensure_entry_ready detected LOGIN_SCREEN. Halting entry recovery to permit login.")
+                    return False
+                if prot_reason_str == "LOADING_OR_SPLASH":
+                    logger.info("[Startup] Screen is LOADING_OR_SPLASH; waiting before entry recovery...")
+                    self.sleep_fn(1.5)
+                    continue
+                if "PURCHASE" in prot_reason_str or "RESOURCE" in prot_reason_str:
+                    logger.warning("[Startup] Protected state (%s); ESC navigation suppressed.", prot_reason_str)
+                    self.sleep_fn(2.0)
+                    continue
+
             is_modal, _ = recovery.is_modal_container_confirmed(sc) if sc is not None else (False, "")
             has_close_x = (recovery.find_contextual_close_x(sc) is not None) if sc is not None else False
             has_overlay = recovery.has_overlay_evidence(sc) if sc is not None else False
 
-            if is_modal or has_close_x or has_overlay:
-                logger.info(
-                    "[Startup] Detected dismissible subview evidence (modal=%s, close_x=%s, overlay=%s). Executing safe return to MAIN_CITY...",
-                    is_modal, has_close_x, has_overlay
-                )
-                safe_ok, final_state, reason = recovery.safe_return_to_target(
+            logger.info(
+                "[Startup] Attempting safe return to MAIN_CITY (modal=%s, close_x=%s, overlay=%s)...",
+                is_modal, has_close_x, has_overlay,
+            )
+            safe_ok, final_state, reason = recovery.safe_return_to_target(
+                target_state=EntryState.MAIN_CITY,
+                navigation_context={"phase": "STARTUP_RECOVERY", "has_overlay_evidence": True},
+                max_steps=6,
+            )
+            if safe_ok and final_state == EntryState.MAIN_CITY:
+                logger.info("[Startup] Safe return PASSED. Game restored to MAIN_CITY.")
+                return True
+
+            reason_str = str(reason or "")
+            if "LOGIN_SCREEN" in reason_str:
+                logger.info("[Startup] safe_return_to_target hit LOGIN_SCREEN. Halting entry recovery to permit login.")
+                return False
+            if "PURCHASE" in reason_str or "RESOURCE" in reason_str:
+                logger.warning("[Startup] safe_return_to_target hit protected state (%s). Skipping ESC fallback.", reason_str)
+                self.sleep_fn(2.0)
+                continue
+
+            # Bounded ESC fallback for non-modal in-game subscreens (Alliance, Mail, Bag, Event, Settings, etc.)
+            try:
+                fb_result = recovery.ensure_entry_state(
                     target_state=EntryState.MAIN_CITY,
-                    navigation_context={"phase": "STARTUP_RECOVERY", "has_overlay_evidence": True},
-                    max_steps=4
+                    max_attempts=4,
+                    allow_esc=True,
+                    allow_task_esc_fallback=True,
+                    navigation_context={"phase": "STARTUP_RECOVERY"},
                 )
-                if safe_ok and final_state == EntryState.MAIN_CITY:
-                    logger.info("[Startup] Safe return PASSED. Game restored to MAIN_CITY.")
-                    return True
-            else:
-                logger.warning("[Startup] Screen is UNKNOWN without positive dismissal evidence. ESC navigation suppressed.")
+                if isinstance(fb_result, tuple) and len(fb_result) == 2:
+                    fb_ok, final_state = fb_result
+                    if fb_ok and final_state == EntryState.MAIN_CITY:
+                        logger.info("[Startup] Bounded ESC recovery PASSED. Game restored to MAIN_CITY.")
+                        return True
+            except Exception as exc:
+                logger.exception("[Startup] Bounded ESC recovery raised while restoring MAIN_CITY: %s", exc)
+                return False
 
             self.sleep_fn(2.0)
 

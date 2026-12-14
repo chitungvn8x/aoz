@@ -586,3 +586,188 @@ def test_execution_bridge_wires_engine_log_to_log_emitted(scoped_engine_env):
     assert msg == "[ACCOUNT] Post-switch mismatch"
     assert isinstance(ts, str) and len(ts) == 8
 
+
+def test_start_profile_prioritizes_selected_account_id_first(scoped_engine_env):
+    from aoz_desktop.runtime.engine import ExecutionEngine
+
+    env = scoped_engine_env
+    p_service = env["p_service"]
+    s_service = env["s_service"]
+    scheduler = env["scheduler"]
+
+    p = p_service.create_profile("OrderedPhone", "LDPLAYER", "emulator-5599")
+    acc1 = p_service.add_farm_account(p.id, "AccFirst", "u1@example.com", "pw1")
+    acc2 = p_service.add_farm_account(p.id, "AccSecond", "u2@example.com", "pw2")
+    p.selected_account_id = acc2.id
+    p_service.update_profile(p)
+
+    engine = ExecutionEngine(
+        profile_service=p_service,
+        script_service=s_service,
+        scheduler=scheduler,
+        device_adapter_factory=lambda _: MagicMock(),
+    )
+    scheduled_accounts = []
+    orig_schedule = scheduler.schedule_script
+
+    def capture_schedule(*args, **kwargs):
+        acc_id = kwargs.get("account_id") if "account_id" in kwargs else args[1]
+        scheduled_accounts.append(acc_id)
+        return orig_schedule(*args, **kwargs)
+
+    with patch.object(engine, "_device_available", return_value=True), \
+         patch.object(scheduler, "schedule_script", side_effect=capture_schedule), \
+         patch("aoz_desktop.runtime.engine.ProfileRunner.start"):
+        ok = engine.start_profile(p.id, force_run=True)
+
+    assert ok is True
+    assert scheduled_accounts == [acc2.id, acc1.id]
+
+
+def test_boundary_entry_recovers_via_ensure_entry_state_without_locking_phone(scoped_engine_env):
+    from aoz_desktop.runtime.engine import ProfileRunner
+    from entry_recovery import EntryState
+
+    env = scoped_engine_env
+    ph = env["phone_with_accounts"][0]
+    acc = env["p_service"].list_accounts_for_profile(ph.id)[0]
+    script = env["s_service"].list_scripts()[0]
+
+    runner = ProfileRunner(
+        profile_id=ph.id,
+        profile_service=env["p_service"],
+        script_service=env["s_service"],
+        scheduler=env["scheduler"],
+        device_adapter_factory=lambda _: MagicMock(),
+    )
+    runner._device_adapter = MagicMock()
+
+    mock_res = MagicMock(success=True, status="COMPLETED", result_type="SUCCESS", summary="OK", error_code="", next_wake_at=None)
+    with patch("entry_recovery.EntryRecovery") as MockRecovery, \
+         patch("aoz_desktop.runtime.engine.UnifiedTaskAdapter") as MockAdapter:
+        rec = MockRecovery.return_value
+        rec.capture_screenshot.return_value = MagicMock()
+        rec.detect_state.side_effect = [(EntryState.UNKNOWN, 0.0), (EntryState.MAIN_CITY, 0.02)]
+        rec.is_modal_container_confirmed.return_value = (False, "none")
+        rec.safe_return_to_target.return_value = (False, EntryState.UNKNOWN, "MAX_STEPS_EXCEEDED")
+        rec.ensure_entry_state.return_value = (True, EntryState.MAIN_CITY)
+        MockAdapter.return_value.execute.return_value = mock_res
+
+        ok = runner._execute_single_task_with_recovery(ph, acc.id, script.id, 0, "quest_task")
+
+    assert ok is True
+    assert ph.status != "BLOCKED"
+    rec.ensure_entry_state.assert_called_once()
+    MockAdapter.return_value.execute.assert_called_once()
+
+
+def test_safe_skip_and_retry_recovery_use_max_steps_8(scoped_engine_env):
+    from aoz_desktop.runtime.engine import ProfileRunner
+    from entry_recovery import EntryState
+
+    env = scoped_engine_env
+    ph = env["phone_with_accounts"][0]
+    acc = env["p_service"].list_accounts_for_profile(ph.id)[0]
+    script = env["s_service"].list_scripts()[0]
+
+    runner = ProfileRunner(
+        profile_id=ph.id,
+        profile_service=env["p_service"],
+        script_service=env["s_service"],
+        scheduler=env["scheduler"],
+        device_adapter_factory=lambda _: MagicMock(),
+    )
+    runner._device_adapter = MagicMock()
+
+    fail_res = MagicMock(success=False, status="FAILED", result_type="FAILED", summary="Nested popup", error_code="ERR", next_wake_at=None)
+    with patch("entry_recovery.EntryRecovery") as MockRecovery, \
+         patch("aoz_desktop.runtime.engine.UnifiedTaskAdapter") as MockAdapter, \
+         patch("time.sleep"):
+        rec = MockRecovery.return_value
+        rec.capture_screenshot.return_value = MagicMock()
+        # Attempt 1 entry OK (MAIN_CITY), Retry 1 entry UNKNOWN -> recovers with max_steps=8, Retry 1 still fails -> safe_skip with max_steps=8
+        rec.detect_state.side_effect = [
+            (EntryState.MAIN_CITY, 0.99),
+            (EntryState.UNKNOWN, 0.0),
+        ]
+        rec.is_modal_container_confirmed.return_value = (False, "none")
+        rec.safe_return_to_target.return_value = (True, EntryState.MAIN_CITY, "REACHED_TARGET")
+        MockAdapter.return_value.execute.return_value = fail_res
+
+        ok = runner._execute_single_task_with_recovery(ph, acc.id, script.id, 0, "building_upgrade_task")
+
+    assert ok is False
+    assert ph.status != "BLOCKED"
+    assert rec.safe_return_to_target.call_count == 2
+    for call in rec.safe_return_to_target.call_args_list:
+        assert call.kwargs["max_steps"] == 8
+
+
+def test_gather_task_receives_existing_gather_due_at_without_mutating_saved_config(scoped_engine_env):
+    from aoz_desktop.runtime.engine import ProfileRunner
+    from entry_recovery import EntryState
+
+    env = scoped_engine_env
+    ph = env["phone_with_accounts"][0]
+    acc = env["p_service"].list_accounts_for_profile(ph.id)[0]
+    script = env["s_service"].list_scripts()[0]
+    existing_due = time.time() + 3600.0
+    env["scheduler"].record_gather_wake(ph.id, acc.id, script.id, 0, existing_due)
+
+    runner = ProfileRunner(
+        profile_id=ph.id,
+        profile_service=env["p_service"],
+        script_service=env["s_service"],
+        scheduler=env["scheduler"],
+        device_adapter_factory=lambda _: MagicMock(),
+    )
+    runner._device_adapter = MagicMock()
+
+    ok_res = MagicMock(success=True, status="COMPLETED", result_type="QUEUE_FULL", summary="ok", error_code=None, next_wake_at=existing_due, telemetry={}, elapsed_seconds=0.1)
+    with patch("entry_recovery.EntryRecovery") as MockRecovery, \
+         patch("aoz_desktop.runtime.engine.UnifiedTaskAdapter") as MockAdapter:
+        rec = MockRecovery.return_value
+        rec.capture_screenshot.return_value = MagicMock()
+        rec.detect_state.return_value = (EntryState.WORLD_MAP_READY, 0.99)
+        rec.is_modal_container_confirmed.return_value = (False, "none")
+        MockAdapter.return_value.execute.return_value = ok_res
+
+        ok = runner._execute_single_task_with_recovery(ph, acc.id, script.id, 0, "gather_task")
+
+    assert ok is True
+    passed_cfg = MockAdapter.return_value.execute.call_args[0][0]
+    assert passed_cfg["_existing_gather_due_at"] == pytest.approx(existing_due)
+    saved_cfg = env["s_service"].get_effective_task_config(acc.id, script.id, "gather_task", profile_id=ph.id)
+    assert "_existing_gather_due_at" not in saved_cfg
+
+
+def test_execute_script_ignores_building_wake_from_run_2_onwards(scoped_engine_env):
+    from aoz_desktop.runtime.engine import ProfileRunner
+
+    env = scoped_engine_env
+    ph = env["phone_with_accounts"][0]
+    acc = env["p_service"].list_accounts_for_profile(ph.id)[0]
+    script = env["s_service"].create_script("Auto Gather Script")
+    env["s_service"].append_task_to_script(script.id, "gather_task")
+    env["s_service"].set_account_script_toggle(acc.id, script.id, enabled=True)
+
+    runner = ProfileRunner(
+        profile_id=ph.id,
+        profile_service=env["p_service"],
+        script_service=env["s_service"],
+        scheduler=env["scheduler"],
+        device_adapter_factory=lambda _: MagicMock(),
+    )
+    runner._device_adapter = MagicMock()
+    runner._current_account_id = acc.id
+
+    with patch.object(runner, "_switch_to_account_if_needed", return_value=True), \
+         patch.object(runner, "_execute_single_task_with_recovery", return_value=True), \
+         patch.object(env["scheduler"], "requeue_after_completion") as mock_requeue:
+        runner._execute_script_pipeline(ph, acc.id, script.id, 0)
+        runner._execute_script_pipeline(ph, acc.id, script.id, 0)
+
+    assert mock_requeue.call_count == 2
+    assert mock_requeue.call_args_list[0].kwargs["ignore_building_wake"] is False
+    assert mock_requeue.call_args_list[1].kwargs["ignore_building_wake"] is True
+

@@ -1151,6 +1151,147 @@ class TestSafeTaskLevelEscFallback(unittest.TestCase):
         self.recovery.dismiss_all_popups(max_attempts=1)
         self.recovery.press_esc.assert_not_called()
 
+    def test_safe_return_to_target_dismisses_exit_game_modal_via_khong(self):
+        img_exit = np.full((652, 400, 3), 120, dtype=np.uint8)
+        img_city = np.full((652, 400, 3), 120, dtype=np.uint8)
+        self.recovery.capture_screenshot = MagicMock(side_effect=[img_exit, img_city])
+        self.recovery.detect_state = MagicMock(
+            side_effect=[(EntryState.UNKNOWN, 1.0), (EntryState.MAIN_CITY, 0.02)]
+        )
+        self.recovery._is_protected_state = MagicMock(return_value=(True, "EXIT_GAME_MODAL"))
+        self.recovery.handle_exit_game_modal = MagicMock(side_effect=[True, False])
+        self.recovery.is_modal_container_confirmed = MagicMock(return_value=(False, "NO_MODAL_DETECTED"))
+
+        ok, state, reason = self.recovery.safe_return_to_target(
+            target_state=EntryState.MAIN_CITY,
+            max_steps=3,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(state, EntryState.MAIN_CITY)
+        self.assertEqual(reason, "REACHED_TARGET")
+        self.recovery.handle_exit_game_modal.assert_any_call(img_exit)
+
+    def test_safe_return_to_target_dismisses_modal_overlay_on_main_city(self):
+        img_modal = np.full((652, 400, 3), 120, dtype=np.uint8)
+        img_clean = np.full((652, 400, 3), 120, dtype=np.uint8)
+        self.recovery.capture_screenshot = MagicMock(side_effect=[img_modal, img_clean])
+        self.recovery.detect_state = MagicMock(
+            side_effect=[(EntryState.MAIN_CITY, 0.02), (EntryState.MAIN_CITY, 0.02)]
+        )
+        self.recovery.handle_exit_game_modal = MagicMock(return_value=False)
+        self.recovery.handle_event_takeover_banner = MagicMock(return_value=False)
+        self.recovery.handle_account_registration_modal = MagicMock(return_value=False)
+        self.recovery.handle_login_reward_or_modal = MagicMock(side_effect=[True, False])
+        self.recovery.is_modal_container_confirmed = MagicMock(return_value=(False, "NO_MODAL_DETECTED"))
+
+        ok, state, reason = self.recovery.safe_return_to_target(
+            target_state=EntryState.MAIN_CITY,
+            max_steps=3,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(state, EntryState.MAIN_CITY)
+        self.assertEqual(reason, "REACHED_TARGET")
+        self.recovery.handle_login_reward_or_modal.assert_any_call(img_modal, allow_esc=True)
+
+    def test_protected_patterns_excludes_formation_confirm_overwrite_and_rejects_fuzzy_match(self):
+        """frame_formation_confirm_overwrite.png is excluded and ~0.10 fuzzy matches do not trigger."""
+        self.assertNotIn("frame_formation_confirm_overwrite.png", self.recovery.protected_patterns)
+
+        # Build a non-trivial synthetic pattern and embed a ~0.10 SQDIFF_NORMED noisy copy
+        pat = np.zeros((40, 80, 3), dtype=np.uint8)
+        pat[:, :40] = (40, 180, 40)
+        pat[:, 40:] = (200, 220, 200)
+        pat[10:30, 20:60] = (20, 90, 240)
+        self.recovery.protected_patterns = {"btn_confirm_overwrite.png": pat}
+
+        sc = np.full((652, 400, 3), 120, dtype=np.uint8)
+        noisy = pat.astype(np.int16)
+        noisy[::2, ::2] += 80
+        noisy[1::2, 1::2] -= 60
+        sc[300:340, 160:240] = np.clip(noisy, 0, 255).astype(np.uint8)
+
+        score = float(cv2.matchTemplate(sc, pat, cv2.TM_SQDIFF_NORMED).min())
+        self.assertGreater(score, 0.05)
+        self.assertLessEqual(score, 0.15)
+        self.assertFalse(self.recovery.is_purchase_or_resource_confirm(sc))
+
+    def test_purchase_or_resource_confirm_exact_match_and_safe_close_x_dismissal(self):
+        """Exact protected pattern triggers PURCHASE_OR_RESOURCE_CONFIRM and Close-X dismisses safely."""
+        pat = self.recovery.protected_patterns.get("btn_confirm_overwrite.png")
+        if pat is None:
+            pat = self.recovery.protected_patterns.get("frame_resource_popup_confirm.png")
+        if pat is None:
+            pat = np.zeros((40, 80, 3), dtype=np.uint8)
+            pat[:, :40] = (40, 180, 40)
+            pat[:, 40:] = (200, 220, 200)
+            self.recovery.protected_patterns["btn_confirm_overwrite.png"] = pat
+
+        ph, pw = pat.shape[:2]
+        sc_confirm = np.full((652, 400, 3), 100, dtype=np.uint8)
+        sc_confirm[300:300 + ph, 160:160 + pw] = pat
+        sc_city = np.full((652, 400, 3), 150, dtype=np.uint8)
+
+        self.assertTrue(self.recovery.is_purchase_or_resource_confirm(sc_confirm))
+
+        # 1) safe_return_to_target with Close-X present -> clicks Close-X, no ESC, reaches target
+        self.adapter.clicks.clear()
+        self.adapter.keyevents.clear()
+        self.recovery.capture_screenshot = MagicMock(side_effect=[sc_confirm, sc_city])
+        self.recovery.detect_state = MagicMock(
+            side_effect=[(EntryState.UNKNOWN, 1.0), (EntryState.MAIN_CITY, 0.02)]
+        )
+        self.recovery.handle_exit_game_modal = MagicMock(return_value=False)
+        self.recovery.handle_event_takeover_banner = MagicMock(return_value=False)
+        self.recovery.handle_account_registration_modal = MagicMock(return_value=False)
+        self.recovery.handle_login_reward_or_modal = MagicMock(return_value=False)
+        self.recovery.is_modal_container_confirmed = MagicMock(return_value=(False, "NO_MODAL_DETECTED"))
+        self.recovery.find_close_x_button = MagicMock(return_value=(350, 120))
+
+        ok, state, reason = self.recovery.safe_return_to_target(
+            target_state=EntryState.MAIN_CITY,
+            max_steps=3,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(state, EntryState.MAIN_CITY)
+        self.assertEqual(reason, "REACHED_TARGET")
+        self.assertEqual(self.adapter.clicks, [(350, 120)])
+        self.assertEqual(self.adapter.keyevents, [])
+
+        # 2) ensure_entry_state with Close-X present -> clicks Close-X, no ESC, reaches target
+        self.adapter.clicks.clear()
+        self.adapter.keyevents.clear()
+        self.recovery.capture_screenshot = MagicMock(side_effect=[sc_confirm, sc_city])
+        self.recovery.detect_state = MagicMock(
+            side_effect=[(EntryState.UNKNOWN, 1.0), (EntryState.MAIN_CITY, 0.02)]
+        )
+        self.recovery.find_close_x_button = MagicMock(return_value=(350, 120))
+
+        ok, state = self.recovery.ensure_entry_state(
+            target_state=EntryState.MAIN_CITY,
+            max_attempts=3,
+            allow_esc=True,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(state, EntryState.MAIN_CITY)
+        self.assertEqual(self.adapter.clicks, [(350, 120)])
+        self.assertEqual(self.adapter.keyevents, [])
+
+        # 3) safe_return_to_target without Close-X -> suppresses ESC and fails closed
+        self.adapter.clicks.clear()
+        self.adapter.keyevents.clear()
+        self.recovery.capture_screenshot = MagicMock(return_value=sc_confirm)
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
+        self.recovery.find_close_x_button = MagicMock(return_value=None)
+
+        ok, state, reason = self.recovery.safe_return_to_target(
+            target_state=EntryState.MAIN_CITY,
+            max_steps=2,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "PROTECTED_STATE: PURCHASE_OR_RESOURCE_CONFIRM")
+        self.assertEqual(self.adapter.clicks, [])
+        self.assertEqual(self.adapter.keyevents, [])
+
 
 if __name__ == "__main__":
     unittest.main()

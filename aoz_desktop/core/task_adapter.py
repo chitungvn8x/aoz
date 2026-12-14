@@ -234,37 +234,339 @@ class UnifiedTaskAdapter:
             return self._run_adr0005_standard_task(cfg)
 
     def _run_gather_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
-        """Run GatherTask with timing extraction for dynamic wake."""
-        import gather_task as gt_mod
-        from gather_task import GatherTask, GatherConfig, GatherResult
+        """Run GatherTask with unified fleet limit, proactive FleetTracker check, and dynamic wake extraction."""
+        from gather_task import GatherTask, GatherConfig, GatherResult, GameState
+        from fleet_tracker import FleetTracker
+        from gather_scheduler import parse_time_to_seconds, read_march_queue_gather_time
 
+        GATHER_RESOURCE_MAP = {
+            "food": "farmstead",
+            "oil": "oil_field",
+            "iron": "steel_mill",
+            "mineral": "mineral_mine",
+        }
+        raw_res_type = str(cfg.get("resource_type") or "food")
+        mapped_res_type = GATHER_RESOURCE_MAP.get(raw_res_type, raw_res_type)
+
+        raw_fc = cfg.get("fleet_count")
+        fleet_count = int(raw_fc) if raw_fc is not None else 2
+        max_level = int(cfg.get("max_level", 6)) if cfg.get("max_level") is not None else 6
+        target_max_lvl = max(1, min(6, max_level))
+
+        logger.info(
+            "[GatherAdapter] Initializing GatherTask: resource_type='%s' (mapped='%s'), max_level=%d, fleet_count=%d, estimated_time='%s'",
+            raw_res_type, mapped_res_type, target_max_lvl, fleet_count, cfg.get("estimated_gather_time", "")
+        )
+
+        raw_estimated = cfg.get("estimated_gather_time") or cfg.get("estimated_harvest_time") or ""
+        parsed_estimated_sec = None
+        if isinstance(raw_estimated, (int, float)):
+            parsed_estimated_sec = int(raw_estimated) if raw_estimated > 0 else None
+        elif raw_estimated:
+            parsed_estimated_sec = parse_time_to_seconds(str(raw_estimated).strip())
+
+        existing_due = cfg.get("_existing_gather_due_at")
+        has_valid_existing = (
+            isinstance(existing_due, (int, float))
+            and not isinstance(existing_due, bool)
+            and float(existing_due) > (time.time() + 60.0)
+        )
+
+        # Build the task before probing so its state detector/recovery owns the
+        # MAIN_CITY -> WORLD_MAP_READY transition. FleetTracker is valid only on map.
         g_cfg = GatherConfig(
-            resource_type=cfg.get("resource_type", "food"),
-            max_scan_passes=cfg.get("max_scan_passes", 2),
-            min_level=cfg.get("min_level", 1),
-            max_level=cfg.get("max_level", 6),
-            fleet_count=cfg.get("fleet_count", 3),
-            poll_interval=cfg.get("poll_interval", 0.5),
-            transition_timeout=cfg.get("transition_timeout", 10.0),
-            screenshot_dir=cfg.get("screenshot_dir", None),
-            use_preset=cfg.get("use_preset", True),
-            override_preset=cfg.get("override_preset", True),
+            resource_type=mapped_res_type,
+            max_scan_passes=int(cfg.get("max_scan_passes", 2)),
+            min_level=int(cfg.get("min_level", 1)),
+            max_level=target_max_lvl,
+            fleet_count=fleet_count,
+            max_dispatches=fleet_count,
+            poll_interval=float(cfg.get("poll_interval", 0.5)),
+            transition_timeout=float(cfg.get("transition_timeout", 10.0)),
+            screenshot_dir=cfg.get("screenshot_dir"),
+            use_preset=bool(cfg.get("use_preset", True)),
+            override_preset=bool(cfg.get("override_preset", True)),
+            estimated_gather_time=str(raw_estimated) if raw_estimated else "",
         )
         self._task_instance = GatherTask(self.device_adapter, g_cfg)
-        
+
+        # Proactive active fleet check via FleetTracker. Never interpret a Main
+        # City/unknown frame (or a failed tracker probe) as zero active fleets.
+        tracker = FleetTracker()
+        active_fleets: Optional[int] = None
+        sc_probe = None
+        try:
+            sc_probe = self.device_adapter.capture_game_area()
+            probe_state = (
+                self._task_instance._detect_state(sc_probe)
+                if sc_probe is not None and getattr(sc_probe, "size", 0) > 0
+                else GameState.UNKNOWN
+            )
+            if probe_state == GameState.MAIN_CITY:
+                map_ready, _ = self._task_instance._ensure_world_map()
+                if map_ready:
+                    sc_probe = self.device_adapter.capture_game_area()
+                    probe_state = self._task_instance._detect_state(sc_probe)
+            if probe_state == GameState.WORLD_MAP_READY:
+                active_fleets = int(tracker.count_active_fleets(sc_probe))
+        except Exception as e:
+            logger.warning("[GatherAdapter] Fleet probe failed closed: %s", e)
+
+        if active_fleets is None:
+            logger.warning(
+                "[GatherAdapter] Active fleet state is UNKNOWN because WORLD_MAP_READY "
+                "was not confirmed; Gather dispatch is blocked."
+            )
+            return TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=False,
+                status="FAILED",
+                result_type=GatherResult.UNKNOWN_STATE.value,
+                summary="Gather fleet capacity is unknown; WORLD_MAP_READY was not confirmed.",
+                elapsed_seconds=time.time() - self._start_time,
+                next_wake_at=float(existing_due) if has_valid_existing else None,
+                telemetry={
+                    "active_fleets": None,
+                    "fleet_count": fleet_count,
+                    "fleet_probe_state": "UNKNOWN",
+                    "resource_type": mapped_res_type,
+                },
+            )
+
+        # Unified Fleet Limit for Gather:
+        # Strictly never use max(1, available_slots) to force dispatches when slots are 0 or negative.
+        available_dispatches = max(0, fleet_count - active_fleets)
+        if available_dispatches <= 0 or active_fleets >= fleet_count:
+            logger.info(
+                "GatherTask: All %d fleets already active on map (%d detected). Handing off to dynamic schedule.",
+                fleet_count, active_fleets
+            )
+            next_wake_at = None
+            if has_valid_existing:
+                next_wake_at = float(existing_due)
+            else:
+                if sc_probe is not None and getattr(sc_probe, "size", 0) > 0:
+                    actual_sec = read_march_queue_gather_time(sc_probe, default_fallback_seconds=None)
+                    if actual_sec is not None and actual_sec > 0:
+                        next_wake_at = time.time() + actual_sec + 120.0
+                if next_wake_at is None and parsed_estimated_sec is not None and parsed_estimated_sec > 0:
+                    next_wake_at = time.time() + parsed_estimated_sec + 120.0
+
+            return TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=True,
+                status="COMPLETED",
+                result_type="QUEUE_FULL",
+                summary=f"Gather queue full ({active_fleets}/{fleet_count} active fleets on map). Next wake scheduled.",
+                elapsed_seconds=time.time() - self._start_time,
+                next_wake_at=next_wake_at,
+                telemetry={
+                    "active_fleets": active_fleets,
+                    "fleet_count": fleet_count,
+                    "resource_type": mapped_res_type,
+                    "estimated_gather_time": raw_estimated,
+                    "parsed_estimated_seconds": parsed_estimated_sec,
+                },
+            )
+
+        gather_max_disp = available_dispatches
+        g_cfg.max_dispatches = gather_max_disp
+        self._task_instance.active_fleets_at_start = active_fleets
+
+        # Real-time World Map active fleet check before each scan pass:
+        # Enforces concurrent fleet limit on map (never dispatch beyond fleet_count).
+        original_run_scan_pass = self._task_instance._run_single_scan_pass
+        tracker_runtime = FleetTracker()
+
+        def custom_run_single_scan_pass():
+            try:
+                sc_map = self._task_instance._capture_screenshot()
+                if sc_map is not None and getattr(sc_map, "size", 0) > 0:
+                    st_map = self._task_instance._detect_state(sc_map)
+                    if st_map == GameState.WORLD_MAP_READY:
+                        live_active = tracker_runtime.count_active_fleets(sc_map)
+                        logger.info(
+                            "[GatherAdapter] Real-time active fleets on WORLD_MAP_READY: %d/%d",
+                            live_active, fleet_count
+                        )
+                        if live_active >= fleet_count:
+                            logger.info(
+                                "[GatherAdapter] Concurrent fleet limit (%d) reached on map. Exiting with QUEUE_FULL.",
+                                fleet_count
+                            )
+                            return False, GatherResult.QUEUE_FULL
+            except Exception as e:
+                logger.warning("[GatherAdapter] Real-time fleet probe failed closed: %s", e)
+                return False, GatherResult.UNKNOWN_STATE
+
+            return original_run_scan_pass()
+
+        self._task_instance._run_single_scan_pass = custom_run_single_scan_pass
+
+        # Real-time Formation screen ratio adjustment and pre-Set Out limit check:
+        original_click_set_out = self._task_instance._click_set_out
+
+        def custom_click_set_out(screenshot):
+            current_dispatches = getattr(self._task_instance, "successful_dispatches", 0)
+            fc = getattr(self._task_instance.config, "fleet_count", None) or fleet_count
+
+            # Slot check before Set Out: Do not exceed configured concurrent fleet limit
+            if active_fleets + current_dispatches >= fc:
+                logger.warning(
+                    "[GatherAdapter] Pre-Set Out check: active fleets (%d) + session dispatches (%d) >= limit (%d). Aborting Set Out.",
+                    active_fleets, current_dispatches, fc
+                )
+                self._task_instance.last_set_out_abort_result = GatherResult.QUEUE_FULL
+                self._task_instance._press_esc()
+                return False
+
+            effective_fleet_index = active_fleets + current_dispatches + 1
+            is_last_fleet = (effective_fleet_index >= fc) or (current_dispatches + 1 >= gather_max_disp)
+
+            # Native FLOW for final fleet:
+            # When this is the final fleet, ensure GatherTask natively evaluates is_last_fleet=True
+            # so it clicks Set Out directly with 100% remaining troops without selecting Preset 1 (33%)
+            # and without calling apply_formation_ratio(100) or any artificial IME typing.
+            if is_last_fleet and fc > 1 and getattr(self._task_instance.config, "use_preset", True):
+                logger.info(
+                    "[GatherAdapter] Final fleet (effective #%d, session %d/%d, limit %d): using 100%% remaining troops directly (native FLOW)",
+                    effective_fleet_index, current_dispatches + 1, gather_max_disp, fc
+                )
+                self._task_instance.successful_dispatches = fc - 1
+
+            try:
+                res_set_out = original_click_set_out(screenshot)
+            finally:
+                # Always restore exact session dispatch counter
+                self._task_instance.successful_dispatches = current_dispatches
+
+            return res_set_out
+
+        self._task_instance._click_set_out = custom_click_set_out
+
         raw_res = self._task_instance.run()
         elapsed = time.time() - self._start_time
 
-        # Extract dynamic next_wake_at
-        # Travel time + gather duration
+        # Extract dispatched fleets and compute dynamic schedule
+        raw_dispatched = getattr(self._task_instance, "dispatched_fleets", None)
+        dispatched_fleets = []
+        if isinstance(raw_dispatched, list):
+            dispatched_fleets = [f for f in raw_dispatched if isinstance(f, dict)]
+
+        if not dispatched_fleets:
+            last_t = getattr(self._task_instance, "last_travel_time_seconds", None)
+            if isinstance(last_t, (int, float)) and last_t > 0:
+                dispatched_fleets = [{
+                    "fleet_index": 1,
+                    "travel_time": int(last_t),
+                    "dispatch_timestamp": self._start_time,
+                }]
+
         next_wake_at = None
-        travel_sec = getattr(self._task_instance, "last_travel_time_seconds", None)
-        if travel_sec and travel_sec > 0:
-            # Round-trip + estimated gather duration (e.g. 7200s or parsed queue time)
-            gather_duration = 5400.0  # default 1.5h
-            next_wake_at = time.time() + (travel_sec * 2) + gather_duration
+        gather_mode = None
+
+        if dispatched_fleets and raw_res in (GatherResult.QUEUE_FULL, GatherResult.TEST_LIMIT_REACHED):
+            if parsed_estimated_sec is not None and parsed_estimated_sec > 0:
+                # MODE A: User provided estimated harvest time
+                gather_mode = "MODE_A_ESTIMATED"
+                now = time.time()
+                fleet_return_times = []
+                for fleet in dispatched_fleets:
+                    t_disp = fleet.get("dispatch_timestamp", now)
+                    t_travel = fleet.get("travel_time", 60)
+                    t_return = t_disp + (2 * t_travel) + parsed_estimated_sec + 120.0
+                    fleet_return_times.append(t_return)
+                if fleet_return_times:
+                    next_wake_at = max(fleet_return_times)
+                logger.info(
+                    "GatherTask [Mode A]: User estimated time = %ds. Next wake at %s (latest of %d fleets).",
+                    parsed_estimated_sec, str(next_wake_at), len(dispatched_fleets)
+                )
+            else:
+                # MODE B: User left time empty -> Wait for fleets to arrive at mines and read actual gather time
+                gather_mode = "MODE_B_REALTIME"
+                now = time.time()
+                arrival_times = [
+                    f.get("dispatch_timestamp", now) + f.get("travel_time", 60)
+                    for f in dispatched_fleets
+                ]
+                latest_arrival_ts = max(arrival_times) if arrival_times else (now + 60)
+                wait_until_ts = latest_arrival_ts + 5.0  # buffer for arrival animation
+
+                logger.info(
+                    "GatherTask [Mode B]: No estimated time provided. Waiting for all %d fleets to arrive at mines (until %.1f, ~%.1fs)...",
+                    len(dispatched_fleets), wait_until_ts, max(0.0, wait_until_ts - now)
+                )
+
+                wait_poll = 1.0
+                while time.time() < wait_until_ts:
+                    if self._stop_event.is_set() or self._cancel_event.is_set():
+                        logger.info("GatherTask [Mode B]: Stop received during wait for fleet arrival.")
+                        return TaskExecutionResult(
+                            task_key=self.canonical_key,
+                            success=False,
+                            status="CANCELLED",
+                            result_type="CANCELLED",
+                            summary="GatherTask stopped while waiting for fleets to arrive at mines.",
+                            elapsed_seconds=time.time() - self._start_time,
+                        )
+                    time.sleep(wait_poll)
+
+                # Fleets have arrived. Read actual gathering time remaining via OCR
+                sc_map = self.device_adapter.capture_game_area()
+                actual_gather_sec = read_march_queue_gather_time(sc_map, default_fallback_seconds=None)
+
+                # Retry up to 3 times if first read returned None
+                attempts = 0
+                while actual_gather_sec is None and attempts < 3:
+                    if self._stop_event.is_set() or self._cancel_event.is_set():
+                        break
+                    time.sleep(2.0)
+                    sc_map = self.device_adapter.capture_game_area()
+                    actual_gather_sec = read_march_queue_gather_time(sc_map, default_fallback_seconds=None)
+                    attempts += 1
+
+                if actual_gather_sec is not None and actual_gather_sec > 0:
+                    read_time = time.time()
+                    fleet_return_times = []
+                    for fleet in dispatched_fleets:
+                        t_travel = fleet.get("travel_time", 60)
+                        t_return = read_time + actual_gather_sec + t_travel + 120.0
+                        fleet_return_times.append(t_return)
+                    if fleet_return_times:
+                        next_wake_at = max(fleet_return_times)
+                    logger.info(
+                        "GatherTask [Mode B]: Read actual gather time = %ds. Next wake at %s (latest of %d fleets).",
+                        actual_gather_sec, str(next_wake_at), len(dispatched_fleets)
+                    )
+                else:
+                    logger.warning(
+                        "GatherTask [Mode B]: Could not read actual gather time via OCR. No artificial schedule set."
+                    )
+                    next_wake_at = None
+
+        if not dispatched_fleets and raw_res == GatherResult.QUEUE_FULL:
+            if parsed_estimated_sec is not None and parsed_estimated_sec > 0:
+                gather_mode = "MODE_A_ESTIMATED"
+                next_wake_at = time.time() + parsed_estimated_sec + 120.0
+                logger.info(
+                    "GatherTask [Mode A]: Queue full on map. Scheduled next wake at %s based on estimated time %ds.",
+                    str(next_wake_at), parsed_estimated_sec
+                )
 
         success = raw_res in (GatherResult.QUEUE_FULL, GatherResult.TEST_LIMIT_REACHED)
+        if success:
+            new_due_at = next_wake_at
+            if has_valid_existing:
+                next_wake_at = (
+                    min(float(existing_due), float(new_due_at))
+                    if new_due_at is not None
+                    else float(existing_due)
+                )
+            else:
+                next_wake_at = new_due_at
+        elif has_valid_existing and next_wake_at is None:
+            next_wake_at = float(existing_due)
         res_str = raw_res.value if hasattr(raw_res, "value") else str(raw_res)
 
         return TaskExecutionResult(
@@ -275,7 +577,17 @@ class UnifiedTaskAdapter:
             summary=f"Gather completed with result: {res_str}",
             elapsed_seconds=elapsed,
             next_wake_at=next_wake_at,
-            telemetry={"travel_seconds": travel_sec},
+            telemetry={
+                "travel_seconds": getattr(self._task_instance, "last_travel_time_seconds", None),
+                "resource_type": mapped_res_type,
+                "fleet_count": fleet_count,
+                "active_fleets_before": active_fleets,
+                "dispatched_slots": available_dispatches,
+                "gather_mode": gather_mode,
+                "dispatched_fleets": dispatched_fleets,
+                "estimated_gather_time": raw_estimated,
+                "parsed_estimated_seconds": parsed_estimated_sec,
+            },
         )
 
     def _run_monster_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:

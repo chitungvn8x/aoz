@@ -153,6 +153,13 @@ class PriorityScheduler:
         )
 
     @synchronized
+    def get_gather_wake(
+        self, profile_id: str, account_id: str, script_id: str
+    ) -> Optional[float]:
+        """Return the recorded gather wake timestamp for a script, if any."""
+        return self._gather_wakes.get((profile_id, account_id, script_id))
+
+    @synchronized
     def record_building_wake(
         self,
         profile_id: str,
@@ -337,7 +344,8 @@ class PriorityScheduler:
         default_interval_seconds: float = 21600.0,  # 6 hours fallback
         auto_schedule_enabled: bool = True,
         schedule_config: Optional[Dict[str, Any]] = None,
-        source: str = "USER"
+        source: str = "USER",
+        ignore_building_wake: bool = False,
     ):
         """
         After script finishes, schedule next cycle:
@@ -463,6 +471,8 @@ class PriorityScheduler:
             # Preserve both sources. The deadline which triggered this run is now
             # expired, while the other source may still be a valid future wake.
             wake_key = (profile_id, account_id, script_id)
+            if ignore_building_wake:
+                self._building_wakes.pop(wake_key, None)
             effective_next = self._effective_deadline(wake_key)
             if effective_next is not None:
                 effective_source = self._deadline_source(wake_key, effective_next)

@@ -60,12 +60,16 @@ def test_adapter_cancel_and_stop(mock_adapter):
 def test_adapter_gather_dynamic_wake_mock(mock_adapter):
     adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
 
-    with patch("gather_task.GatherTask") as MockGather:
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker:
         mock_instance = MagicMock()
         mock_instance.last_travel_time_seconds = 75  # 75s travel time
-        from gather_task import GatherResult
+        mock_instance.dispatched_fleets = None
+        from gather_task import GatherResult, GameState
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.run.return_value = GatherResult.QUEUE_FULL
         MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 0
 
         res = adapter.execute({"resource_type": "oil_field", "fleet_count": 3, "estimated_gather_time": "01:30:00"})
 
@@ -120,12 +124,16 @@ def test_gather_task_configuration_parity(mock_adapter):
     """Verify UnifiedTaskAdapter propagates full configuration to GatherConfig."""
     adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
 
-    with patch("gather_task.GatherTask") as MockGather:
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker:
         mock_instance = MagicMock()
         mock_instance.last_travel_time_seconds = None
-        from gather_task import GatherResult
+        mock_instance.dispatched_fleets = None
+        from gather_task import GatherResult, GameState
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.run.return_value = GatherResult.QUEUE_FULL
         MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 0
 
         custom_cfg = {
             "resource_type": "steel_mill",
@@ -151,7 +159,7 @@ def test_gather_task_configuration_parity(mock_adapter):
         assert g_cfg.min_level == 2
         assert g_cfg.max_level == 5
         assert g_cfg.fleet_count == 4
-        assert g_cfg.max_dispatches == 0
+        assert g_cfg.max_dispatches == 4
         assert g_cfg.poll_interval == 1.0
         assert g_cfg.transition_timeout == 15.0
         assert g_cfg.screenshot_dir == "debug/custom_gather"
@@ -305,3 +313,225 @@ def test_adr0005_building_upgrade_receives_typed_config():
     assert cfg_obj.target_building == "building_main_hall"
     assert cfg_obj.use_resources is True
     assert cfg_obj.dependency_policy == "AUTO_UPGRADE_DEPENDENCY"
+
+
+@pytest.mark.parametrize(
+    "ui_resource,expected_canonical",
+    [
+        ("food", "farmstead"),
+        ("oil", "oil_field"),
+        ("iron", "steel_mill"),
+        ("mineral", "mineral_mine"),
+        ("farmstead", "farmstead"),
+        ("steel_mill", "steel_mill"),
+    ],
+)
+def test_gather_resource_map_normalizes_ui_values_and_preserves_canonical(
+    mock_adapter, ui_resource, expected_canonical
+):
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker:
+        mock_instance = MagicMock()
+        mock_instance.last_travel_time_seconds = None
+        mock_instance.dispatched_fleets = None
+        from gather_task import GatherResult, GameState
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
+        mock_instance.run.return_value = GatherResult.QUEUE_FULL
+        MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 0
+
+        res = adapter.execute({"resource_type": ui_resource})
+        assert res.success is True
+        g_cfg = MockGather.call_args[0][1]
+        assert g_cfg.resource_type == expected_canonical
+
+
+def test_march_timeout_schema_default_is_600():
+    from aoz_desktop.core.task_registry import GLOBAL_PARAMETER_METADATA, FALLBACK_SCHEMAS
+    assert GLOBAL_PARAMETER_METADATA["march_timeout"]["default"] == 600.0
+    assert FALLBACK_SCHEMAS["monster_task"]["march_timeout"]["default"] == 600.0
+
+
+def test_gather_fleet_tracker_slot_deduction(mock_adapter):
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker:
+        from gather_task import GatherResult, GameState
+        mock_instance = MagicMock()
+        mock_instance.last_travel_time_seconds = None
+        mock_instance.dispatched_fleets = None
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
+        mock_instance.run.return_value = GatherResult.QUEUE_FULL
+        MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 1
+
+        res = adapter.execute({"resource_type": "food", "fleet_count": 3})
+
+        assert res.success is True
+        g_cfg = MockGather.call_args[0][1]
+        assert g_cfg.max_dispatches == 2
+        assert mock_instance.active_fleets_at_start == 1
+        assert res.telemetry["active_fleets_before"] == 1
+        assert res.telemetry["dispatched_slots"] == 2
+
+
+def test_gather_queue_full_early_exit(mock_adapter):
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker:
+        from gather_task import GameState
+        mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
+        MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 3
+
+        res = adapter.execute({"resource_type": "oil", "fleet_count": 3, "estimated_gather_time": "01:00:00"})
+
+        assert res.success is True
+        assert res.result_type == "QUEUE_FULL"
+        mock_instance.run.assert_not_called()
+        assert res.next_wake_at is not None
+        assert res.telemetry["active_fleets"] == 3
+
+
+def test_gather_mode_a_estimated_8h_countdown(mock_adapter):
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker:
+        from gather_task import GatherResult, GameState
+        mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
+        mock_instance.dispatched_fleets = [
+            {"fleet_index": 1, "travel_time": 45, "dispatch_timestamp": 1000.0},
+        ]
+        mock_instance.run.return_value = GatherResult.QUEUE_FULL
+        MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 0
+
+        res = adapter.execute({"resource_type": "food", "fleet_count": 1, "estimated_gather_time": "08:00:00"})
+
+        assert res.success is True
+        assert res.telemetry["gather_mode"] == "MODE_A_ESTIMATED"
+        assert res.telemetry["parsed_estimated_seconds"] == 28800
+        # t_disp (1000.0) + 2 * t_travel (90.0) + 28800 + 120.0 = 30010.0
+        assert res.next_wake_at == pytest.approx(30010.0)
+
+
+def test_gather_mode_b_ocr_countdown(mock_adapter):
+    import time
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker, \
+         patch("gather_scheduler.read_march_queue_gather_time", return_value=1800) as mock_ocr, \
+         patch("time.sleep"):
+        from gather_task import GatherResult, GameState
+        mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
+        mock_instance.dispatched_fleets = [
+            {"fleet_index": 1, "travel_time": 30, "dispatch_timestamp": time.time() - 100.0},
+        ]
+        mock_instance.run.return_value = GatherResult.QUEUE_FULL
+        MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 0
+
+        before = time.time()
+        res = adapter.execute({"resource_type": "food", "fleet_count": 1, "estimated_gather_time": ""})
+        after = time.time()
+
+        assert res.success is True
+        assert res.telemetry["gather_mode"] == "MODE_B_REALTIME"
+        mock_ocr.assert_called_once()
+        # read_time + 1800 + 30 + 120.0
+        assert before + 1950.0 <= res.next_wake_at <= after + 1950.0
+
+
+def test_gather_no_free_slots_reuses_existing_gather_due_at_without_ocr(mock_adapter):
+    import time
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    existing_due = time.time() + 7200.0
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker, \
+         patch("gather_scheduler.read_march_queue_gather_time") as mock_ocr:
+        from gather_task import GameState
+        mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
+        MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 3
+
+        res = adapter.execute({
+            "resource_type": "oil",
+            "fleet_count": 3,
+            "estimated_gather_time": "01:00:00",
+            "_existing_gather_due_at": existing_due,
+        })
+
+        assert res.success is True
+        assert res.result_type == "QUEUE_FULL"
+        mock_instance.run.assert_not_called()
+        mock_ocr.assert_not_called()
+        assert res.next_wake_at == pytest.approx(existing_due)
+
+
+def test_gather_free_slots_takes_min_of_existing_and_new_due_at(mock_adapter):
+    import time
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker:
+        from gather_task import GatherResult, GameState
+        now = time.time()
+        mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
+        mock_instance.dispatched_fleets = [
+            {"fleet_index": 2, "travel_time": 30, "dispatch_timestamp": now},
+        ]
+        mock_instance.run.return_value = GatherResult.QUEUE_FULL
+        MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 1
+
+        # Case A: new_due_at (now + 60 + 1800 + 120 = now + 1980) < existing_due (now + 7200)
+        later_existing = now + 7200.0
+        res_a = adapter.execute({
+            "resource_type": "food",
+            "fleet_count": 2,
+            "estimated_gather_time": "00:30:00",
+            "_existing_gather_due_at": later_existing,
+        })
+        assert res_a.success is True
+        assert res_a.next_wake_at == pytest.approx(now + 1980.0)
+
+        # Case B: existing_due (now + 900) < new_due_at (now + 1980)
+        earlier_existing = now + 900.0
+        res_b = adapter.execute({
+            "resource_type": "food",
+            "fleet_count": 2,
+            "estimated_gather_time": "00:30:00",
+            "_existing_gather_due_at": earlier_existing,
+        })
+        assert res_b.success is True
+        assert res_b.next_wake_at == pytest.approx(earlier_existing)
+
+
+def test_gather_mid_run_failure_preserves_existing_gather_due_at(mock_adapter):
+    import time
+    adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
+    existing_due = time.time() + 7200.0
+    with patch("gather_task.GatherTask") as MockGather, \
+         patch("fleet_tracker.FleetTracker") as MockTracker:
+        from gather_task import GatherResult, GameState
+        mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
+        mock_instance.dispatched_fleets = []
+        mock_instance.last_travel_time_seconds = None
+        mock_instance.run.return_value = GatherResult.TRANSITION_FAILED
+        MockGather.return_value = mock_instance
+        MockTracker.return_value.count_active_fleets.return_value = 1
+
+        res = adapter.execute({
+            "resource_type": "food",
+            "fleet_count": 2,
+            "_existing_gather_due_at": existing_due,
+        })
+
+        assert res.success is False
+        assert res.next_wake_at == pytest.approx(existing_due)

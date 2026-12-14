@@ -242,7 +242,6 @@ class EntryRecovery:
         for sub_d, f_names in [
             ("Shared", ["btn_confirm_overwrite.png"]),
             ("Army", ["frame_resource_popup_confirm.png"]),
-            ("Gather", ["frame_formation_confirm_overwrite.png"]),
         ]:
             s_path = os.path.join(pattern_dir, sub_d)
             if os.path.exists(s_path):
@@ -308,7 +307,7 @@ class EntryRecovery:
                         return True
         return False
 
-    def is_purchase_or_resource_confirm(self, screenshot: Optional[np.ndarray], threshold: float = 0.15) -> bool:
+    def is_purchase_or_resource_confirm(self, screenshot: Optional[np.ndarray], threshold: float = 0.05) -> bool:
         """Check if purchase or resource spending confirmation dialog is present."""
         if screenshot is None or screenshot.size == 0 or screenshot.max() == 0:
             return False
@@ -405,6 +404,9 @@ class EntryRecovery:
                 res = cv2.matchTemplate(sc_roi, pat, cv2.TM_SQDIFF_NORMED)
                 min_val, _, min_loc, _ = cv2.minMaxLoc(res)
                 if min_val < best_score:
+                    matched_patch = sc_roi[min_loc[1]:min_loc[1] + ph, min_loc[0]:min_loc[0] + pw]
+                    if matched_patch.std() < 5.0:
+                        continue
                     cx = x1 + min_loc[0] + pw // 2
                     cy = y1 + min_loc[1] + ph // 2
                     excluded, _ = self.is_in_hud_exclusion_zone(cx, cy, w, h, modal_confirmed=True)
@@ -519,16 +521,47 @@ class EntryRecovery:
                 continue
 
             final_state, _ = self.detect_state(screen)
-            if final_state == target_state:
+
+            # Handle known dismissible modals BEFORE _is_protected_state and BEFORE
+            # accepting target_state (in case a modal overlays MAIN_CITY/WORLD_MAP).
+            # An exit confirmation is never dismissed with another ESC.
+            if self.handle_exit_game_modal(screen):
+                continue
+            if self.handle_event_takeover_banner(screen):
+                continue
+            if self.handle_account_registration_modal(screen):
+                continue
+            if self.handle_login_reward_or_modal(screen, allow_esc=True):
+                continue
+
+            has_modal_overlay = False
+            if screen.size > 0 and screen.max() > 0:
+                try:
+                    is_modal, modal_reason = self.is_modal_container_confirmed(screen)
+                    if is_modal and modal_reason != "EXIT_GAME_MODAL":
+                        has_modal_overlay = True
+                except Exception:
+                    pass
+
+            if final_state == target_state and not has_modal_overlay:
                 return True, target_state, "REACHED_TARGET"
 
             protected, protected_reason = self._is_protected_state(
                 screen, current_state=final_state
             )
             if protected and "CLEAN_ENTRY_STATE" not in protected_reason:
+                if protected_reason == "LOADING_OR_SPLASH":
+                    self.sleep_fn(1.0)
+                    continue
+                if protected_reason == "PURCHASE_OR_RESOURCE_CONFIRM":
+                    close_pos = self.find_close_x_button(screen, threshold=0.12)
+                    if close_pos is not None:
+                        self.click(*close_pos)
+                        self.sleep_fn(0.5)
+                        continue
                 return False, final_state, f"PROTECTED_STATE: {protected_reason}"
 
-            if final_state in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY):
+            if final_state in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY) and not has_modal_overlay:
                 if self.toggle_entry_state(final_state, target_state):
                     reason = (
                         "TOGGLED_TO_WORLD_MAP"
@@ -536,12 +569,6 @@ class EntryRecovery:
                         else "TOGGLED_TO_MAIN_CITY"
                     )
                     return True, target_state, reason
-                continue
-
-            # An exit confirmation is never dismissed with another ESC.
-            if self.handle_exit_game_modal(screen):
-                continue
-            if self.handle_account_registration_modal(screen):
                 continue
 
             overlay_evidence = self.has_overlay_evidence(screen)
@@ -555,14 +582,42 @@ class EntryRecovery:
             fresh = self.capture_screenshot()
             if fresh is None:
                 continue
+
+            if self.handle_exit_game_modal(fresh):
+                continue
+            if self.handle_event_takeover_banner(fresh):
+                continue
+            if self.handle_account_registration_modal(fresh):
+                continue
+            if self.handle_login_reward_or_modal(fresh, allow_esc=True):
+                continue
+
             final_state, _ = self.detect_state(fresh)
-            if final_state == target_state:
+            fresh_modal_overlay = False
+            if fresh.size > 0 and fresh.max() > 0:
+                try:
+                    is_modal, modal_reason = self.is_modal_container_confirmed(fresh)
+                    if is_modal and modal_reason != "EXIT_GAME_MODAL":
+                        fresh_modal_overlay = True
+                except Exception:
+                    pass
+
+            if final_state == target_state and not fresh_modal_overlay:
                 return True, target_state, "REACHED_TARGET"
 
             fresh_protected, fresh_reason = self._is_protected_state(
                 fresh, current_state=final_state
             )
             if fresh_protected and "CLEAN_ENTRY_STATE" not in fresh_reason:
+                if fresh_reason == "LOADING_OR_SPLASH":
+                    self.sleep_fn(1.0)
+                    continue
+                if fresh_reason == "PURCHASE_OR_RESOURCE_CONFIRM":
+                    close_pos = self.find_close_x_button(fresh, threshold=0.12)
+                    if close_pos is not None:
+                        self.click(*close_pos)
+                        self.sleep_fn(0.5)
+                        continue
                 return False, final_state, f"PROTECTED_STATE: {fresh_reason}"
 
             close_pos = self.find_close_x_button(fresh, threshold=0.12)
@@ -1120,6 +1175,8 @@ class EntryRecovery:
             return None
 
         roi = screenshot[y1:y2, x1:x2]
+        if roi.std() < 5.0:
+            return None
         best_score = 1.0
         best_center = None
 
@@ -1137,6 +1194,9 @@ class EntryRecovery:
                 min_val, _, min_loc, _ = cv2.minMaxLoc(res)
 
                 if min_val < best_score:
+                    matched_patch = sc_roi[min_loc[1]:min_loc[1] + ph, min_loc[0]:min_loc[0] + pw]
+                    if matched_patch.std() < 5.0:
+                        continue
                     cx = x1 + min_loc[0] + pw // 2
                     cy = y1 + min_loc[1] + ph // 2
 
@@ -1387,6 +1447,12 @@ class EntryRecovery:
                     self.sleep_fn(1.0)
                     continue
                 elif "PURCHASE" in prot_reason or "RESOURCE" in prot_reason:
+                    close_pos = self.find_close_x_button(screenshot, threshold=0.12)
+                    if close_pos is not None:
+                        print(f"[EntryRecovery] Purchase / Resource confirmation detected ({prot_reason}). Dismissing via Close-X at {close_pos}.")
+                        self.click(*close_pos)
+                        self.sleep_fn(0.5)
+                        continue
                     print(f"[EntryRecovery] Purchase / Resource confirmation detected ({prot_reason}). Generic dismissal suppressed.")
                     self.sleep_fn(1.0)
                     continue
