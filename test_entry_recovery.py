@@ -1292,6 +1292,48 @@ class TestSafeTaskLevelEscFallback(unittest.TestCase):
         self.assertEqual(self.adapter.clicks, [])
         self.assertEqual(self.adapter.keyevents, [])
 
+    def test_safe_return_to_target_recovers_fullscreen_subscreen_without_overlay_evidence(self):
+        """Fullscreen subscreen (UNKNOWN, not protected, has_overlay_evidence=False) uses bounded ESC."""
+        sc_subscreen = np.full((652, 400, 3), 110, dtype=np.uint8)
+        sc_city = np.full((652, 400, 3), 150, dtype=np.uint8)
+
+        self.adapter.clicks.clear()
+        self.adapter.keyevents.clear()
+        self.recovery.capture_screenshot = MagicMock(side_effect=[sc_subscreen, sc_city])
+        self.recovery.detect_state = MagicMock(
+            side_effect=[(EntryState.UNKNOWN, 1.0), (EntryState.MAIN_CITY, 0.02)]
+        )
+        self.recovery._is_protected_state = MagicMock(return_value=(False, "NO_PROTECTED_STATE"))
+        self.recovery.handle_exit_game_modal = MagicMock(return_value=False)
+        self.recovery.handle_event_takeover_banner = MagicMock(return_value=False)
+        self.recovery.handle_account_registration_modal = MagicMock(return_value=False)
+        self.recovery.handle_login_reward_or_modal = MagicMock(return_value=False)
+        self.recovery.is_modal_container_confirmed = MagicMock(return_value=(False, "NO_MODAL_DETECTED"))
+        self.recovery.has_overlay_evidence = MagicMock(return_value=False)
+
+        ok, state, reason = self.recovery.safe_return_to_target(
+            target_state=EntryState.MAIN_CITY,
+            max_steps=3,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(state, EntryState.MAIN_CITY)
+        self.assertEqual(reason, "REACHED_TARGET")
+        self.assertEqual(self.adapter.keyevents, [4])
+
+        # Explicit allow_esc=False in navigation_context still suppresses ESC
+        self.adapter.keyevents.clear()
+        self.recovery.capture_screenshot = MagicMock(return_value=sc_subscreen)
+        self.recovery.detect_state = MagicMock(return_value=(EntryState.UNKNOWN, 1.0))
+        ok2, state2, reason2 = self.recovery.safe_return_to_target(
+            target_state=EntryState.MAIN_CITY,
+            navigation_context={"allow_esc": False},
+            max_steps=2,
+        )
+        self.assertFalse(ok2)
+        self.assertEqual(state2, EntryState.UNKNOWN)
+        self.assertEqual(reason2, "MAX_STEPS_EXCEEDED")
+        self.assertEqual(self.adapter.keyevents, [])
+
 
 if __name__ == "__main__":
     unittest.main()

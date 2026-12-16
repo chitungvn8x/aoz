@@ -571,8 +571,7 @@ class EntryRecovery:
                     return True, target_state, reason
                 continue
 
-            overlay_evidence = self.has_overlay_evidence(screen)
-            if not overlay_evidence:
+            if isinstance(navigation_context, dict) and navigation_context.get("allow_esc") is False:
                 continue
 
             # Safe retraction is attempted once first. If an overlay persists, use

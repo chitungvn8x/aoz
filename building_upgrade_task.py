@@ -306,7 +306,7 @@ class BuildingUpgradeConfig:
     stabilize_delay: float = 0.8
     enforce_zone00_reset_on_entry: bool = True
     force_entry_zone00_reset: bool = False
-    dependency_policy: str = "STOP_AT_DEPENDENCY"
+    dependency_policy: str = "AUTO_UPGRADE_DEPENDENCY"
 
 
 @dataclass
@@ -2710,6 +2710,27 @@ class BuildingUpgradeTask:
             # 2. Queue Guard Check
             self._set_state(BuildingUpgradeState.QUEUE_CHECK)
             self._report_progress("QUEUE_CHECK", "Checking construction queue availability...")
+            if q_status == "UNKNOWN":
+                # Bounded settle retry for transient HUD ambiguity (e.g., right after WORLD_MAP -> MAIN_CITY)
+                for attempt in range(2):
+                    if self._check_cancellation(cancel_token):
+                        self._result = BuildingUpgradeResult.CANCELLED
+                        return self._finalize_run()
+                    self.sleep_fn(1.0)
+                    if self._check_cancellation(cancel_token):
+                        self._result = BuildingUpgradeResult.CANCELLED
+                        return self._finalize_run()
+                    retry_screen = self._capture_screen()
+                    if retry_screen is not None:
+                        screen = retry_screen
+                        q_status, q_match, q_debug = self._detect_queue_status(screen)
+                        if q_status in ("IDLE", "BUSY"):
+                            logger.info(
+                                "[QUEUE_CHECK] Queue status settled to %s on retry %d/2.",
+                                q_status,
+                                attempt + 1,
+                            )
+                            break
             if q_status == "BUSY":
                 # Queue is 1/1 busy -> Safe Stop
                 self._result = BuildingUpgradeResult.QUEUE_BUSY
@@ -3394,9 +3415,6 @@ class BuildingUpgradeTask:
     def _verify_dependency_panel(self, screen: np.ndarray, dep_building_key: Optional[str] = None) -> bool:
         if self._match_landmark(screen, "building_upgrade_panel", threshold=.45) is None:
             return False
-        garage_title = self._match_landmark(screen, "building_garage_panel_title", threshold=.80)
-        if dep_building_key == "building_garage" or garage_title is not None or self._verify_garage_dependency_panel(screen):
-            return self._verify_garage_dependency_panel(screen)
         return any(self._match_landmark(screen, name, threshold=threshold) is not None for name, threshold in (
             ("building_upgrade_confirm", .45), ("building_upgrade_free", .65),
             ("building_requirement_forward", .45), ("building_requirement_city", .45),
@@ -3487,9 +3505,9 @@ class BuildingUpgradeTask:
         self._dependency_navigation["panel_verified"] = (
             "Garage Lv.12 -> Lv.13" if self._verify_garage_dependency_panel(panel) else dep_key
         )
-        self._error = "Dependency panel verified; waiting for user upgrade approval"
-        if str(getattr(self.config, "dependency_policy", "STOP_AT_DEPENDENCY")).upper() == "AUTO_UPGRADE_DEPENDENCY":
+        if str(getattr(self.config, "dependency_policy", "AUTO_UPGRADE_DEPENDENCY")).upper() == "AUTO_UPGRADE_DEPENDENCY":
             return BuildingUpgradeResult.SUCCESS
+        self._error = "Dependency panel verified; waiting for user upgrade approval"
         return BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED
 
     def _resolve_dependencies(self, cancel_token=None, target_key: Optional[str] = None) -> BuildingUpgradeResult:
@@ -3581,7 +3599,7 @@ class BuildingUpgradeTask:
             visited_reqs.add(dep_key)
             self._dependency_chain.append(dep_key)
             if (dep_result is BuildingUpgradeResult.SUCCESS
-                    and str(getattr(self.config, "dependency_policy", "STOP_AT_DEPENDENCY")).upper() == "AUTO_UPGRADE_DEPENDENCY"):
+                    and str(getattr(self.config, "dependency_policy", "AUTO_UPGRADE_DEPENDENCY")).upper() == "AUTO_UPGRADE_DEPENDENCY"):
                 continue
             return dep_result
 

@@ -1766,4 +1766,96 @@ def test_67_queue_busy_help_absent_full_flow(store):
     assert task.status()["help_sent"] is False
 
 
+def test_dependency_panel_accepts_garage_any_level_and_auto_upgrades(store):
+    """Any valid dependency building panel (including Garage at any level) passes and auto-upgrades."""
+    cfg = BuildingUpgradeConfig(target_building=BuildingType.WAREHOUSE.value, max_dependency_depth=3)
+    assert cfg.dependency_policy == "AUTO_UPGRADE_DEPENDENCY"
+
+    adapter = MockDeviceAdapter()
+    task = BuildingUpgradeTask(adapter=adapter, config=cfg, sleep_fn=lambda _: None)
+
+    # Panel has building_upgrade_panel + building_upgrade_confirm, without Lv.12->13 garage crops
+    panel_garage_any_lv = np.zeros((650, 400, 3), dtype=np.uint8)
+    paste_landmark(panel_garage_any_lv, store, "building_upgrade_panel")
+    paste_landmark(panel_garage_any_lv, store, "building_upgrade_confirm")
+    assert task._verify_dependency_panel(panel_garage_any_lv, dep_building_key="building_garage") is True
+
+    # _resolve_dependencies with AUTO_UPGRADE_DEPENDENCY continues past _open_forward_dependency_panel
+    # and returns SUCCESS when the dependency panel has no further fwd/city requirement.
+    canvas_req = np.zeros((650, 400, 3), dtype=np.uint8)
+    paste_landmark(canvas_req, store, "building_upgrade_panel")
+    paste_landmark(canvas_req, store, "building_requirement_forward")
+    adapter.set_frames([canvas_req, panel_garage_any_lv])
+
+    def fake_open_forward(cancel_token=None):
+        task._last_dependency_key = "building_garage"
+        return BuildingUpgradeResult.SUCCESS
+
+    task._open_forward_dependency_panel = fake_open_forward
+    res = task._resolve_dependencies(target_key=BuildingType.WAREHOUSE.value)
+    assert res == BuildingUpgradeResult.SUCCESS
+    assert task._dependency_chain == [BuildingType.WAREHOUSE.value, "building_garage"]
+
+
+def test_queue_check_transient_low_confidence_recovers_to_idle(store):
+    """Transient UNKNOWN/LOW_CONFIDENCE after Main City entry recovers to IDLE on settle retry."""
+    canvas_city_no_queue = np.zeros((650, 400, 3), dtype=np.uint8)
+    paste_landmark(canvas_city_no_queue, store, "main_city_island")
+
+    canvas_city_idle = np.zeros((650, 400, 3), dtype=np.uint8)
+    paste_landmark(canvas_city_idle, store, "main_city_island")
+    paste_landmark(canvas_city_idle, store, "building_queue_idle")
+
+    adapter = MockDeviceAdapter()
+    adapter.set_frames([canvas_city_no_queue, canvas_city_idle, canvas_city_idle, canvas_city_idle])
+
+    sleep_calls = []
+    cfg = BuildingUpgradeConfig(
+        target_building=BuildingType.ALLIANCE_CITY.value,
+        max_scan_passes=1,
+        enforce_zone00_reset_on_entry=False,
+    )
+    task = BuildingUpgradeTask(
+        adapter=adapter,
+        config=cfg,
+        sleep_fn=lambda sec: sleep_calls.append(sec),
+    )
+
+    result = task.run()
+
+    assert result != BuildingUpgradeResult.QUEUE_BUSY
+    assert result != BuildingUpgradeResult.ENTRY_STATE_INVALID
+    assert 1.0 in sleep_calls
+
+
+def test_queue_check_persistent_low_confidence_stops_safely(store):
+    """Persistent UNKNOWN/LOW_CONFIDENCE after bounded settle retries still safe-stops as QUEUE_BUSY."""
+    canvas_city_no_queue = np.zeros((650, 400, 3), dtype=np.uint8)
+    paste_landmark(canvas_city_no_queue, store, "main_city_island")
+
+    adapter = MockDeviceAdapter()
+    adapter.set_frames([canvas_city_no_queue] * 6)
+
+    sleep_calls = []
+    cfg = BuildingUpgradeConfig(
+        target_building=BuildingType.ALLIANCE_CITY.value,
+        max_scan_passes=1,
+        enforce_zone00_reset_on_entry=False,
+    )
+    task = BuildingUpgradeTask(
+        adapter=adapter,
+        config=cfg,
+        sleep_fn=lambda sec: sleep_calls.append(sec),
+    )
+
+    result = task.run()
+
+    assert result == BuildingUpgradeResult.QUEUE_BUSY
+    assert task.status()["error_code"] == "ERR_QUEUE_BUSY"
+    assert "LOW_CONFIDENCE" in (task.status()["error"] or "")
+    assert sleep_calls.count(1.0) == 2
+
+
+
+
 
