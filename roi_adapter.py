@@ -9,8 +9,79 @@ Khi actual_height == baseline_height (LDPlayer 652), cả hai chế độ đều
 trùng khớp 100% với logic nguyên bản của AOZ.
 """
 
+import threading
 from enum import Enum
 from typing import Tuple, Union, Optional
+
+
+# ---------------------------------------------------------------------------
+# Viewport insets (viền đen do Android che camera cutout / thanh điều hướng)
+# ---------------------------------------------------------------------------
+# Giá trị lịch sử đã kiểm chứng live trên S10+ phone07 (1080x2280 -> 400x844,
+# cutout 107 px -> 39 px chuẩn hoá). Dùng làm mặc định khi thread hiện tại
+# chưa đo được viền thực tế, để hành vi cũ giữ nguyên 100%.
+LEGACY_TOP_INSETS = {844: 39}
+
+# Mỗi thiết bị chạy trong thread engine riêng -> lưu theo thread để các máy
+# chạy song song (cùng chiều cao chuẩn hoá, khác cài đặt cutout) không đè nhau.
+_viewport_state = threading.local()
+
+
+def set_viewport_insets(actual_height: int, top: int, bottom: int = 0) -> None:
+    """Ghi nhận viền đen (pixel chuẩn hoá) đo được cho khung cao actual_height."""
+    insets = getattr(_viewport_state, "insets", None)
+    if insets is None:
+        insets = {}
+        _viewport_state.insets = insets
+    insets[int(actual_height)] = (max(0, int(top)), max(0, int(bottom)))
+
+
+def clear_viewport_insets() -> None:
+    """Xoá viền đã đo của thread hiện tại (quay về mặc định lịch sử)."""
+    _viewport_state.insets = {}
+
+
+def get_viewport_insets(actual_height: int) -> Tuple[int, int]:
+    """Trả về (top, bottom) viền đen cho khung cao actual_height.
+
+    Ưu tiên giá trị adapter đã đo trên thread hiện tại; nếu chưa có thì dùng
+    LEGACY_TOP_INSETS (844 -> 39) và bottom = 0 như logic cũ.
+    """
+    insets = getattr(_viewport_state, "insets", None) or {}
+    if int(actual_height) in insets:
+        return insets[int(actual_height)]
+    return (LEGACY_TOP_INSETS.get(int(actual_height), 0), 0)
+
+
+def detect_viewport_insets(
+    image,
+    black_level: int = 8,
+    max_fraction: float = 0.12,
+) -> Optional[Tuple[int, int]]:
+    """Đo số hàng đen tuyệt đối ở mép trên / mép dưới của ảnh screencap.
+
+    Letterbox của Android là màu đen tuyệt đối (0) trong PNG lossless, còn UI
+    game hầu như không có cả một hàng ngang đen tuyệt đối. Trả về None khi kết
+    quả không đáng tin (ảnh đen toàn bộ khi loading, hoặc dải đen dày bất
+    thường do màn hình chuyển cảnh) để caller giữ giá trị cũ.
+    """
+    if image is None or getattr(image, "size", 0) == 0:
+        return None
+    h = image.shape[0]
+    row_max = image.reshape(h, -1).max(axis=1)
+    dark = row_max <= black_level
+    if bool(dark.all()):
+        return None
+    top = 0
+    while top < h and dark[top]:
+        top += 1
+    bottom = 0
+    while bottom < h and dark[h - 1 - bottom]:
+        bottom += 1
+    limit = max_fraction * h
+    if top > limit or bottom > limit:
+        return None
+    return (top, bottom)
 
 
 class AnchorType(Enum):
@@ -192,12 +263,14 @@ def adapt_box_pixel(
     x1_px = quantize(bx1 * actual_width)
     x2_px = quantize(bx2 * actual_width)
 
+    top_inset, bottom_inset = get_viewport_insets(actual_height)
+
     if anchor == AnchorType.BOTTOM:
-        # Khoảng cách từ đáy màn hình chuẩn
+        # Khoảng cách từ đáy màn hình chuẩn (trừ viền đen dưới nếu có)
         bottom_offset1 = baseline_height - quantize(by1 * baseline_height)
         bottom_offset2 = baseline_height - quantize(by2 * baseline_height)
-        y1_px = actual_height - bottom_offset1
-        y2_px = actual_height - bottom_offset2
+        y1_px = actual_height - bottom_inset - bottom_offset1
+        y2_px = actual_height - bottom_inset - bottom_offset2
     elif anchor == AnchorType.CENTER:
         # Neo ở giữa màn hình
         mid_actual = actual_height / 2.0
@@ -207,7 +280,6 @@ def adapt_box_pixel(
         y1_px = int(mid_actual + diff_from_mid1)
         y2_px = int(mid_actual + diff_from_mid2)
     else:  # AnchorType.TOP
-        top_inset = 39 if actual_height == 844 else 0
         y1_px = quantize(by1 * baseline_height) + top_inset
         y2_px = quantize(by2 * baseline_height) + top_inset
 
@@ -245,12 +317,13 @@ def adapt_point_pixel(
 ) -> Tuple[int, int]:
     """Quy d?i di?m baseline pixel sang actual pixel theo AnchorType."""
     x, y = point
+    top_inset, bottom_inset = get_viewport_insets(actual_height)
     if anchor == AnchorType.BOTTOM:
-        shift = actual_height - baseline_height
+        shift = actual_height - bottom_inset - baseline_height
     elif anchor == AnchorType.CENTER:
         shift = int((actual_height - baseline_height) * 0.5)
     else:  # TOP
-        shift = 39 if actual_height == 844 else 0
+        shift = top_inset
     x_px = int(round(x * actual_width / baseline_width)) if baseline_width != actual_width else x
     y_px = y + shift
     return (max(0, min(actual_width - 1, x_px)), max(0, min(actual_height - 1, y_px)))

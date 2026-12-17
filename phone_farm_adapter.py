@@ -12,7 +12,12 @@ import cv2
 import numpy as np
 
 from device_adapter import DeviceAdapter
-from roi_adapter import AnchorType, get_anchor_for_frame
+from roi_adapter import (
+    AnchorType,
+    detect_viewport_insets,
+    get_anchor_for_frame,
+    set_viewport_insets,
+)
 
 
 class PhoneFarmAdapter(DeviceAdapter):
@@ -78,6 +83,11 @@ class PhoneFarmAdapter(DeviceAdapter):
 
         self._last_raw_screenshot: Optional[np.ndarray] = None
         self._last_norm_screenshot: Optional[np.ndarray] = None
+
+        # Vien den (top, bottom) theo pixel chuan hoa, do tu anh screencap.
+        # None = chua do duoc -> roi_adapter dung gia tri lich su (844 -> 39).
+        self.viewport_insets: Optional[Tuple[int, int]] = None
+        self._pending_viewport_insets: Optional[Tuple[int, int]] = None
 
         if not os.path.exists(self.adb_path):
             # Mot so filesystem ao (Xiaowei) tra ve False voi os.path.exists()
@@ -194,7 +204,32 @@ class PhoneFarmAdapter(DeviceAdapter):
 
         norm_bgr = cv2.resize(raw_bgr, (self.target_width, self.norm_height), interpolation=cv2.INTER_AREA)
         self._last_norm_screenshot = norm_bgr
+        self._update_viewport_insets(raw_bgr)
         return norm_bgr
+
+    def _update_viewport_insets(self, raw_bgr: np.ndarray) -> None:
+        """Do vien den tren anh goc va dang ky cho roi_adapter (thread hien tai).
+
+        Lan do dau tien duoc nhan ngay; sau do mot gia tri khac chi duoc nhan khi
+        hai lan chup lien tiep cung ra gia tri do (chong nhieu khi loading /
+        chuyen canh). Anh khong dang tin (den toan bo) thi giu gia tri cu.
+        """
+        detected = detect_viewport_insets(raw_bgr)
+        if detected is not None:
+            measured = (int(detected[0] * self.scale), int(detected[1] * self.scale))
+            if self.viewport_insets is None or measured == self.viewport_insets:
+                if self.viewport_insets is None:
+                    print(f"[PhoneFarmAdapter] Viewport insets {self.serial}: top={measured[0]} bottom={measured[1]} (norm px)")
+                self.viewport_insets = measured
+                self._pending_viewport_insets = None
+            elif measured == self._pending_viewport_insets:
+                print(f"[PhoneFarmAdapter] Viewport insets {self.serial} doi {self.viewport_insets} -> {measured}")
+                self.viewport_insets = measured
+                self._pending_viewport_insets = None
+            else:
+                self._pending_viewport_insets = measured
+        if self.viewport_insets is not None and self.norm_height:
+            set_viewport_insets(self.norm_height, *self.viewport_insets)
 
     def capture_game_area(self) -> np.ndarray:
         """Tuong thich interface Task cu: tra ve anh screenshot chuan hoa."""
