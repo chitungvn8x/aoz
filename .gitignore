@@ -16,3 +16,6 @@ data/
 *.db
 reports/*/*.png
 
+
+# Runtime logs and diagnostic screenshots
+logs/

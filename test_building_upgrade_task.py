@@ -575,8 +575,9 @@ def test_16_help_button_clicked_and_disappears(store):
         canvas_panel,           # 6. Dependency check
         canvas_panel,           # 7. Resource check
         canvas_panel,           # 8. Upgrade confirm
-        canvas_busy_with_help,  # 9. Queue verify (post-esc) & Help match
-        canvas_busy_no_help,    # 10. Post-help check (help disappeared)
+        canvas_busy_with_help,  # 9. Post-confirm frame: game closed the panel itself
+        canvas_busy_with_help,  # 10. Queue verify & Help match
+        canvas_busy_no_help,    # 11. Post-help check (help disappeared)
     ])
 
     task = BuildingUpgradeTask(adapter=adapter, sleep_fn=lambda _: None)
@@ -584,6 +585,9 @@ def test_16_help_button_clicked_and_disappears(store):
 
     assert result == BuildingUpgradeResult.SUCCESS
     assert task.status()["help_sent"] is True
+    # The panel closed by itself after confirm: no ESC may be sent before Help,
+    # otherwise the game opens the exit-game modal instead.
+    assert "escape" not in adapter.keys
 
 
 def test_17_help_button_absent(store):
@@ -1859,3 +1863,148 @@ def test_queue_check_persistent_low_confidence_stops_safely(store):
 
 
 
+
+
+def test_dependency_click_point_grounds_resource_buildings(store):
+    """Farm/Oil Refinery dependency taps use the main-path grounding offset; others tap the target."""
+    task = BuildingUpgradeTask(adapter=MockDeviceAdapter(), sleep_fn=lambda _: None)
+    screen = np.zeros((650, 400, 3), dtype=np.uint8)
+    farm_tmpl = task.store.get_template("building_farm")
+    assert farm_tmpl is not None
+
+    farm = ("building_farm", "building_farm", 0.52, 0.40, 0.90)
+    x, y, source = task._dependency_click_point(screen, (0.50, 0.45, "CYAN_RING"), farm)
+    assert x == pytest.approx(0.52)
+    assert y == pytest.approx(0.40 + int(farm_tmpl.shape[0] * 0.35) / 650.0)
+    assert source == "CYAN_RING+GROUNDED:building_farm"
+
+    hospital = ("building_hospital", "building_hospital", 0.52, 0.40, 0.90)
+    assert task._dependency_click_point(screen, (0.50, 0.45, "CYAN_RING"), hospital) == (0.50, 0.45, "CYAN_RING")
+    assert task._dependency_click_point(screen, (0.50, 0.45, "CENTER_FALLBACK"), None) == (0.50, 0.45, "CENTER_FALLBACK")
+
+
+def test_open_forward_dependency_farm_retry_relocalizes_near_previous_tap(store, tmp_path):
+    """Second hop to a Farm: first tap gives no UP menu (e.g. harvest) and the cyan
+    ring is gone; the retry must re-find the Farm template near the previous tap
+    (grounded) instead of tapping the blind screen centre."""
+    cfg = BuildingUpgradeConfig(target_building=BuildingType.MAIN_HALL.value, screenshot_dir=str(tmp_path))
+    task = BuildingUpgradeTask(adapter=MockDeviceAdapter(), config=cfg, sleep_fn=lambda _: None)
+    task._dependency_depth = 2
+    task._dependency_navigation = {}
+    frame = np.zeros((650, 400, 3), dtype=np.uint8)
+    farm = ("building_farm", "building_farm", 0.52, 0.40, 0.90)
+    state = {"identify_calls": 0, "up_calls": 0, "up_clicked": False}
+    clicks = []
+
+    def fake_identify(screen):
+        state["identify_calls"] += 1
+        if state["identify_calls"] == 1:
+            task._last_dependency_building_match = farm
+            return (0.50, 0.45, "CYAN_RING"), "building_farm"
+        task._last_dependency_building_match = None
+        return None, None
+
+    def fake_locate(screen, tx, ty, max_distance=.20):
+        return farm if max_distance <= .10 and abs(tx - 0.52) < .05 else None
+
+    def fake_up(screen, cand=None, threshold=0.65):
+        state["up_calls"] += 1
+        return None if state["up_calls"] == 1 else (0.6, 0.5, 0.9, "PRIMARY_FULL_TEMPLATE")
+
+    def fake_click(x, y):
+        clicks.append((x, y))
+        if (x, y) == (0.6, 0.5):
+            state["up_clicked"] = True
+        return True
+
+    def fake_match(screen, name, threshold=None, roi_norm=None):
+        if name == "building_upgrade_panel" and state["up_clicked"]:
+            return (0.5, 0.5, 0.9)
+        return None
+
+    task._wait_dependency_camera = lambda cancel_token=None: frame
+    task._capture_screen = lambda: frame
+    task._identify_dependency_target = fake_identify
+    task._locate_known_dependency_building = fake_locate
+    task._match_up_menu = fake_up
+    task._click_norm = fake_click
+    task._match_landmark = fake_match
+    task._verify_dependency_panel = lambda screen, key=None: True
+    task._verify_garage_dependency_panel = lambda screen: False
+
+    res = task._open_forward_dependency_panel()
+
+    assert res == BuildingUpgradeResult.SUCCESS
+    grounded_y = 0.40 + int(task.store.get_template("building_farm").shape[0] * 0.35) / 650.0
+    assert clicks[0] == (pytest.approx(0.52), pytest.approx(grounded_y))
+    assert clicks[1] == (pytest.approx(0.52), pytest.approx(grounded_y))
+    assert (0.5, 0.5) not in clicks
+    assert task._last_dependency_key == "building_farm"
+
+
+def test_open_forward_dependency_failure_does_not_reuse_previous_hop_key(store, tmp_path):
+    """An early failure must not leave the previous hop's key (false DEPENDENCY_LOOP)."""
+    cfg = BuildingUpgradeConfig(target_building=BuildingType.WAREHOUSE.value, screenshot_dir=str(tmp_path))
+    task = BuildingUpgradeTask(adapter=MockDeviceAdapter(), config=cfg, sleep_fn=lambda _: None)
+    task._dependency_depth = 2
+    task._last_dependency_key = "building_hospital"
+    task._wait_dependency_camera = lambda cancel_token=None: None
+
+    res = task._open_forward_dependency_panel()
+
+    assert res == BuildingUpgradeResult.TECHNICAL_FAILURE
+    assert task._last_dependency_key == "dep_hop_3"
+
+
+def _cyan_bgr():
+    return tuple(int(v) for v in cv2.cvtColor(np.uint8([[[100, 220, 240]]]), cv2.COLOR_HSV2BGR)[0, 0])
+
+
+def test_find_focus_rings_accepts_hollow_ring_rejects_solid_glow(store):
+    """The Forward focus ring is a hollow (possibly broken) cyan ellipse; solid cyan glows are not."""
+    task = BuildingUpgradeTask(adapter=MockDeviceAdapter(), sleep_fn=lambda _: None)
+    frame = np.zeros((844, 400, 3), dtype=np.uint8)
+    # Broken hollow ring (two arcs) around (300, 600)
+    cv2.ellipse(frame, (300, 600), (42, 34), 0, 10, 170, _cyan_bgr(), 4)
+    cv2.ellipse(frame, (300, 600), (42, 34), 0, 190, 350, _cyan_bgr(), 4)
+    # Solid glowing blob elsewhere (like a blue tower)
+    cv2.ellipse(frame, (60, 380), (28, 32), 0, 0, 360, _cyan_bgr(), -1)
+
+    rings = task._find_focus_rings(frame)
+    assert len(rings) == 1
+    assert rings[0][0] == pytest.approx(300 / 400, abs=.02)
+    assert rings[0][1] == pytest.approx(600 / 844, abs=.02)
+
+
+def test_dependency_target_uses_ring_tracked_from_camera_pan(store):
+    """Ring gone on the settled frame -> use the pan-time ring mapped through the camera move."""
+    task = BuildingUpgradeTask(adapter=MockDeviceAdapter(), sleep_fn=lambda _: None)
+    pan_frame = np.full((844, 400, 3), 7, dtype=np.uint8)
+    settled = np.zeros((844, 400, 3), dtype=np.uint8)
+    task._dependency_ring_observation = (pan_frame, (0.855, 0.733))
+    calls = []
+
+    def fake_map(src, dst, x, y):
+        calls.append((src is pan_frame, dst is settled, x, y))
+        return (0.484, 0.630)
+
+    task._map_point_between_frames = fake_map
+    assert task._dependency_target(settled) == (0.484, 0.630, "RING_TRACKED")
+    assert calls == [(True, True, 0.855, 0.733)]
+
+
+def test_open_forward_dependency_never_taps_blind_center(store, tmp_path):
+    """Main Hall request, no ring and no template: fail closed without any tap (no CENTER_FALLBACK)."""
+    cfg = BuildingUpgradeConfig(target_building=BuildingType.MAIN_HALL.value, screenshot_dir=str(tmp_path))
+    task = BuildingUpgradeTask(adapter=MockDeviceAdapter(), config=cfg, sleep_fn=lambda _: None)
+    task._dependency_depth = 1
+    task._dependency_navigation = {}
+    frame = np.zeros((844, 400, 3), dtype=np.uint8)
+    clicks = []
+    task._wait_dependency_camera = lambda cancel_token=None: frame
+    task._click_norm = lambda x, y: clicks.append((x, y)) or True
+
+    res = task._open_forward_dependency_panel()
+
+    assert res == BuildingUpgradeResult.TECHNICAL_FAILURE
+    assert clicks == []

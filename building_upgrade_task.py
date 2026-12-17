@@ -1664,14 +1664,17 @@ class BuildingUpgradeTask:
         # template-confirmed panel/resource overlay authorizes retraction.
         screen = getattr(self, "_last_screen", None)
         if not confirmed_overlay and screen is not None and self._is_main_city_screen(screen):
+            # building_upgrade_panel (the "Lap tuc hoan thanh" strip) scores
+            # ~0.52-0.56 on the clean city bottom bar of a 400x844 phone, so it
+            # needs the standard threshold; the others stay lenient.
             retractable = any(
-                self._match_landmark(screen, landmark, threshold=.45) is not None
-                for landmark in (
-                    "building_action_upgrade",
-                    "building_upgrade_panel",
-                    "building_resource_chest_panel",
-                    "building_resource_more",
-                    "building_resource_gold",
+                self._match_landmark(screen, landmark, threshold=threshold) is not None
+                for landmark, threshold in (
+                    ("building_action_upgrade", .45),
+                    ("building_upgrade_panel", self.config.match_threshold),
+                    ("building_resource_chest_panel", .45),
+                    ("building_resource_more", .45),
+                    ("building_resource_gold", .45),
                 )
             )
             modal_active, _ = self._is_modal_active(screen)
@@ -2976,15 +2979,25 @@ class BuildingUpgradeTask:
             # 8. Return to Main City and Verify Queue Transition (0/1 -> 1/1)
             self._set_state(BuildingUpgradeState.VERIFYING_QUEUE)
             self._report_progress("VERIFYING_QUEUE", "Returning to Main City & verifying queue transition...")
-            # Ensure dialog closed
-            self._press_esc()
-            self.sleep_fn(1.0)
+            # The game closes the upgrade panel by itself after a successful
+            # confirm and shows the Alliance Help hand above the building.
+            # Judge on a fresh post-click frame (``_last_screen`` still holds
+            # the pre-click panel) and retract only a panel that is still open;
+            # ESC on the clean city opens the exit-game modal. Standard
+            # threshold: the panel strip scores ~0.53 on a clean 400x844 city.
+            screen_after_confirm = self._capture_screen()
+            if (
+                screen_after_confirm is not None
+                and self._match_landmark(screen_after_confirm, "building_upgrade_panel", roi_norm=self.store.get_ref_box("building_upgrade_panel")) is not None
+            ):
+                self._press_esc(confirmed_overlay=True)
+                self.sleep_fn(1.0)
 
             screen_final = self._capture_screen()
             q_status_post, _, _ = self._detect_queue_status(screen_final)
             panel_closed_cleanly = bool(
                 q_status_post == "IDLE"
-                and self._match_landmark(screen_final, "building_upgrade_panel", threshold=.45) is None
+                and self._match_landmark(screen_final, "building_upgrade_panel", roi_norm=self.store.get_ref_box("building_upgrade_panel")) is None
                 and self._is_main_city_screen(screen_final)
             )
             if q_status_post != "BUSY" and not panel_closed_cleanly:
@@ -3008,8 +3021,11 @@ class BuildingUpgradeTask:
                     if busy_final is not None:
                         q_status_post = "BUSY"
 
-            if q_status_post != "BUSY":
-                # Retry esc and re-check once
+            if q_status_post != "BUSY" and not panel_closed_cleanly:
+                # Retry esc and re-check once. Refresh the frame first so the
+                # Drawer Retraction guard in _press_esc judges the current
+                # screen, not a stale one.
+                self._capture_screen()
                 self._press_esc()
                 self.sleep_fn(1.0)
                 screen_final = self._capture_screen()
@@ -3275,12 +3291,27 @@ class BuildingUpgradeTask:
     def _dependency_target(self, screen):
         """Locate the Forward destination; never return an unverified fixed point.
 
-        Cyan contours are limited to the city viewport and must form a substantial
-        ring. Garage matching covers the scale missed by the normal matcher.
+        Order of evidence:
+        1. Exactly one hollow cyan focus ring on this frame (CYAN_RING).
+        2. The ring seen while the camera was still panning, mapped onto this
+           frame through the camera transform (RING_TRACKED). The game shows the
+           ring only for a few seconds during the pan and does not centre the
+           building, so the settled frame alone is not enough.
+        3. Legacy closed-contour ring inside the central viewport (CYAN_RING).
+        4. Garage template (GARAGE_TEMPLATE).
         """
         if screen is None or screen.size == 0:
             return None
         h, w = screen.shape[:2]
+        focus_rings = self._find_focus_rings(screen)
+        if len(focus_rings) == 1:
+            return (focus_rings[0][0], focus_rings[0][1], "CYAN_RING")
+        observation = getattr(self, "_dependency_ring_observation", None)
+        if not focus_rings and observation is not None:
+            obs_frame, (ox, oy) = observation
+            mapped = self._map_point_between_frames(obs_frame, screen, ox, oy)
+            if mapped is not None:
+                return (mapped[0], mapped[1], "RING_TRACKED")
         x0, y0, x1, y1 = int(.20*w), int(.20*h), int(.80*w), int(.65*h)
         area = screen[y0:y1, x0:x1]
         hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
@@ -3313,33 +3344,169 @@ class BuildingUpgradeTask:
                     best = ((x0+loc[0]+tw/2)/w, (y0+loc[1]+th/2)/h, score)
         return (*best[:2], "GARAGE_TEMPLATE") if best else None
 
+    def _find_focus_rings(self, screen: Optional[np.ndarray]) -> List[Tuple[float, float]]:
+        """Hollow cyan rings (Forward focus / selection highlight) on the city view.
+
+        The ring may be broken into several arcs, so arcs are merged by dilation
+        and accepted only when the elliptical band holds clearly more cyan than
+        a solid glow would (static blue buildings/towers are rejected).
+        Calibrated on S10+ 400x844 frames: focus ring band fill ~0.19 with inner
+        fill ~0.25 (the building inside), glowing tower ~0.04, other cyan props
+        <= 0.14; a solid blob has inner fill ~1.0.
+        """
+        if screen is None or getattr(screen, "size", 0) == 0:
+            return []
+        h, w = screen.shape[:2]
+        y0, y1, x0, x1 = int(.12*h), int(.80*h), int(.04*w), int(.96*w)
+        hsv = cv2.cvtColor(screen[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        raw = cv2.inRange(hsv, (85, 101, 151), (115, 255, 255))
+        merged = cv2.dilate(raw, np.ones((9, 9), np.uint8))
+        contours, _ = cv2.findContours(merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        rings: List[Tuple[float, float]] = []
+        for contour in contours:
+            x, y, cw, ch = cv2.boundingRect(contour)
+            if not (.10*w < cw < .60*w and .04*h < ch < .30*h and .6 < cw/float(ch) < 3.5):
+                continue
+            blob = raw[y:y+ch, x:x+cw]
+            inner = np.zeros_like(blob)
+            cv2.ellipse(inner, (cw//2, ch//2), (max(1, int(cw*.28)), max(1, int(ch*.28))), 0, 0, 360, 255, -1)
+            band = np.zeros_like(blob)
+            cv2.ellipse(band, (cw//2, ch//2), (cw//2, ch//2), 0, 0, 360, 255, -1)
+            band[inner > 0] = 0
+            if not np.any(band) or not np.any(inner):
+                continue
+            band_fill = float((blob[band > 0] > 0).mean())
+            inner_fill = float((blob[inner > 0] > 0).mean())
+            if band_fill >= .15 and inner_fill <= .50 and band_fill >= .6 * inner_fill:
+                rings.append(((x0 + x + cw/2) / w, (y0 + y + ch/2) / h))
+        return rings
+
+    def _map_point_between_frames(
+        self, src: Optional[np.ndarray], dst: Optional[np.ndarray], x: float, y: float
+    ) -> Optional[Tuple[float, float]]:
+        """Map a normalized point from ``src`` to ``dst`` through the camera move.
+
+        ORB features on the city terrain (HUD bands excluded) + RANSAC similarity
+        transform. Fails closed (None) on weak evidence or an implausible zoom.
+        """
+        if src is None or dst is None or src.shape[:2] != dst.shape[:2]:
+            return None
+        h, w = src.shape[:2]
+        mask = np.zeros((h, w), np.uint8)
+        mask[int(.20*h):int(.80*h), int(.08*w):int(.92*w)] = 255
+        try:
+            orb = cv2.ORB_create(3000)
+            ka, da = orb.detectAndCompute(cv2.cvtColor(src, cv2.COLOR_BGR2GRAY), mask)
+            kb, db = orb.detectAndCompute(cv2.cvtColor(dst, cv2.COLOR_BGR2GRAY), mask)
+            if da is None or db is None or len(ka) < 20 or len(kb) < 20:
+                return None
+            pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(da, db, k=2)
+            good = [p[0] for p in pairs if len(p) == 2 and p[0].distance < .75 * p[1].distance]
+            if len(good) < 25:
+                return None
+            pa = np.float32([ka[m.queryIdx].pt for m in good])
+            pb = np.float32([kb[m.trainIdx].pt for m in good])
+            M, inliers = cv2.estimateAffinePartial2D(pa, pb, method=cv2.RANSAC, ransacReprojThreshold=4)
+        except cv2.error as e:
+            logger.debug("[DEPENDENCY] ring tracking failed: %s", e)
+            return None
+        if M is None or inliers is None:
+            return None
+        n_in = int(inliers.sum())
+        scale = float(np.hypot(M[0, 0], M[1, 0]))
+        px, py = M @ np.array([x * w, y * h, 1.0])
+        nx, ny = px / w, py / h
+        logger.info("[DEPENDENCY] ring tracked (%.3f, %.3f) -> (%.3f, %.3f) inliers=%d scale=%.3f",
+                    x, y, nx, ny, n_in, scale)
+        if n_in < 25 or not (.6 <= scale <= 1.6) or not (.03 <= nx <= .97 and .08 <= ny <= .92):
+            return None
+        return float(nx), float(ny)
+
     def _identify_dependency_target(
         self, screen: np.ndarray
     ) -> Tuple[Optional[Tuple[float, float, str]], Optional[str]]:
         """Locate a Forward destination and, where possible, identify its building."""
+        self._last_dependency_building_match = None
         target = self._dependency_target(screen)
         if target is None:
             return None, None
         tx, ty = target[:2]
-        known = (
-            "building_garage", "building_main_hall", "building_city_wall", "building_wall",
-            "building_barracks", "building_hospital", "building_academy", "building_Gold_Mine",
-            "building_farm", "building_depot", "building_embassy",
-        )
         best_key = None
-        best_score = 0.0
-        for key in known:
-            match = self._match_landmark(screen, key, threshold=.55 if key == "building_garage" else .65)
-            if match is None:
-                continue
-            distance = ((match[0] - tx) ** 2 + (match[1] - ty) ** 2) ** .5
-            if distance <= .20 and match[2] > best_score:
-                best_key, best_score = BUILDING_KEY_ALIASES.get(key, key), match[2]
+        building = self._locate_known_dependency_building(screen, tx, ty, max_distance=.20)
+        if building is not None:
+            best_key = building[0]
+            self._last_dependency_building_match = building
         if best_key is None and len(target) >= 3 and target[2] == "GARAGE_TEMPLATE":
             best_key = "building_garage"
         if best_key is None:
             best_key = f"dep_hop_{self._dependency_depth + 1}"
         return target, best_key
+
+    # Buildings whose template is the upper structure while the tap hitbox is
+    # the ground base. Must stay in sync with CandidateBuilding.get_safe_click_point.
+    _GROUNDED_DEPENDENCY_KEYS = ("building_farm", "building_oil_refinery")
+    _KNOWN_DEPENDENCY_TEMPLATES = (
+        "building_garage", "building_main_hall", "building_city_wall", "building_wall",
+        "building_barracks", "building_hospital", "building_academy", "building_Gold_Mine",
+        "building_farm", "building_oil_refinery", "building_depot", "building_embassy",
+    )
+
+    def _locate_known_dependency_building(
+        self, screen: Optional[np.ndarray], tx: float, ty: float, max_distance: float = .20
+    ) -> Optional[Tuple[str, str, float, float, float]]:
+        """Best known building template within ``max_distance`` of (tx, ty) on this frame.
+
+        Returns (canonical_key, template_name, norm_x, norm_y, confidence) or None.
+        """
+        if screen is None or screen.size == 0:
+            return None
+        best = None
+        for name in self._KNOWN_DEPENDENCY_TEMPLATES:
+            match = self._match_landmark(screen, name, threshold=.55 if name == "building_garage" else .65)
+            if match is None:
+                continue
+            distance = ((match[0] - tx) ** 2 + (match[1] - ty) ** 2) ** .5
+            if distance <= max_distance and (best is None or match[2] > best[4]):
+                best = (BUILDING_KEY_ALIASES.get(name, name), name, match[0], match[1], match[2])
+        return best
+
+    def _dependency_click_point(
+        self,
+        screen: Optional[np.ndarray],
+        target: Tuple[Any, ...],
+        building: Optional[Tuple[str, str, float, float, float]],
+    ) -> Tuple[float, float, str]:
+        """Where to tap a dependency building.
+
+        Resource buildings (Farm/Oil Refinery) use the same validated grounding
+        offset as the main scan path (35% of template height below the template
+        centre); every other building keeps the located target point.
+        """
+        tx, ty = float(target[0]), float(target[1])
+        source = str(target[2]) if len(target) >= 3 else "UNKNOWN"
+        if building is None or building[0] not in self._GROUNDED_DEPENDENCY_KEYS or screen is None:
+            return tx, ty, source
+        _, name, mx, my, _ = building
+        h = screen.shape[0]
+        template = self.store.get_template(name)
+        offset_px = int(template.shape[0] * 0.35) if template is not None and template.shape[0] > 0 else 14
+        return float(mx), min(.99, float(my) + offset_px / float(h)), f"{source}+GROUNDED:{building[0]}"
+
+    def _save_dependency_diagnostic(self, tag: str, screen: Optional[np.ndarray]) -> Optional[str]:
+        """Persist a dependency-navigation frame for post-mortem; never raises."""
+        if screen is None or getattr(screen, "size", 0) == 0:
+            return None
+        base = self.config.screenshot_dir or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "logs", "diagnostics", "building_upgrade"
+        )
+        try:
+            os.makedirs(base, exist_ok=True)
+            path = os.path.join(base, f"dependency_{tag}_{int(time.time() * 1000)}.png")
+            if cv2.imwrite(path, screen):
+                return path
+        except Exception as e:
+            logger.debug("Failed to save dependency diagnostic: %s", e)
+        return None
 
     def _wait_dependency_camera(self, cancel_token=None):
         """Poll central terrain for two stable frame pairs, over at least 1.5s.
@@ -3351,12 +3518,21 @@ class BuildingUpgradeTask:
         previous = None
         stable_pairs = 0
         self._dependency_navigation = {"camera_samples": []}
+        # The Forward focus ring is only visible for a few seconds while the
+        # camera pans; remember the last frame that showed exactly one ring.
+        self._dependency_ring_observation = None
         for index in range(11):
             if self._check_cancellation(cancel_token):
                 return None
             screen = self._capture_screen()
             if screen is None or screen.size == 0:
                 return None
+            if self._match_landmark(screen, "building_upgrade_panel") is None:
+                rings = self._find_focus_rings(screen)
+                if len(rings) == 1:
+                    self._dependency_ring_observation = (screen.copy(), rings[0])
+                    logger.info("[DEPENDENCY] focus ring seen at (%.3f, %.3f) in camera sample %d",
+                                rings[0][0], rings[0][1], index)
             h, w = screen.shape[:2]
             crop = screen[int(.20*h):int(.65*h), int(.20*w):int(.80*w)]
             small = cv2.resize(crop, (120, 100))
@@ -3442,31 +3618,62 @@ class BuildingUpgradeTask:
         return int(cv2.countNonZero(red)) >= 120
 
     def _open_forward_dependency_panel(self, cancel_token=None):
-        """Navigation only. Leaves a verified Garage 12->13 panel open for evidence.
+        """Navigation only. Leaves a verified dependency upgrade panel open.
 
         This method has no path to resource guards, upgrade confirmation or Gold.
-        Caller must capture evidence and use Android BACK for cleanup.
+        Every attempt is logged with ``[DEPENDENCY]`` (hop, target source, tap
+        point, identified building, UP score) and failures persist the frames
+        to ``logs/diagnostics/building_upgrade`` for post-mortem.
         """
+        hop = self._dependency_depth
+        # Unique placeholder so an early failure never reuses the previous hop's
+        # key (which the caller would misreport as a dependency cycle).
+        self._last_dependency_key = f"dep_hop_{hop + 1}"
+        diagnostics: List[Tuple[str, Optional[np.ndarray]]] = []
+
         def fail(message):
             self._error = message
+            observation = getattr(self, "_dependency_ring_observation", None)
+            if observation is not None:
+                diagnostics.append(("ring_seen", observation[0]))
+            saved = [p for p in (self._save_dependency_diagnostic(f"hop{hop}_{tag}", img) for tag, img in diagnostics) if p]
+            logger.warning("[DEPENDENCY] hop=%d FAILED: %s; diagnostics=%s", hop, message, saved or "none")
             return BuildingUpgradeResult.TECHNICAL_FAILURE
+
+        def locate(frame, previous_point=None):
+            """Target + building identity on ``frame``.
+
+            Never taps a blind fixed point (the camera does not centre the
+            focused building, so the screen centre is often a different
+            building). On retry, a known building template near the previous
+            evidence-based tap is accepted; otherwise fail closed.
+            """
+            found, key = self._identify_dependency_target(frame)
+            building = getattr(self, "_last_dependency_building_match", None)
+            if found is not None:
+                return found, key, building
+            if previous_point is not None:
+                building = self._locate_known_dependency_building(
+                    frame, previous_point[0], previous_point[1], max_distance=.10
+                )
+                if building is not None:
+                    return (building[2], building[3], "KNOWN_TEMPLATE_NEAR_PREVIOUS"), building[0], building
+            return None, None, None
 
         screen = self._wait_dependency_camera(cancel_token)
         if self._check_cancellation(cancel_token):
             return BuildingUpgradeResult.CANCELLED
         if screen is None:
+            diagnostics.append(("camera_unsettled", getattr(self, "_last_screen", None)))
             return fail("Forward camera did not settle")
-        target, dep_key = self._identify_dependency_target(screen)
-        requested_target = BUILDING_KEY_ALIASES.get(self.config.target_building, self.config.target_building)
+        diagnostics.append(("settled", screen))
+        target, dep_key, building = locate(screen)
         if target is None:
-            if requested_target in ("building_main_hall", "building_city_wall"):
-                target = (0.5, 0.5, "CENTER_FALLBACK")
-                dep_key = f"dep_hop_{self._dependency_depth + 1}"
-            else:
-                return fail("No verified highlighted building or Garage template")
+            return fail("No focus ring (live or tracked) or Garage template; refusing a blind tap")
         self._last_dependency_key = dep_key
         self._dependency_navigation["target"] = target
         up = None
+        click_point = None
         for attempt in range(2):
             if self._check_cancellation(cancel_token):
                 return BuildingUpgradeResult.CANCELLED
@@ -3474,21 +3681,37 @@ class BuildingUpgradeTask:
                 # Re-localize on the current frame, never retry stale coordinates.
                 if self._match_landmark(screen, "building_upgrade_panel") is not None:
                     return fail("Unexpected panel before dependency selection retry")
-                target, dep_key = self._identify_dependency_target(screen)
+                target, dep_key, building = locate(screen, previous_point=click_point[:2])
                 if target is None:
-                    if requested_target in ("building_main_hall", "building_city_wall"):
-                        target = (0.5, 0.5, "CENTER_FALLBACK")
-                        dep_key = f"dep_hop_{self._dependency_depth + 1}"
-                    else:
-                        return fail("Dependency target lost before retry")
+                    return fail("Dependency target lost before retry")
                 self._last_dependency_key = dep_key
-            if not self._click_norm(target[0], target[1]):
+            click_point = self._dependency_click_point(screen, target, building)
+            logger.info(
+                "[DEPENDENCY] hop=%d attempt=%d/2 source=%s target=(%.3f, %.3f) tap=(%.3f, %.3f) key=%s building=%s",
+                hop, attempt + 1, click_point[2], float(target[0]), float(target[1]),
+                click_point[0], click_point[1], dep_key,
+                None if building is None else f"{building[1]}@({building[2]:.3f}, {building[3]:.3f}) conf={building[4]:.3f}",
+            )
+            pre_click = screen
+            if not self._click_norm(click_point[0], click_point[1]):
                 return fail("Dependency building click failed")
             self.sleep_fn(.8)
             screen = self._capture_screen()
             up = self._match_up_menu(screen)
             if up is not None:
+                logger.info("[DEPENDENCY] hop=%d attempt=%d/2 UP menu verified via %s conf=%.3f", hop, attempt + 1, up[3], up[2])
                 break
+            probe = self._match_landmark(screen, "building_action_upgrade", threshold=-1.0) if screen is not None else None
+            change = None
+            if pre_click is not None and screen is not None and pre_click.shape == screen.shape:
+                change = float(cv2.absdiff(pre_click, screen).mean())
+            logger.info(
+                "[DEPENDENCY] hop=%d attempt=%d/2 UP menu not found (best UP score=%s, frame change=%s)",
+                hop, attempt + 1,
+                "n/a" if probe is None else f"{probe[2]:.3f}",
+                "n/a" if change is None else f"{change:.1f}",
+            )
+            diagnostics.append((f"attempt{attempt + 1}_after_tap", screen))
         if up is None:
             return fail("Dependency radial UP menu not confirmed after two attempts")
         if self._check_cancellation(cancel_token):
@@ -3499,12 +3722,15 @@ class BuildingUpgradeTask:
         self.sleep_fn(1.0)
         panel = self._capture_screen()
         if self._match_landmark(panel, "building_upgrade_panel") is None:
+            diagnostics.append(("panel_missing", panel))
             return fail("Dependency upgrade panel did not open")
         if not self._verify_dependency_panel(panel, dep_key):
+            diagnostics.append(("panel_unverified", panel))
             return fail("Dependency panel identity/conditions could not be verified")
         self._dependency_navigation["panel_verified"] = (
             "Garage Lv.12 -> Lv.13" if self._verify_garage_dependency_panel(panel) else dep_key
         )
+        logger.info("[DEPENDENCY] hop=%d panel verified for %s", hop, dep_key)
         if str(getattr(self.config, "dependency_policy", "AUTO_UPGRADE_DEPENDENCY")).upper() == "AUTO_UPGRADE_DEPENDENCY":
             return BuildingUpgradeResult.SUCCESS
         self._error = "Dependency panel verified; waiting for user upgrade approval"
