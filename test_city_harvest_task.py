@@ -611,13 +611,18 @@ class TestCityHarvestTask(unittest.TestCase):
             self.assertIn("message", event)
 
     def test_unsupported_on_device_terminates_cleanly(self):
-        """Verifies clean fail-safe exit when device adapter lacks shake support."""
+        """Forced shake strategy on a device without shake support fails safe.
+
+        (With the default "auto" strategy such devices use tap_bubbles instead,
+        see test_city_harvest_bubbles.py.)
+        """
         class MockPhoneAdapter:
             supports_shake = False
             def click(self, x, y): pass
             def shake(self): return False
 
         phone_adapter = MockPhoneAdapter()
+        self.config.harvest_strategy = "shake"
         emitted = []
         task = CityHarvestTask(
             adapter=phone_adapter,

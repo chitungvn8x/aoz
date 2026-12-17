@@ -307,6 +307,9 @@ class BuildingUpgradeConfig:
     enforce_zone00_reset_on_entry: bool = True
     force_entry_zone00_reset: bool = False
     dependency_policy: str = "AUTO_UPGRADE_DEPENDENCY"
+    # Verify each zone swipe moved the camera and retry from shifted start points
+    # when a world icon swallowed it. None = auto (on for PhoneFarmAdapter).
+    verify_zone_swipes: Optional[bool] = None
 
 
 @dataclass
@@ -453,9 +456,11 @@ class ZoneNavigator:
         landmark_store: LandmarkStore,
         zones_config_path: str = os.path.join("config", "building_zones.json"),
         sleep_fn: Callable[[float], None] = time.sleep,
+        verify_swipes: bool = False,
     ):
         self.adapter = adapter
         self.store = landmark_store
+        self.verify_swipes = bool(verify_swipes)
         if not os.path.isabs(zones_config_path) and not os.path.exists(zones_config_path):
             module_relative = os.path.join(os.path.dirname(os.path.abspath(__file__)), zones_config_path)
             if os.path.exists(module_relative):
@@ -585,18 +590,81 @@ class ZoneNavigator:
             return True
 
         chunks = self.calculate_swipe_chunks(step.direction, step.distance, viewport_w, viewport_h)
+        verify = self.verify_swipes and self._capture_for_verify() is not None
         for i, (start_pt, end_pt) in enumerate(chunks):
+            if verify:
+                self._swipe_with_icon_dodge(step.direction, start_pt, end_pt, viewport_w, viewport_h)
+                continue
             sx, sy = start_pt
             ex, ey = end_pt
-            try:
-                self.adapter.swipe(sx, sy, ex, ey, duration_ms=480)
-            except TypeError:
-                self.adapter.swipe(sx, sy, ex, ey)
+            self._raw_swipe(sx, sy, ex, ey)
             if len(chunks) > 1 and i < len(chunks) - 1:
                 self.sleep_fn(0.5)
 
-        self.sleep_fn(1.2)
+        if not verify:
+            self.sleep_fn(1.2)
         return True
+
+    # A drag whose start point lands on a world icon (motorbike, rifle, resource
+    # bubble...) is swallowed by the game and the camera does not move. Seen live
+    # on Phone 07 (2026-12-17) for the 3rd step of ZONE_06_RESOURCE_B.
+    DRAG_MOVE_THRESHOLD = 8.0
+    DRAG_START_OFFSETS = (-90, 90, -170, 170)
+
+    def _raw_swipe(self, sx: int, sy: int, ex: int, ey: int) -> None:
+        try:
+            self.adapter.swipe(sx, sy, ex, ey, duration_ms=480)
+        except TypeError:
+            self.adapter.swipe(sx, sy, ex, ey)
+
+    def _capture_for_verify(self) -> Optional[np.ndarray]:
+        capture = getattr(self.adapter, "capture_game_area", None)
+        if not callable(capture):
+            return None
+        try:
+            frame = capture()
+        except Exception:
+            return None
+        if not isinstance(frame, np.ndarray) or frame.ndim < 2 or frame.size == 0:
+            return None
+        return frame
+
+    @staticmethod
+    def _map_change(a: np.ndarray, b: np.ndarray) -> float:
+        if a.shape != b.shape:
+            return float("inf")
+        h = a.shape[0]
+        top, bottom = int(h * 0.12), int(h * 0.88)
+        return float(cv2.absdiff(a[top:bottom], b[top:bottom]).mean())
+
+    def _swipe_with_icon_dodge(self, direction, start_pt, end_pt, viewport_w: int, viewport_h: int) -> bool:
+        """Swipe one chunk; if the camera did not move, retry from shifted start points."""
+        before = self._capture_for_verify()
+        (sx, sy), (ex, ey) = start_pt, end_pt
+        horizontal = str(direction).upper() in ("LEFT", "RIGHT")
+        attempts = [(0, 0)] + [((0, o) if horizontal else (o // 2, 0)) for o in self.DRAG_START_OFFSETS]
+        for dx, dy in attempts:
+            if horizontal:
+                ny = min(max(sy + dy, self.SAFE_MARGIN_TOP), viewport_h - self.SAFE_MARGIN_BOTTOM)
+                s, e = (sx, ny), (ex, ny)
+            else:
+                nx = min(max(sx + dx, 40), viewport_w - 40)
+                s, e = (nx, sy), (nx, ey)
+            if (dx or dy) and s == (sx, sy):
+                continue  # clamped back onto the original start point
+            self._raw_swipe(s[0], s[1], e[0], e[1])
+            self.sleep_fn(1.2)
+            after = self._capture_for_verify()
+            if before is None or after is None:
+                return True
+            diff = self._map_change(before, after)
+            if diff >= self.DRAG_MOVE_THRESHOLD:
+                if dx or dy:
+                    logger.info("Swipe %s swallowed; succeeded with start offset (%d,%d)", direction, dx, dy)
+                return True
+            logger.warning("Swipe %s from %s did not move the camera (diff=%.1f)", direction, s, diff)
+        logger.warning("Swipe %s never moved the camera after %d attempts", direction, len(attempts))
+        return False
 
     def navigate_to_zone(self, zone_id: str, viewport_w: int = 400, viewport_h: int = 822) -> bool:
         """
@@ -1273,6 +1341,11 @@ class BuildingUpgradeTask:
             landmark_store=self.store,
             zones_config_path=self.config.zones_config_path,
             sleep_fn=self.sleep_fn,
+            verify_swipes=(
+                self.config.verify_zone_swipes
+                if self.config.verify_zone_swipes is not None
+                else type(self.adapter).__name__ == "PhoneFarmAdapter"
+            ),
         )
         self.scanner = CityScanner(
             adapter=self.adapter,

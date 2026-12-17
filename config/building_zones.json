@@ -207,60 +207,22 @@
       "reference_zone": "MAIN_ZONE",
       "swipe_sequence": [
         {
-          "step": 111,
+          "step": 1,
           "direction": "UP",
           "distance": 150,
-          "swipe_start": [
-            200,
-            476
-          ],
-          "swipe_end": [
-            200,
-            326
-          ],
-          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_111.png"
+          "description": "Keo ban do len tren 150 logical pixels"
         },
         {
-          "step": 112,
+          "step": 2,
           "direction": "LEFT",
           "distance": 180,
-          "swipe_start": [
-            290,
-            401
-          ],
-          "swipe_end": [
-            110,
-            401
-          ],
-          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_112.png"
+          "description": "Keo ban do sang trai 180 logical pixels"
         },
         {
-          "step": 113,
+          "step": 3,
           "direction": "LEFT",
           "distance": 180,
-          "swipe_start": [
-            290,
-            401
-          ],
-          "swipe_end": [
-            110,
-            401
-          ],
-          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_113.png"
-        },
-        {
-          "step": 114,
-          "direction": "LEFT",
-          "distance": 170,
-          "swipe_start": [
-            285,
-            401
-          ],
-          "swipe_end": [
-            115,
-            401
-          ],
-          "capture_path": "zone_calibration_output\\session_20261009_150452\\step_114.png"
+          "description": "Keo ban do sang trai 180 logical pixels"
         }
       ],
       "candidate_buildings": [
@@ -277,10 +239,11 @@
         "logical_height": 822
       },
       "screenshot_paths": [
-        "zone_calibration_output\\session_20261009_150452\\step_114.png"
+        "D:\\AOZ\\aoz_scratch\\harvest_probe\\live_det_02.png"
       ],
-      "notes": "Calibrated via session session_20261009_150452 (optimized=False)",
-      "created_at": "2026-10-09T15:47:43.478056+00:00"
+      "notes": "Re-calibrated live 2026-12-17 on Phone 07 (S10+, 844 viewport): MAIN_ZONE -> UP 150, LEFT 180, LEFT 180 frames the NE oil-well row above the park near the river. Old session_20261009_150452 had an extra LEFT 170 (recorded without a real camera reset) that ended on the locked east map edge. Drags that start on a world icon can be swallowed; CityCamera retries with shifted start rows.",
+      "created_at": "2026-10-09T15:47:43.478056+00:00",
+      "updated_at": "2026-12-17T00:00:00+00:00"
     },
     "ZONE_07_MILITARY": {
       "zone_id": "ZONE_07_MILITARY",

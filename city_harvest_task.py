@@ -2,7 +2,11 @@
 city_harvest_task.py - City Resource Harvest Automation Task for AOZ.
 
 Automates the collection of in-city produced resources (Food, Oil, Steel, Minerals)
-by stabilizing the screen at MAIN_CITY and triggering LDPlayer device shake.
+by stabilizing the screen at MAIN_CITY and then either:
+  - "shake": triggering the LDPlayer device shake (emulators), or
+  - "tap_bubbles": moving the camera to the resource regions and tapping one
+    resource bubble per type (physical phones; one tap collects that type city-wide).
+"auto" (default) picks shake when the adapter supports it, otherwise tap_bubbles.
 
 Adheres to ADR-0005 Programmatic Application Integration Contract:
   - Strongly typed CityHarvestConfig dataclass
@@ -22,6 +26,7 @@ Application-contract facets (additive, fully backward compatible):
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+import logging
 import os
 import subprocess
 import time
@@ -30,6 +35,14 @@ from typing import Callable, List, Optional, Tuple, Dict, Any
 import numpy as np
 
 from entry_recovery import EntryRecovery, EntryState
+from city_harvest_bubbles import (
+    DEFAULT_REGION_ORDER,
+    REGION_ROUTES,
+    BubbleDetector,
+    CityCamera,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class CityHarvestState(Enum):
@@ -38,6 +51,7 @@ class CityHarvestState(Enum):
     MAIN_CITY = "MAIN_CITY"
     STABILIZING_SCREEN = "STABILIZING_SCREEN"
     SHAKING_DEVICE = "SHAKING_DEVICE"
+    HARVESTING_BUBBLES = "HARVESTING_BUBBLES"
     HARVEST_VERIFY = "HARVEST_VERIFY"
     COMPLETE = "COMPLETE"
     FAILED = "FAILED"
@@ -53,6 +67,9 @@ class CityHarvestResult(Enum):
     CANCELLED = "CANCELLED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
     UNSUPPORTED_ON_DEVICE = "UNSUPPORTED_ON_DEVICE"
+    CAMERA_RESET_FAILED = "CAMERA_RESET_FAILED"
+    WORLD_INPUT_STUCK = "WORLD_INPUT_STUCK"
+    BUBBLE_TAP_FAILED = "BUBBLE_TAP_FAILED"
 
 
 class CityHarvestEventType(Enum):
@@ -72,6 +89,9 @@ class CityHarvestErrorCode(Enum):
     ERR_CANCELLED = "ERR-CANCELLED"
     ERR_TECHNICAL_FAILURE = "ERR-TECHNICAL_FAILURE"
     ERR_UNSUPPORTED_ON_DEVICE = "ERR-UNSUPPORTED_ON_DEVICE"
+    ERR_CAMERA_RESET_FAILED = "ERR-CAMERA_RESET_FAILED"
+    ERR_WORLD_INPUT_STUCK = "ERR-WORLD_INPUT_STUCK"
+    ERR_BUBBLE_TAP_FAILED = "ERR-BUBBLE_TAP_FAILED"
 
 
 # Terminal CityHarvestResult -> (error_code, recoverable, recovery_action)
@@ -107,7 +127,24 @@ _RESULT_ERROR_INFO: Dict[CityHarvestResult, Tuple[Optional[str], Optional[bool],
         False,
         "EXECUTE_ON_SUPPORTED_DEVICE",
     ),
+    CityHarvestResult.CAMERA_RESET_FAILED: (
+        CityHarvestErrorCode.ERR_CAMERA_RESET_FAILED.value,
+        True,
+        "RETRY_CAMERA_RESET",
+    ),
+    CityHarvestResult.WORLD_INPUT_STUCK: (
+        CityHarvestErrorCode.ERR_WORLD_INPUT_STUCK.value,
+        True,
+        "RESTART_GAME_AND_RETRY",
+    ),
+    CityHarvestResult.BUBBLE_TAP_FAILED: (
+        CityHarvestErrorCode.ERR_BUBBLE_TAP_FAILED.value,
+        True,
+        "RETRY_HARVEST",
+    ),
 }
+
+HARVEST_STRATEGIES: Tuple[str, ...] = ("auto", "shake", "tap_bubbles")
 
 
 @dataclass
@@ -141,6 +178,14 @@ class CityHarvestConfig:
     timeout_s: float = 30.0
     close_threshold: float = 0.12
     pattern_dir: str = "patterns"
+    # "auto" | "shake" | "tap_bubbles" (auto: shake if supported, else tap_bubbles)
+    harvest_strategy: str = "auto"
+    # tap_bubbles needs camera resets (~20 s each); its effective timeout is
+    # max(timeout_s, bubble_timeout_s) so the legacy 30 s default keeps working.
+    bubble_timeout_s: float = 180.0
+    bubble_regions: Tuple[str, ...] = DEFAULT_REGION_ORDER
+    bubble_match_threshold: float = 0.80
+    post_tap_delay_s: float = 2.5
 
 
 class CityHarvestTask:
@@ -189,6 +234,7 @@ class CityHarvestTask:
         "MAIN_CITY": 30.0,
         "STABILIZING_SCREEN": 50.0,
         "SHAKING_DEVICE": 70.0,
+        "HARVESTING_BUBBLES": 70.0,
         "HARVEST_VERIFY": 90.0,
         "COMPLETE": 100.0,
     }
@@ -204,6 +250,8 @@ class CityHarvestTask:
         on_state_change: Optional[Callable[[CityHarvestState, CityHarvestState], None]] = None,
         on_progress: Optional[Callable[[str, str], None]] = None,
         on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+        camera_reset_fn: Optional[Callable[[], bool]] = None,
+        bubble_detector: Optional[BubbleDetector] = None,
     ):
         self.adapter = adapter
         self.config = config or CityHarvestConfig()
@@ -221,8 +269,15 @@ class CityHarvestTask:
                 sleep_fn=self.sleep_fn,
             )
 
+        # tap_bubbles collaborators (injectable for tests; built lazily otherwise)
+        self._camera_reset_fn = camera_reset_fn
+        self._bubble_detector = bubble_detector
+        self._reset_helper = None
+
         # Internal state tracking
         self._state: CityHarvestState = CityHarvestState.UNKNOWN
+        self._strategy_used: Optional[str] = None
+        self._harvest_report: Dict[str, Any] = {}
         self._result: Optional[CityHarvestResult] = None
         self._is_running: bool = False
         self._cancelled: bool = False
@@ -270,6 +325,27 @@ class CityHarvestTask:
                 "type": "string",
                 "default": "patterns",
                 "description": "Directory containing entry-recovery pattern templates",
+            },
+            "harvest_strategy": {
+                "type": "string",
+                "default": "auto",
+                "enum": list(HARVEST_STRATEGIES),
+                "description": "auto = shake when the device supports it, otherwise tap resource bubbles",
+            },
+            "bubble_timeout_s": {
+                "type": "number",
+                "default": 180.0,
+                "description": "Overall timeout used by the tap_bubbles strategy (camera resets are slow)",
+            },
+            "bubble_match_threshold": {
+                "type": "number",
+                "default": 0.80,
+                "description": "Template match threshold for resource bubbles",
+            },
+            "post_tap_delay_s": {
+                "type": "number",
+                "default": 2.5,
+                "description": "Seconds to wait for the bubble collect animation after a tap",
             },
         }
 
@@ -362,7 +438,10 @@ class CityHarvestTask:
             "elapsed_time": round(
                 (self._end_time - self._start_time) if self._start_time and self._end_time else 0.0, 3
             ),
+            "strategy": self._strategy_used,
         }
+        if self._harvest_report:
+            payload.update(self._harvest_report)
         summary = f"CityHarvest result={result_value}, state={self._state.value}"
         if self._error:
             summary = f"{summary}, error={self._error}"
@@ -480,11 +559,193 @@ class CityHarvestTask:
                 return cancel_token
         return False
 
+    def _effective_timeout_s(self) -> float:
+        if self._strategy_used == "tap_bubbles":
+            return max(self.config.timeout_s, self.config.bubble_timeout_s)
+        return self.config.timeout_s
+
     def _check_timeout(self) -> bool:
-        """Check if execution exceeded configured timeout_s."""
+        """Check if execution exceeded the timeout of the active strategy."""
         if self._start_time is None:
             return False
-        return (time.time() - self._start_time) > self.config.timeout_s
+        return (time.time() - self._start_time) > self._effective_timeout_s()
+
+    def _adapter_supports_shake(self) -> bool:
+        supports_shake = getattr(self.adapter, "supports_shake", None)
+        if supports_shake is None:
+            supports_shake = hasattr(self.adapter, "shake") or hasattr(self.adapter, "press_key_combo")
+        return bool(supports_shake)
+
+    def _resolve_strategy(self) -> str:
+        """Map config.harvest_strategy to the concrete strategy for this device."""
+        strategy = (self.config.harvest_strategy or "auto").strip().lower()
+        if strategy not in HARVEST_STRATEGIES:
+            raise ValueError(f"Unknown harvest_strategy: {self.config.harvest_strategy}")
+        if strategy == "auto":
+            return "shake" if self._adapter_supports_shake() else "tap_bubbles"
+        return strategy
+
+    # -- tap_bubbles strategy ----------------------------------------------
+
+    def _default_camera_reset(self) -> bool:
+        """Canonical MAIN_ZONE reset (World Map -> City toggle with popup handling).
+
+        Reuses BuildingUpgradeTask.reset_to_main_zone(), which is live-verified on
+        Phone Farm; imported lazily to keep the shake path lightweight.
+        """
+        if self._reset_helper is None:
+            from building_upgrade_task import BuildingUpgradeTask, BuildingUpgradeConfig
+
+            self._reset_helper = BuildingUpgradeTask(
+                adapter=self.adapter,
+                config=BuildingUpgradeConfig(target_building="building_farm", use_resources=False),
+                entry_recovery=self.entry_recovery,
+            )
+        ok = bool(self._reset_helper.reset_to_main_zone(timeout=20.0))
+        if not ok:
+            self._error = f"MAIN_ZONE reset failed: {getattr(self._reset_helper, '_error', None)}"
+        return ok
+
+    def _get_bubble_detector(self) -> BubbleDetector:
+        if self._bubble_detector is None:
+            self._bubble_detector = BubbleDetector(
+                template_dir=os.path.join(self.config.pattern_dir, "CityHarvest"),
+                threshold=self.config.bubble_match_threshold,
+            )
+        return self._bubble_detector
+
+    def _capture_game_area(self) -> Optional[np.ndarray]:
+        if hasattr(self.adapter, "capture_game_area"):
+            return self.adapter.capture_game_area()
+        return self.entry_recovery.capture_screenshot()
+
+    def _recover_city_after_tap(self, rtype: str) -> Optional[str]:
+        """Make sure the city view is visible after a bubble tap.
+
+        Returns None when already on MAIN_CITY, the dismissed state name when a
+        popup was closed, or "FAILED:<state>" (with self._error set) otherwise.
+        """
+        st, _ = self.entry_recovery.detect_state(self.entry_recovery.capture_screenshot())
+        if st == EntryState.MAIN_CITY:
+            return None
+        logger.warning("CityHarvest: screen left MAIN_CITY (%s) after tapping %s; dismissing", st, rtype)
+        reached, current = self.entry_recovery.ensure_entry_state(
+            target_state=EntryState.MAIN_CITY, max_attempts=3, allow_esc=True,
+        )
+        if reached and current == EntryState.MAIN_CITY:
+            return getattr(st, "value", str(st))
+        self._error = (
+            f"Tapping the {rtype} bubble left the screen in {st} and it could not be "
+            f"dismissed (now {current})"
+        )
+        return f"FAILED:{current}"
+
+    def _harvest_bubbles(self, cancel_token=None) -> Optional[CityHarvestResult]:
+        """Tap one bubble per resource type across the configured regions.
+
+        Returns None on success (report in self._harvest_report), otherwise the
+        terminal CityHarvestResult.
+        """
+        detector = self._get_bubble_detector()
+        detectable = detector.detectable_types
+        if not detectable:
+            self._error = "No resource bubble templates found (patterns/CityHarvest/bubble_*.png)"
+            return CityHarvestResult.TECHNICAL_FAILURE
+
+        camera = CityCamera(
+            adapter=self.adapter,
+            reset_fn=self._camera_reset_fn or self._default_camera_reset,
+            sleep_fn=self.sleep_fn,
+        )
+        collected: Dict[str, Dict[str, Any]] = {}
+        remaining = list(detectable)
+        regions_visited: List[str] = []
+
+        for region in self.config.bubble_regions:
+            if not remaining:
+                break
+            if region not in REGION_ROUTES:
+                self._error = f"Unknown bubble region: {region}"
+                return CityHarvestResult.TECHNICAL_FAILURE
+            if self._check_cancellation(cancel_token):
+                return CityHarvestResult.CANCELLED
+            if self._check_timeout():
+                self._error = f"Bubble harvest timed out after {self._effective_timeout_s()}s"
+                return CityHarvestResult.TECHNICAL_FAILURE
+
+            self._report_progress("HARVESTING_BUBBLES", f"Moving camera to {region}")
+            ok, failure = camera.go_to_region(region)
+            regions_visited.append(region)
+            if not ok:
+                if failure == "RESET_FAILED":
+                    if not self._error:
+                        self._error = "MAIN_ZONE camera reset failed"
+                    return CityHarvestResult.CAMERA_RESET_FAILED
+                self._error = (
+                    f"Camera did not move while navigating to {region} with any drag start point "
+                    f"(diffs={[round(d, 1) for d in camera.last_diffs[-5:]]}); "
+                    "the game is likely ignoring world input - restart the game"
+                )
+                return CityHarvestResult.WORLD_INPUT_STUCK
+
+            screen = self._capture_game_area()
+            found = detector.detect(screen)
+            self._emit_event(
+                CityHarvestEventType.PROGRESS_UPDATED.value,
+                percentage=self._progress_pct,
+                operation="HARVESTING_BUBBLES",
+                message=f"{region}: bubbles found " + str({k: len(v) for k, v in found.items()}),
+            )
+
+            for rtype in list(remaining):
+                matches = found.get(rtype) or []
+                if not matches:
+                    continue
+                if self._check_cancellation(cancel_token):
+                    return CityHarvestResult.CANCELLED
+                tapped = False
+                for match in matches[:2]:
+                    self._report_progress(
+                        "HARVESTING_BUBBLES",
+                        f"Tapping {rtype} bubble at ({match.x:.0f},{match.y:.0f}) score={match.score:.2f}",
+                    )
+                    self.adapter.click(int(round(match.x)), int(round(match.y)))
+                    self.sleep_fn(self.config.post_tap_delay_s)
+                    # A popup/promo video covering the city hides every bubble, which
+                    # would look like a successful collect: only count on MAIN_CITY.
+                    popup = self._recover_city_after_tap(rtype)
+                    if popup is not None and popup.startswith("FAILED"):
+                        return CityHarvestResult.BUBBLE_TAP_FAILED
+                    after = detector.detect(self._capture_game_area())
+                    left = len(after.get(rtype) or [])
+                    if left < len(matches):
+                        collected[rtype] = {
+                            "region": region,
+                            "bubbles_before": len(matches),
+                            "bubbles_after": left,
+                            "score": round(match.score, 3),
+                            "tap": [int(round(match.x)), int(round(match.y))],
+                        }
+                        if popup:
+                            collected[rtype]["popup_dismissed"] = popup
+                        remaining.remove(rtype)
+                        found = after
+                        tapped = True
+                        break
+                if not tapped:
+                    self._error = f"{rtype} bubble did not disappear after tapping"
+                    return CityHarvestResult.BUBBLE_TAP_FAILED
+
+        self._harvest_report = {
+            "harvested_count": len(collected),
+            "resources_gained": bool(collected),
+            "harvested_types": sorted(collected),
+            "harvest_details": collected,
+            "not_found_types": sorted(remaining),
+            "undetectable_types": sorted(set(("food", "oil", "steel", "mineral")) - set(detectable)),
+            "regions_visited": regions_visited,
+        }
+        return None
 
     def _trigger_shake(self) -> bool:
         """
@@ -535,6 +796,8 @@ class CityHarvestTask:
         self._last_result = None
         self._start_time = time.time()
         self._end_time = None
+        self._strategy_used = None
+        self._harvest_report = {}
         self._ensure_lifecycle_running()
 
         try:
@@ -572,12 +835,9 @@ class CityHarvestTask:
                 self._result = CityHarvestResult.CANCELLED
                 return self._result
 
-            # Check device shake capability (fail-safe gate for physical phones)
-            supports_shake = getattr(self.adapter, "supports_shake", None)
-            if supports_shake is None:
-                supports_shake = hasattr(self.adapter, "shake") or hasattr(self.adapter, "press_key_combo")
-
-            if not supports_shake:
+            # Resolve strategy; forced "shake" keeps the fail-safe gate for physical phones
+            self._strategy_used = self._resolve_strategy()
+            if self._strategy_used == "shake" and not self._adapter_supports_shake():
                 self._set_state(CityHarvestState.FAILED)
                 self._error = "Device does not support shake capability (UNSUPPORTED_ON_DEVICE)"
                 self._result = CityHarvestResult.UNSUPPORTED_ON_DEVICE
@@ -649,6 +909,26 @@ class CityHarvestTask:
                     self._error = "Screen stabilization failed: popup persists or not in MAIN_CITY"
                     self._result = CityHarvestResult.SCREEN_STABILIZATION_FAILED
                     return self._result
+
+            if self._strategy_used == "tap_bubbles":
+                # Step 3 (phones): tap resource bubbles region by region
+                self._set_state(CityHarvestState.HARVESTING_BUBBLES)
+                self._report_progress("HARVESTING_BUBBLES", "Harvesting by tapping resource bubbles")
+                failure = self._harvest_bubbles(cancel_token)
+                if failure is not None:
+                    self._set_state(CityHarvestState.FAILED)
+                    self._result = failure
+                    return self._result
+                self._set_state(CityHarvestState.HARVEST_VERIFY)
+                self._report_progress(
+                    "HARVEST_VERIFY",
+                    f"Harvested types: {self._harvest_report.get('harvested_types')}, "
+                    f"not found: {self._harvest_report.get('not_found_types')}",
+                )
+                self._set_state(CityHarvestState.COMPLETE)
+                self._report_progress("COMPLETE", "City Resource Harvest completed successfully")
+                self._result = CityHarvestResult.SUCCESS
+                return self._result
 
             # Step 3: Trigger Device Shake
             self._set_state(CityHarvestState.SHAKING_DEVICE)
@@ -742,6 +1022,8 @@ class CityHarvestTask:
             "error_code": self._error_code,
             "recoverable": self._recoverable,
             "recovery_action": self._recovery_action,
+            "strategy": self._strategy_used,
+            "harvest_report": dict(self._harvest_report),
         }
 
 
