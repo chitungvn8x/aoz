@@ -19,3 +19,6 @@ reports/*/*.png
 
 # Runtime logs and diagnostic screenshots
 logs/
+
+# Local virtual environment
+.venv/
