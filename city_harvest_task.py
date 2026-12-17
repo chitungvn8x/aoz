@@ -182,7 +182,7 @@ class CityHarvestConfig:
     harvest_strategy: str = "auto"
     # tap_bubbles needs camera resets (~20 s each); its effective timeout is
     # max(timeout_s, bubble_timeout_s) so the legacy 30 s default keeps working.
-    bubble_timeout_s: float = 180.0
+    bubble_timeout_s: float = 300.0
     bubble_regions: Tuple[str, ...] = DEFAULT_REGION_ORDER
     bubble_match_threshold: float = 0.80
     post_tap_delay_s: float = 2.5
@@ -334,7 +334,7 @@ class CityHarvestTask:
             },
             "bubble_timeout_s": {
                 "type": "number",
-                "default": 180.0,
+                "default": 300.0,
                 "description": "Overall timeout used by the tap_bubbles strategy (camera resets are slow)",
             },
             "bubble_match_threshold": {
