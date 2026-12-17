@@ -12,6 +12,12 @@ import cv2
 import numpy as np
 
 from device_adapter import DeviceAdapter
+
+try:  # Timing instrumentation (measurement only); no-op if unavailable.
+    from aoz_desktop.runtime.timing import record as _timing_record
+except Exception:  # pragma: no cover
+    def _timing_record(name, seconds):
+        return None
 from roi_adapter import (
     AnchorType,
     detect_viewport_insets,
@@ -147,15 +153,19 @@ class PhoneFarmAdapter(DeviceAdapter):
         port = self._ensure_connected()
         full_cmd = [self.adb_path, "-P", str(port), "-s", self.serial] + cmd_args
 
+        _t0 = time.perf_counter()
         try:
             res = subprocess.run(full_cmd, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
+            _timing_record("adb_timeout", time.perf_counter() - _t0)
             if retry_on_disconnect:
                 print(f"[PhoneFarmAdapter] Command timed out tren port {port}. Thu rediscover...")
                 self._PORT_CACHE.pop(self.serial, None)
                 self.discover_port()
                 return self._run_adb_cmd(cmd_args, retry_on_disconnect=False, timeout=timeout)
             raise
+
+        _timing_record("screencap_adb" if "screencap" in cmd_args else "adb_cmd", time.perf_counter() - _t0)
 
         # Kiem tra neu loi device not found
         stderr_text = res.stderr.decode("utf-8", errors="ignore")
@@ -181,8 +191,10 @@ class PhoneFarmAdapter(DeviceAdapter):
         if res.returncode != 0 or not res.stdout:
             raise RuntimeError(f"Loi chup screencap tren {self.serial}: {res.stderr.decode('utf-8', errors='ignore')}")
 
+        _t_dec = time.perf_counter()
         img_np = np.frombuffer(res.stdout, np.uint8)
         img_bgr = cv2.imdecode(img_np, cv2.IMREAD_COLOR)
+        _timing_record("png_decode", time.perf_counter() - _t_dec)
         if img_bgr is None:
             raise RuntimeError(f"Khong the decode anh PNG tu screencap (bytes={len(res.stdout)})")
 

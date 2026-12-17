@@ -31,6 +31,7 @@ import numpy as np
 from aoz_desktop.core.models import Profile, FarmAccount
 from aoz_desktop.services.device_discovery_service import DeviceDiscoveryService, _find_ldconsole, _find_adb
 from entry_recovery import EntryRecovery, EntryState
+from aoz_desktop.runtime import timing
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,15 @@ class ProfileStartupOrchestrator:
         self.task_registry = task_registry
         self._active_package: Optional[str] = None
         self._recovery = EntryRecovery(pattern_dir=_PATTERNS_DIR, sleep_fn=self.sleep_fn)
+
+    @staticmethod
+    def _timed_stage(name: str, fn: Callable[..., Any], *args, **kwargs) -> Any:
+        """Run one startup stage and record its duration (measurement only)."""
+        t0 = time.perf_counter()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            timing.record(f"startup_{name}", time.perf_counter() - t0)
 
     def is_task_self_navigating(self, task_key: Optional[str]) -> bool:
         """Check if task manages its own entry contract and self-navigates."""
@@ -956,7 +966,7 @@ class ProfileStartupOrchestrator:
         entry_timeout = timeout_s if timeout_s is not None else 30.0
 
         # 1. LDPlayer / Phone Farm check
-        if not self.ensure_ldplayer_running(profile, timeout_s=ld_timeout):
+        if not self._timed_stage("device_online", self.ensure_ldplayer_running, profile, timeout_s=ld_timeout):
             return StartupResult(
                 success=False,
                 stage="LDPLAYER",
@@ -1007,7 +1017,7 @@ class ProfileStartupOrchestrator:
 
         # 3. Game running check & launch
         serial = getattr(active_adapter, "serial", profile.device_id)
-        if not self.ensure_game_running(active_adapter, serial=serial, timeout_s=game_timeout):
+        if not self._timed_stage("game_running", self.ensure_game_running, active_adapter, serial=serial, timeout_s=game_timeout):
             return StartupResult(
                 success=False,
                 stage="GAME",
@@ -1018,7 +1028,7 @@ class ProfileStartupOrchestrator:
 
         # 4. Wait for game screen readiness
         screen_ready_timeout = timeout_s if timeout_s is not None else getattr(self, "wait_screen_ready_timeout_s", DEFAULT_WAIT_SCREEN_READY_TIMEOUT_S)
-        detected_screen_state, _ = self.wait_for_game_screen_ready(active_adapter, timeout_s=screen_ready_timeout)
+        detected_screen_state, _ = self._timed_stage("screen_ready", self.wait_for_game_screen_ready, active_adapter, timeout_s=screen_ready_timeout)
 
         if detected_screen_state == "CANCELLED":
             return StartupResult(
@@ -1043,7 +1053,7 @@ class ProfileStartupOrchestrator:
             logger.info(
                 "[Startup] Screen state is IN_GAME_OBSTRUCTED; clearing modals to reach MAIN_CITY...",
             )
-            entry_ready = self.ensure_entry_ready(active_adapter, timeout_s=entry_timeout)
+            entry_ready = self._timed_stage("entry_ready", self.ensure_entry_ready, active_adapter, timeout_s=entry_timeout)
             if entry_ready:
                 entry_recovered = True
             else:

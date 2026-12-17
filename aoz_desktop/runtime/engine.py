@@ -24,6 +24,7 @@ from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.services.profile_service import ProfileService
 from aoz_desktop.services.script_service import ScriptService
 from aoz_desktop.runtime.scheduler import PriorityScheduler, synchronized
+from aoz_desktop.runtime import timing
 
 logger = logging.getLogger(__name__)
 
@@ -182,9 +183,11 @@ class ProfileRunner(QObject):
             frame = capture()
             if frame is None:
                 return None
+            _t_scan = time.perf_counter()
             snapshot = scan_resources(screenshot=frame, account_id=account_id,
                                       profile_id=self.profile_id, device_type=profile.device_type,
                                       recovery=self._startup_orchestrator._recovery, timeout_s=6.0)
+            timing.record("resource_scan", time.perf_counter() - _t_scan)
             if snapshot is None:
                 return None
             saved = storage.update_account_resources(account_id, snapshot)
@@ -297,7 +300,9 @@ class ProfileRunner(QObject):
 
         self._is_starting_up = True
         try:
-            startup_res = self._startup_orchestrator.orchestrate_startup(**startup_kwargs)
+            with timing.timed("startup", profile=self.profile_id) as t_extra:
+                startup_res = self._startup_orchestrator.orchestrate_startup(**startup_kwargs)
+                t_extra["result"] = "OK" if getattr(startup_res, "success", False) else f"FAIL:{getattr(startup_res, 'stage', '?')}"
         finally:
             self._is_starting_up = False
 
@@ -371,6 +376,11 @@ class ProfileRunner(QObject):
                 )
                 continue
 
+            timing.log_event(
+                "dispatch_delay", max(0.0, time.time() - due_item.due_timestamp),
+                profile=self.profile_id, account=due_item.account_id,
+                script=due_item.script_id, source=due_item.source,
+            )
             # Execute the scheduled script
             profile.status = "RUNNING"
             self.profile_service.update_profile(profile)
@@ -632,7 +642,10 @@ class ProfileRunner(QObject):
         self._current_task_key = "switch_account"
         self._emit("task_started", self.profile_id, target_account_id, "switch_account")
         try:
-            res = sw_task.run()
+            with timing.timed("switch_account", profile=self.profile_id, account=target_account_id,
+                              from_account=current_active) as t_extra:
+                res = sw_task.run()
+                t_extra["result"] = "OK" if getattr(res, "success", False) else getattr(res, "error_code", "FAIL")
         finally:
             self._current_task_key = None
         self._emit("task_finished", self.profile_id, target_account_id, "switch_account", res.success)
@@ -694,6 +707,13 @@ class ProfileRunner(QObject):
         return True
 
     def _verify_in_game_account_identity(self, profile: Profile, expected_account_id: str) -> str:
+        """Return MATCH, MISMATCH, or UNAVAILABLE from the Player Info dialog (timed)."""
+        with timing.timed("identity_verify", profile=self.profile_id, account=expected_account_id) as t_extra:
+            result = self._verify_in_game_account_identity_impl(profile, expected_account_id)
+            t_extra["result"] = result
+            return result
+
+    def _verify_in_game_account_identity_impl(self, profile: Profile, expected_account_id: str) -> str:
         """Return MATCH, MISMATCH, or UNAVAILABLE from the Player Info dialog."""
         if not self._device_adapter and self.device_adapter_factory:
             try:
@@ -842,7 +862,10 @@ class ProfileRunner(QObject):
 
     def _execute_script_pipeline(self, profile: Profile, account_id: str, script_id: str, priority_index: int):
         with self._resource_control_lock:
-            return self._execute_script_pipeline_locked(profile, account_id, script_id, priority_index)
+            with timing.timed("script", profile=self.profile_id, account=account_id, script=script_id) as t_extra:
+                completed = self._execute_script_pipeline_locked(profile, account_id, script_id, priority_index)
+                t_extra["result"] = "COMPLETED" if completed else (self._task_status or "NOT_COMPLETED")
+                return completed
 
     def _execute_script_pipeline_locked(self, profile: Profile, account_id: str, script_id: str, priority_index: int):
         """Execute all tasks in the scheduled script sequentially."""
@@ -1052,6 +1075,22 @@ class ProfileRunner(QObject):
         priority_index: int,
         task_key: str
     ) -> bool:
+        """Timed wrapper around the task failure policy (measurement only)."""
+        with timing.timed("task", profile=self.profile_id, account=account_id, task=task_key) as t_extra:
+            result = self._execute_single_task_with_recovery_impl(
+                profile, account_id, script_id, priority_index, task_key
+            )
+            t_extra["result"] = self._task_status
+            return result
+
+    def _execute_single_task_with_recovery_impl(
+        self,
+        profile: Profile,
+        account_id: str,
+        script_id: str,
+        priority_index: int,
+        task_key: str
+    ) -> bool:
         """Execute a task with Failure Policy: Retry 1 -> Safe-Skip via EntryRecovery."""
         self._current_task_key = task_key
         from aoz_desktop.bridge.aoz_bridge import TASK_TITLE_MAP
@@ -1079,6 +1118,7 @@ class ProfileRunner(QObject):
             self._emit("log_emitted", "INFO", "TASK", f"Running '{task_key}' ({self._current_step_text})...")
 
             # Boundary Verification Step 1: VERIFY TASK ENTRY
+            _t_entry = time.perf_counter()
             from entry_recovery import EntryRecovery, EntryState
             from aoz_desktop.runtime.quality_gate_evaluator import DEFAULT_TASK_ENTRY_REQUIREMENTS
             req_entries = DEFAULT_TASK_ENTRY_REQUIREMENTS.get(task_key, ["MAIN_CITY"])
@@ -1157,8 +1197,12 @@ class ProfileRunner(QObject):
                     return None
 
 
+            timing.record("entry_boundary", time.perf_counter() - _t_entry)
+
             # Attempt 1
+            _t_body = time.perf_counter()
             res = adapter_wrapper.execute(cfg_copy)
+            timing.record("task_body", time.perf_counter() - _t_body)
 
             if self._stop_event.is_set():
                 self._task_status = "CANCELLED"
@@ -1224,13 +1268,17 @@ class ProfileRunner(QObject):
                         time.sleep(1.0)
                         if self._stop_event.is_set():
                             return False
+                        _t_retry = time.perf_counter()
                         res = adapter_wrapper.execute(cfg_copy)
+                        timing.record("retry_body", time.perf_counter() - _t_retry)
                 else:
                     # Attempt 2 (Retry 1)
                     time.sleep(1.0)
                     if self._stop_event.is_set():
                         return False
+                    _t_retry = time.perf_counter()
                     res = adapter_wrapper.execute(cfg_copy)
+                    timing.record("retry_body", time.perf_counter() - _t_retry)
                 result_type = str(getattr(res, "result_type", "") or "").upper()
                 status_str = str(getattr(res, "status", "") or "").upper()
                 error_code_str = str(getattr(res, "error_code", "") or "").upper()
@@ -1247,7 +1295,9 @@ class ProfileRunner(QObject):
                     "ERROR", "RECOVERY",
                     f"Task '{task_key}' failed. Executing Safe-Skip to Main City..."
                 )
+                _t_skip = time.perf_counter()
                 safe_ok = self._safe_skip_to_main_city()
+                timing.record("safe_skip", time.perf_counter() - _t_skip)
                 if not safe_ok:
                     # Recovery FAILED / NOT SAFE -> Mark Profile BLOCKED, alert, disarm, stop script immediately
                     reason = f"Safe-skip về Main City thất bại sau khi task '{task_key}' lỗi: {getattr(res, 'summary', '') or getattr(res, 'error_code', '') or getattr(res, 'result_type', '')}"
@@ -1279,6 +1329,7 @@ class ProfileRunner(QObject):
             else:
                 expected_exit = EntryState.MAIN_CITY
 
+            _t_exit = time.perf_counter()
             if res.success and not skipped:
                 post_sc = recovery.capture_screenshot()
                 post_st, _ = recovery.detect_state(post_sc) if post_sc is not None else (EntryState.UNKNOWN, 0.0)
@@ -1316,6 +1367,8 @@ class ProfileRunner(QObject):
                         })
                         self._emit("task_finished", self.profile_id, account_id, task_key, False)
                         return False
+
+            timing.record("exit_boundary", time.perf_counter() - _t_exit)
 
             # If we reach here:
             # - either res.success is True
