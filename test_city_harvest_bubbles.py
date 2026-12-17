@@ -110,6 +110,7 @@ class TestCityHarvestBubbles(unittest.TestCase):
         self.recovery.ensure_entry_state.return_value = (True, EntryState.MAIN_CITY)
         self.recovery.detect_state.return_value = (EntryState.MAIN_CITY, 0.05)
         self.recovery.find_close_x_button.return_value = None
+        self.recovery.is_exit_game_modal_present.return_value = (False, None)
         self.recovery.handle_login_reward_or_modal.return_value = False
         self.config = CityHarvestConfig(max_stabilize_attempts=3, timeout_s=5.0, post_tap_delay_s=0.0)
 
@@ -242,18 +243,15 @@ class TestCityHarvestBubbles(unittest.TestCase):
         def detect_state(_):
             return (EntryState.UNKNOWN, 0.0) if city.popup else (EntryState.MAIN_CITY, 0.05)
 
-        def ensure(**_):
+        def esc():
+            city.escs += 1
             if dismissable:
                 city.popup = False
-                return True, EntryState.MAIN_CITY
-            return False, EntryState.UNKNOWN
 
+        city.escs = 0
         city.click, city.capture_game_area = click, capture
         self.recovery.detect_state.side_effect = detect_state
-        self.recovery.ensure_entry_state.side_effect = (
-            lambda **kw: (True, EntryState.MAIN_CITY)
-            if not kw.get("allow_esc") else ensure(**kw)
-        )
+        self.recovery.press_esc.side_effect = esc
 
     def test_popup_hiding_bubbles_is_not_counted_as_collected(self):
         # The tap opens a promo but does NOT collect: bubbles are back after dismissal.
@@ -274,6 +272,8 @@ class TestCityHarvestBubbles(unittest.TestCase):
         self.assertEqual(result, CityHarvestResult.SUCCESS, task.status()["error"])
         details = task.status()["harvest_report"]["harvest_details"]["food"]
         self.assertEqual(details["popup_dismissed"], EntryState.UNKNOWN.value)
+        self.assertEqual(city.escs, 1)
+        self.recovery.handle_exit_game_modal.assert_not_called()
 
     def test_popup_that_cannot_be_dismissed_stops_immediately(self):
         city = SimulatedCity([
@@ -286,7 +286,19 @@ class TestCityHarvestBubbles(unittest.TestCase):
 
         self.assertEqual(result, CityHarvestResult.BUBBLE_TAP_FAILED)
         self.assertEqual(len(city.clicks), 1)  # no second tap into an unknown screen
-        self.assertIn("could not be dismissed", task.status()["error"])
+        self.assertEqual(city.escs, 1)  # exactly one ESC, never a second
+        self.assertIn("one ESC did not", task.status()["error"])
+
+    def test_esc_that_opens_exit_dialog_answers_no(self):
+        city = SimulatedCity([("food", *at_region("RESOURCE_A", 200, 500))])
+        self._popup_after_first_tap(city, dismissable=True)
+        self.recovery.is_exit_game_modal_present.return_value = (True, (150, 500))
+        task = self.make_task(city)
+        result = task.run()
+
+        self.assertEqual(result, CityHarvestResult.SUCCESS, task.status()["error"])
+        self.recovery.handle_exit_game_modal.assert_called_once()
+        self.assertEqual(city.escs, 1)
 
     def test_shake_strategy_still_used_when_device_supports_it(self):
         class Emulator(SimulatedCity):

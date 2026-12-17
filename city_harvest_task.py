@@ -622,23 +622,37 @@ class CityHarvestTask:
     def _recover_city_after_tap(self, rtype: str) -> Optional[str]:
         """Make sure the city view is visible after a bubble tap.
 
-        Returns None when already on MAIN_CITY, the dismissed state name when a
-        popup was closed, or "FAILED:<state>" (with self._error set) otherwise.
+        If a popup / promo video covers the city, press ESC exactly once (Android
+        BACK on phones). Returns None when already on MAIN_CITY, the dismissed
+        state name when ESC brought the city back, or "FAILED:<state>" (with
+        self._error set) otherwise.
         """
-        st, _ = self.entry_recovery.detect_state(self.entry_recovery.capture_screenshot())
+        rec = self.entry_recovery
+        st, _ = rec.detect_state(rec.capture_screenshot())
         if st == EntryState.MAIN_CITY:
             return None
-        logger.warning("CityHarvest: screen left MAIN_CITY (%s) after tapping %s; dismissing", st, rtype)
-        reached, current = self.entry_recovery.ensure_entry_state(
-            target_state=EntryState.MAIN_CITY, max_attempts=3, allow_esc=True,
-        )
-        if reached and current == EntryState.MAIN_CITY:
+        logger.warning("CityHarvest: screen left MAIN_CITY (%s) after tapping %s; pressing ESC once", st, rtype)
+        rec.press_esc()
+        self.sleep_fn(1.5)
+        screen = rec.capture_screenshot()
+        # ESC on a bare city opens "Exit game?": answer "Không" instead of a 2nd ESC.
+        if screen is not None and hasattr(rec, "is_exit_game_modal_present"):
+            try:
+                exit_modal, _ = rec.is_exit_game_modal_present(screen)
+            except Exception:
+                exit_modal = False
+            if exit_modal:
+                rec.handle_exit_game_modal(screen)
+                self.sleep_fn(1.2)
+                screen = rec.capture_screenshot()
+        current, _ = rec.detect_state(screen)
+        if current == EntryState.MAIN_CITY:
             return getattr(st, "value", str(st))
         self._error = (
-            f"Tapping the {rtype} bubble left the screen in {st} and it could not be "
-            f"dismissed (now {current})"
+            f"Tapping the {rtype} bubble left the screen in {st} and one ESC did not "
+            f"bring the city back (now {current})"
         )
-        return f"FAILED:{current}"
+        return f"FAILED:{getattr(current, 'value', current)}"
 
     def _harvest_bubbles(self, cancel_token=None) -> Optional[CityHarvestResult]:
         """Tap one bubble per resource type across the configured regions.

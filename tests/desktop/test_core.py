@@ -224,8 +224,8 @@ class TestTaskRegistry(unittest.TestCase):
 
     def test_phone_supported_flags(self):
         tasks_map = {t.key: t for t in get_available_tasks()}
-        # City harvest requires emulator shake gesture -> phone unsupported
-        self.assertFalse(tasks_map["city_harvest_task"].phone_supported)
+        # City harvest taps resource bubbles on phones (shake only on emulators)
+        self.assertTrue(tasks_map["city_harvest_task"].phone_supported)
 
         # Others like gather, monster, army, tech, etc. support phone
         self.assertTrue(tasks_map["gather_task"].phone_supported)
