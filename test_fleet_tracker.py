@@ -361,3 +361,38 @@ if __name__ == "__main__":
     print(f"Overall: {'ALL PASSED' if passed_count == total else 'SOME FAILED'}")
     sys.exit(0 if passed_count == total else 1)
 
+
+
+def test_real_vn_expanded_list_counts_every_bar():
+    """Note10+ (400x822): expanded list shows 3 "Thu thập" bars and ▲, no "Nhiều hơn".
+
+    Regression 2026-12-18: rows were capped at 2 -> counted 2, monster tried
+    to dispatch into a full queue.
+    """
+    tracker = FleetTracker()
+    sc = cv2.imread(os.path.join("new_parterns", "tracking_fleets_vn_expanded_3.png"))
+    assert sc is not None
+    assert len(tracker._find_bar_rows(sc)) == 3
+    assert tracker.detect_more_fleets(sc) == 0  # ▲ is not "X Nhiều hơn ▼"
+    assert tracker.count_active_fleets(sc) == 3
+
+
+def test_real_vn_collapsed_list_counts_bars_plus_more():
+    """Note10+ (400x822): 2 bars + "1 Nhiều hơn ▼" -> 3."""
+    tracker = FleetTracker()
+    sc = cv2.imread(os.path.join("new_parterns", "tracking_fleets_vn_collapsed_3.png"))
+    assert sc is not None
+    assert len(tracker._find_bar_rows(sc)) == 2
+    assert tracker.count_active_fleets(sc) == 3
+
+
+def test_up_triangle_is_not_read_as_more():
+    """A cyan ▲ under the list (expanded) must not add a hidden march."""
+    region = np.full((40, 130, 3), 40, dtype=np.uint8)
+    pts = np.array([[60, 12], [53, 24], [67, 24]], np.int32)  # ▲
+    cv2.fillPoly(region, [pts], (230, 220, 0))  # cyan in BGR
+    assert FleetTracker._find_dropdown_triangle(region) is None
+    region = np.full((40, 130, 3), 40, dtype=np.uint8)
+    pts = np.array([[53, 12], [67, 12], [60, 24]], np.int32)  # ▼
+    cv2.fillPoly(region, [pts], (230, 220, 0))
+    assert FleetTracker._find_dropdown_triangle(region) is not None

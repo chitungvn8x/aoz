@@ -93,6 +93,8 @@ class MonsterLoopResult:
     """Result returned by Monster multi-dispatch loop."""
     total_dispatches: int
     terminal_reason: MonsterResult
+    # Marches already on the map when the loop started (e.g. gather fleets).
+    start_active_fleets: Optional[int] = None
 
 
 class MonsterTask:
@@ -320,6 +322,14 @@ class MonsterTask:
         tt_path = os.path.join("patterns", "Monster", "button_tiep_tuc_vn.png")
         if os.path.exists(tt_path):
             self.tiep_tuc_template = cv2.imread(tt_path)
+
+        # Vietnamese "queue full" popup: first text line
+        # "Tất cả đạo quân xuất chinh đã đạt giới hạn." (the legacy
+        # frame_queue_full template is the English client's wording only).
+        self.queue_full_vn_template = None
+        qf_vn_path = os.path.join("patterns", "Monster", "queue_full_popup_vn.png")
+        if os.path.exists(qf_vn_path):
+            self.queue_full_vn_template = cv2.imread(qf_vn_path)
 
         # Load canonical bilingual VN resource search frame (patterns/Gather/frame_resource_search_vn.png)
         self.resource_search_vn = None
@@ -756,10 +766,37 @@ class MonsterTask:
         return False, "not_detected"
 
     def _detect_queue_full(self, screenshot: np.ndarray) -> bool:
-        """Detect Queue Full popup dialog using GatherFrame."""
+        """Detect the Queue Full popup (English GatherFrame or Vietnamese text line)."""
+        if screenshot is None:
+            return False
         if "queue_full" in self.frames and self.frames["queue_full"] is not None:
             detected, _ = self.frames["queue_full"].detect(screenshot)
-            return bool(detected)
+            if detected:
+                return True
+        return self._detect_queue_full_vn(screenshot)
+
+    def _detect_queue_full_vn(self, screenshot: np.ndarray, threshold: float = 0.2) -> bool:
+        """Search the popup's first VN text line in the central band.
+
+        Position-independent (popup is centred, screen heights differ per
+        device) and multi-scale to tolerate the popup's open animation.
+        Live Note10+ frames: popup <= 0.11, non-popup >= 0.33.
+        """
+        tmpl = self.queue_full_vn_template
+        if tmpl is None:
+            return False
+        h = screenshot.shape[0]
+        band = screenshot[int(h * 0.30):int(h * 0.65)]
+        best = 1.0
+        for scale in (1.0, 0.95, 0.9, 1.05):
+            t = tmpl if scale == 1.0 else cv2.resize(tmpl, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            if band.shape[0] < t.shape[0] or band.shape[1] < t.shape[1]:
+                continue
+            score = cv2.minMaxLoc(cv2.matchTemplate(band, t, cv2.TM_SQDIFF_NORMED))[0]
+            best = min(best, score)
+            if best < threshold:
+                print(f"[MonsterTask] QUEUE_FULL popup (VN) detected (score={best:.4f}, scale={scale})")
+                return True
         return False
 
     def _handle_queue_full(self) -> MonsterResult:
@@ -2179,6 +2216,26 @@ class MonsterTask:
         """
         return self.run(wait_march=False)
 
+    def _observe_total_marches(self, tracker, attempts: int = 4, interval: float = 1.0) -> Optional[int]:
+        """Count every march on the World Map (2 visible bars + hidden "X More").
+
+        A count is accepted only when two consecutive WORLD_MAP_READY frames
+        agree. Returns None when no stable reading is obtained.
+        """
+        previous = None
+        for attempt in range(max(1, attempts)):
+            if getattr(self, "check_cancelled", None) and self.check_cancelled():
+                return None
+            sc = self._capture_screenshot()
+            state, _ = self._detect_state(sc)
+            current = tracker.count_active_fleets(sc) if state == MonsterGameState.WORLD_MAP_READY else None
+            if current is not None and current == previous:
+                return current
+            previous = current
+            if attempt + 1 < attempts:
+                time.sleep(interval)
+        return None
+
     def run_loop(self, max_dispatches: Optional[int] = None) -> MonsterLoopResult:
         """
         Coordinate the multi-dispatch monster attack loop.
@@ -2191,6 +2248,13 @@ class MonsterTask:
         - max_dispatches reached (returns SUCCESS)
         - OUT_OF_MOBILITY encountered (stops immediately)
         - QUEUE_FULL or NO_TROOPS: waits for active fleet return via FleetTracker; if returned, resumes loop
+        - fleet_count is the cap on ALL marches on the World Map (monster + other
+          tasks such as gather, read as 2 bars + "X Nhiều hơn"). Nothing is
+          dispatched before that count is known; at start, if the map already
+          holds >= fleet_count marches the task ends at once (QUEUE_FULL) without
+          any click. Otherwise only fleet_count - on_map fleets are sent, and
+          before each further dispatch it waits (march_timeout) until the total
+          drops below fleet_count.
         - Unrecoverable error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.): stops and returns terminal reason
         """
         self._in_run_loop = True
@@ -2208,9 +2272,25 @@ class MonsterTask:
             dispatch_count = 0
             consecutive_transition_failures = 0
 
+            # Marches already on the map before this task (gather etc.). Read
+            # as visible bars + hidden "X Nhiều hơn" count, confirmed twice.
+            # fleet_count caps ALL marches on the map, so no fleet is sent
+            # before this count is known (the gate below re-confirms it).
+            start_active = self._observe_total_marches(tracker) if fleet_count is not None else None
+            print(f"[MonsterLoop] Start: {start_active} march(es) already on the map, fleet_count={fleet_count}.")
+            if fleet_count is not None and start_active is not None and start_active >= fleet_count:
+                print(f"[MonsterLoop] No free fleet at start ({start_active}/{fleet_count} on map). "
+                      "Ending Monster task without dispatching.")
+                return MonsterLoopResult(total_dispatches=0, terminal_reason=MonsterResult.QUEUE_FULL,
+                                         start_active_fleets=start_active)
+
+            def _result(reason):
+                return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=reason,
+                                         start_active_fleets=start_active)
+
             while True:
                 if limit is not None and dispatch_count >= limit:
-                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.SUCCESS)
+                    return _result(MonsterResult.SUCCESS)
 
                 # Proactive queue check: measure active fleets on World Map
                 if fleet_count is not None:
@@ -2227,7 +2307,7 @@ class MonsterTask:
                         # Check for stop / cooperative cancellation
                         if getattr(self, "check_cancelled", None) and self.check_cancelled():
                             print("[MonsterLoop] Stop requested. Terminating loop cleanly.")
-                            return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.STOPPED)
+                            return _result(MonsterResult.STOPPED)
 
                         sc_verify = self._capture_screenshot()
                         verify_state, _ = self._detect_state(sc_verify)
@@ -2244,7 +2324,8 @@ class MonsterTask:
                         if active is not None and active < fleet_count:
                             consecutive_free += 1
                             if consecutive_free >= 2:
-                                print(f"[MonsterLoop] Confirmed free fleet slot in 2 consecutive World Map observations: {active}/{fleet_count} active.")
+                                print(f"[MonsterLoop] Confirmed free fleet slot in 2 consecutive World Map observations: "
+                                      f"{active}/{fleet_count} on map.")
                                 break
                             time.sleep(1.0)
                             continue
@@ -2253,17 +2334,18 @@ class MonsterTask:
                         remaining = fleet_gate_deadline - time.monotonic()
                         if remaining <= 0:
                             print("[MonsterLoop] Timeout waiting for fleet return.")
-                            return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TIMEOUT)
+                            return _result(MonsterResult.TIMEOUT)
 
                         if active is None:
                             print("[MonsterLoop] Fleet state UNKNOWN; fail-closed while waiting for WORLD_MAP_READY.")
                             time.sleep(min(poll_interval, remaining))
                             continue
 
-                        print(f"[MonsterLoop] All {fleet_count} fleets occupied ({active} active/returning). Standing still at WORLD_MAP_READY ({poll_interval}s polling)...")
+                        print(f"[MonsterLoop] All {fleet_count} fleets occupied ({active} on map). "
+                              f"Waiting for a fleet to return at WORLD_MAP_READY ({poll_interval}s polling)...")
                         returned, _ = tracker.wait_for_fleet_return(
                             self.adapter,
-                            initial_count=fleet_count,
+                            initial_count=active,
                             timeout=remaining,
                             poll_interval=poll_interval,
                             cancel_check=getattr(self, "check_cancelled", None),
@@ -2271,15 +2353,16 @@ class MonsterTask:
                         )
                         if not returned:
                             print("[MonsterLoop] Timeout waiting for fleet return.")
-                            return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TIMEOUT)
+                            return _result(MonsterResult.TIMEOUT)
 
-                    # Dynamic troop ratio calculation based on free fleet slots:
+                    # Dynamic troop ratio calculation based on free fleet slots
+                    # (fleet_count minus every march on the map):
                     s_free = max(1, fleet_count - active)
                     self.current_remaining_fleets = s_free
                     self.current_fleet_index = (dispatch_count % fleet_count) + 1
                     ratio_val = calculate_fleet_ratio(remaining_fleets=s_free)
                     ratio_str = f"{ratio_val}%" if ratio_val is not None else "100%"
-                    print(f"[MonsterLoop] Active fleets: {active}/{fleet_count} -> S_free = {s_free}. Next dispatch ratio: {ratio_str}")
+                    print(f"[MonsterLoop] Active fleets: {active}/{fleet_count} on map -> S_free = {s_free}. Next dispatch ratio: {ratio_str}")
 
                 result = self.run_dispatch()
 
@@ -2287,7 +2370,7 @@ class MonsterTask:
                     consecutive_transition_failures = 0
                 elif result == MonsterResult.TRANSITION_FAILED:
                     if consecutive_transition_failures >= 2:
-                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+                        return _result(result)
                     consecutive_transition_failures += 1
                     self._press_esc()
                     self._ensure_world_map()
@@ -2297,17 +2380,17 @@ class MonsterTask:
                     if dispatch_count == 0:
                         print("[MonsterLoop] OUT_OF_MOBILITY on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
                         self._ensure_world_map()
-                        return MonsterLoopResult(total_dispatches=0, terminal_reason=result)
+                        return _result(result)
                     print(f"[MonsterLoop] Out of mobility after {dispatch_count} dispatches. Waiting for all fleets to return cleanly...")
                     tracker.wait_for_all_fleets_return(self.adapter, poll_interval=poll_interval, cancel_check=getattr(self, "check_cancelled", None))
                     self._ensure_world_map()
-                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+                    return _result(result)
 
                 elif result in (MonsterResult.QUEUE_FULL, MonsterResult.NO_TROOPS):
                     if dispatch_count == 0:
                         print(f"[MonsterLoop] {result.value} on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
                         self._ensure_world_map()
-                        return MonsterLoopResult(total_dispatches=0, terminal_reason=result)
+                        return _result(result)
 
                     print(f"[MonsterLoop] {result.value}: Checking active fleets...")
                     sc = self._capture_screenshot()
@@ -2334,10 +2417,10 @@ class MonsterTask:
                                 print(f"[MonsterLoop] Settle re-check confirmed fleet returned! Active fleets now {active_recheck}.")
                                 continue
                             print("[MonsterLoop] Timeout waiting for fleet return.")
-                            return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+                            return _result(result)
                     else:
                         print(f"[MonsterLoop] Zero active fleets and {result.value}. Ending loop.")
-                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+                        return _result(result)
 
                 elif result == MonsterResult.SUCCESS:
                     dispatch_count += 1
@@ -2345,17 +2428,17 @@ class MonsterTask:
                     time.sleep(2.0)  # Wait for formation window to close and march bar to render
 
                     if limit is not None and dispatch_count >= limit:
-                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.SUCCESS)
+                        return _result(MonsterResult.SUCCESS)
 
                     # Verify return to WORLD_MAP_READY before beginning the next search cycle
                     success_wm, wm_state = self._ensure_world_map()
                     if not success_wm:
                         print(f"[MonsterLoop] Failed to verify WORLD_MAP_READY after dispatch #{dispatch_count}. State: {wm_state}")
-                        return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=MonsterResult.TRANSITION_FAILED)
+                        return _result(MonsterResult.TRANSITION_FAILED)
 
                 else:
                     # Terminal error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.)
-                    return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=result)
+                    return _result(result)
 
         finally:
             self._in_run_loop = False

@@ -693,19 +693,28 @@ class UnifiedTaskAdapter:
             MonsterResult.OUT_OF_MOBILITY,
         )
         res_str = raw_res.value if hasattr(raw_res, "value") else str(raw_res)
+        telemetry: Dict[str, Any] = {}
+        summary = f"Monster attack result: {res_str}"
+        if loop_result is not None:
+            start_active = getattr(loop_result, "start_active_fleets", None)
+            telemetry = {
+                "dispatched_fleets": loop_result.total_dispatches,
+                "fleet_count": fleet_count,
+                "stop_reason": res_str,
+                "start_active_fleets": start_active,
+            }
+            summary += (f" (dispatched={loop_result.total_dispatches}, "
+                        f"marches_on_map_at_start={start_active})")
+            logger.info("[MonsterAdapter] %s", summary)
 
         return TaskExecutionResult(
             task_key=self.canonical_key,
             success=success,
             status="COMPLETED" if success else "FAILED",
             result_type=res_str,
-            summary=f"Monster attack result: {res_str}",
+            summary=summary,
             elapsed_seconds=elapsed,
-            telemetry=(
-                {"dispatched_fleets": loop_result.total_dispatches}
-                if loop_result is not None
-                else {}
-            ),
+            telemetry=telemetry,
         )
 
     def _run_read_email_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:

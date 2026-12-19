@@ -288,9 +288,10 @@ def test_loop_dynamic_s_free_dispatch():
     task = MonsterTask(adapter, config)
 
     mock_tracker = MagicMock(spec=FleetTracker)
+    # Start count x2: 1 march on the map (fleet_count caps ALL marches)
     # 1st dispatch: 1 active -> S_free = max(1, 3 - 1) = 2
     # 2nd dispatch: 2 active -> S_free = max(1, 3 - 2) = 1
-    mock_tracker.count_active_fleets.side_effect = [1, 1, 2, 2]
+    mock_tracker.count_active_fleets.side_effect = [1, 1, 1, 1, 2, 2]
     task.fleet_tracker = mock_tracker
 
     observed_s_free = []
@@ -710,7 +711,9 @@ def test_run_loop_recovers_after_two_unknown_fleet_observations():
     task.fleet_tracker.count_active_fleets.return_value = 0
     with patch.object(task, "_ensure_world_map", return_value=(True, MonsterGameState.WORLD_MAP_READY)) as ensure, \
          patch.object(task, "_capture_screenshot", return_value=np.zeros((652, 400, 3), dtype=np.uint8)), \
-         patch.object(task, "_detect_state", side_effect=[(MonsterGameState.UNKNOWN, 1.0),
+         patch.object(task, "_detect_state", side_effect=[(MonsterGameState.WORLD_MAP_READY, 0.01),  # start count
+                                                           (MonsterGameState.WORLD_MAP_READY, 0.01),  # start count
+                                                           (MonsterGameState.UNKNOWN, 1.0),
                                                            (MonsterGameState.UNKNOWN, 1.0),
                                                            (MonsterGameState.WORLD_MAP_READY, 0.01),
                                                            (MonsterGameState.WORLD_MAP_READY, 0.01)]), \

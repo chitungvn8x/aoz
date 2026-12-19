@@ -23,6 +23,24 @@ import cv2
 import numpy as np
 
 
+MAX_MARCH_ROWS = 10
+
+
+def _strip_top_inset(screenshot: np.ndarray) -> np.ndarray:
+    """Drop the black letterbox band at the top (e.g. S10+ camera cutout).
+
+    March-bar ROIs below are measured on frames without a top band. The
+    adapter records the measured band per thread (roi_adapter); devices
+    without a band (Note10+ 822, LDPlayer 652) are returned unchanged.
+    """
+    try:
+        from roi_adapter import get_viewport_insets
+        top, _ = get_viewport_insets(screenshot.shape[0])
+    except Exception:
+        return screenshot
+    return screenshot[top:] if 0 < top < screenshot.shape[0] // 4 else screenshot
+
+
 class FleetState(Enum):
     ACTIVE = "ACTIVE"
     RETURNING = "RETURNING"
@@ -82,6 +100,52 @@ class FleetTracker:
                     return True
         return False
 
+    @staticmethod
+    def _find_bar_rows(screenshot: np.ndarray) -> list:
+        """Locate march bars by the solid green button on their right side.
+
+        Every visible march bar ends with a green button ("Speed Up"/"Tăng tốc"
+        for marching fleets, "Quay về"/"Recall" for gathering ones). Their
+        vertical position differs per device aspect ratio, so rows are found
+        instead of assuming fixed ROIs. Returns [(top, bottom), ...] in the
+        inset-stripped frame, top to bottom. Collapsed list: at most 2 rows
+        (+ "X Nhiều hơn ▼"); expanded list (▲ under it): every march's row.
+        """
+        h, w = screenshot.shape[:2]
+        if h < 300 or w < 200:
+            return []
+        y_lo, y_hi = 80, min(h, 80 + 45 * MAX_MARCH_ROWS + 10)
+        hsv = cv2.cvtColor(screenshot[y_lo:y_hi, 125:195], cv2.COLOR_BGR2HSV)
+        green = cv2.inRange(hsv, np.array([35, 80, 80]), np.array([85, 255, 255]))
+        filled = (green > 0).sum(axis=1) >= 25
+
+        runs, start = [], None
+        for y, on in enumerate(filled):
+            if on and start is None:
+                start = y
+            elif not on and start is not None:
+                runs.append([start, y])
+                start = None
+        if start is not None:
+            runs.append([start, len(filled)])
+        # Button labels split one button into stacked runs: merge small gaps.
+        merged = []
+        for r in runs:
+            if merged and r[0] - merged[-1][1] <= 8:
+                merged[-1][1] = r[1]
+            else:
+                merged.append(r)
+        buttons = [(a + y_lo, b + y_lo) for a, b in merged if 18 <= b - a <= 40]
+        if not buttons:
+            return []
+        rows = [buttons[0]]
+        for top, bottom in buttons[1:]:
+            if 28 <= top - rows[-1][0] <= 45 and len(rows) < MAX_MARCH_ROWS:
+                rows.append((top, bottom))
+            else:
+                break
+        return rows
+
     def detect_visible_states(
         self,
         screenshot: np.ndarray,
@@ -98,10 +162,18 @@ class FleetTracker:
         ):
             return (FleetState.UNKNOWN, FleetState.UNKNOWN)
 
+        screenshot = _strip_top_inset(screenshot)
         h, w = screenshot.shape[:2]
         if h < 175 or w < 175:
             return (FleetState.UNKNOWN, FleetState.UNKNOWN)
 
+        rows = self._find_bar_rows(screenshot)
+        if rows:
+            states = [FleetState.ACTIVE] * len(rows)
+            states += [FleetState.CONFIRMED_FREE] * (2 - len(states))
+            return tuple(states)
+
+        # Legacy fixed-ROI detection (LDPlayer 400x652 layout).
         states = []
         for y0, y1 in ((100, 140), (138, 175)):
             speed_roi = screenshot[y0:y1, 100:175]
@@ -160,60 +232,91 @@ class FleetTracker:
         if screenshot is None or screenshot.size == 0:
             return 0
 
+        screenshot = _strip_top_inset(screenshot)
         h, w = screenshot.shape[:2]
         if h < 205 or w < 75:
             return 0
 
-        roi_drop = screenshot[175:205, 10:75]
+        # The "X More" / "X Nhiều hơn ▼" row sits right under the last bar.
+        # An expanded list shows every march with a ▲ there instead (no X).
+        rows = self._find_bar_rows(screenshot)
+        if len(rows) > 2:
+            return 0
+        if len(rows) >= 2:
+            y0 = rows[-1][1] + 2
+            region = screenshot[y0:min(h, y0 + 45), 0:min(w, 130)]
+        else:
+            y0 = 175
+            region = screenshot[175:205, 0:75]
 
-        # 1. Color check for yellow dropdown triangle
-        hsv = cv2.cvtColor(roi_drop, cv2.COLOR_BGR2HSV)
-        yellow_mask = cv2.inRange(hsv, np.array([20, 160, 160]), np.array([35, 255, 255]))
-        yellow_count = cv2.countNonZero(yellow_mask)
-
-        has_triangle = False
-        if yellow_count >= 25:
-            # Verify contour geometry to reject dispersed terrain sand/leaf noise
-            contours, _ = cv2.findContours(yellow_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            for c in contours:
-                area = cv2.contourArea(c)
-                bx, by, bw, bh = cv2.boundingRect(c)
-                # Dropdown triangle is located around x in [35, 62], y in [8, 25]
-                # with compact area >= 12 and bounding box width 5..16, height 4..14
-                if area >= 12 and 35 <= bx <= 62 and 8 <= by <= 25 and 5 <= bw <= 16 and 4 <= bh <= 14:
-                    has_triangle = True
-                    break
-
-        # 2. Template check fallback / confirmation
-        if not has_triangle and self.dropdown_triangle_template is not None:
+        tri = self._find_dropdown_triangle(region)
+        if tri is None and self.dropdown_triangle_template is not None:
+            roi_drop = screenshot[175:205, 10:75]
             if (roi_drop.shape[0] >= self.dropdown_triangle_template.shape[0] and
                     roi_drop.shape[1] >= self.dropdown_triangle_template.shape[1]):
                 res_tri = cv2.matchTemplate(roi_drop, self.dropdown_triangle_template, cv2.TM_SQDIFF_NORMED)
-                min_tri, _, _, _ = cv2.minMaxLoc(res_tri)
+                min_tri, _, (tx, ty), _ = cv2.minMaxLoc(res_tri)
                 if min_tri <= 0.15:
-                    has_triangle = True
-
-        if not has_triangle:
+                    region = screenshot[175:205, 0:75]
+                    tri = (tx + 10, ty, self.dropdown_triangle_template.shape[1],
+                           self.dropdown_triangle_template.shape[0])
+        if tri is None:
             return 0
 
-        # If triangle is present, read the digit (1..10) via OCR before template fallback
-        ocr_count = self._read_more_fleets_ocr(roi_drop)
+        # Text "X More"/"X Nhiều hơn" is left of the triangle.
+        tx, ty, tw, th = tri
+        text_roi = region[max(0, ty - 10):ty + th + 10, 0:tx + 2]
+        ocr_count = self._read_more_fleets_ocr(text_roi)
         if ocr_count is not None:
             return ocr_count
 
-        # Fallback: match digit_1_more template or default to 1
+        # Fallback: digit_1 template, else assume at least one hidden march.
         if self.digit_1_more_template is not None:
-            if (roi_drop.shape[0] >= self.digit_1_more_template.shape[0] and
-                    roi_drop.shape[1] >= self.digit_1_more_template.shape[1]):
-                res_d1 = cv2.matchTemplate(roi_drop, self.digit_1_more_template, cv2.TM_SQDIFF_NORMED)
+            if (text_roi.shape[0] >= self.digit_1_more_template.shape[0] and
+                    text_roi.shape[1] >= self.digit_1_more_template.shape[1]):
+                res_d1 = cv2.matchTemplate(text_roi, self.digit_1_more_template, cv2.TM_SQDIFF_NORMED)
                 min_d1, _, _, _ = cv2.minMaxLoc(res_d1)
                 if min_d1 <= 0.15:
                     return 1
 
         return 1
 
-    def _read_more_fleets_ocr(self, roi_drop: np.ndarray) -> Optional[int]:
-        """Extract hidden fleet count (1..10) from dropdown ROI using EasyOCR."""
+    @staticmethod
+    def _find_dropdown_triangle(region: np.ndarray):
+        """Find the small ▼ (yellow in EN, cyan in VN builds); (x, y, w, h) or None."""
+        if region is None or region.size == 0:
+            return None
+        hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
+        mask = cv2.bitwise_or(
+            cv2.inRange(hsv, np.array([20, 160, 160]), np.array([35, 255, 255])),   # yellow
+            cv2.inRange(hsv, np.array([80, 120, 150]), np.array([100, 255, 255])),  # cyan
+        )
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        best = None
+        for c in contours:
+            area = cv2.contourArea(c)
+            x, y, bw, bh = cv2.boundingRect(c)
+            # Compact triangle, to the right of the "X" digit, wider than tall,
+            # pointing DOWN (▼ = collapsed "X More"; ▲ = expanded list, no X).
+            if area >= 12 and x >= 25 and 5 <= bw <= 16 and 4 <= bh <= 14 and bw >= bh:
+                cmask = np.zeros(mask.shape, np.uint8)
+                cv2.drawContours(cmask, [c], -1, 255, -1)
+                widths = (cmask[y:y + bh, x:x + bw] > 0).sum(axis=1)
+                third = max(1, bh // 3)
+                if widths[:third].mean() <= widths[-third:].mean():
+                    continue
+                if best is None or area > best[0]:
+                    best = (area, (x, y, bw, bh))
+        return best[1] if best else None
+
+    def _read_more_fleets_ocr(self, roi_text: np.ndarray) -> Optional[int]:
+        """Read X from "X More" / "X Nhiều hơn" (1..10) using EasyOCR.
+
+        Reads the whole label and takes its leading number: a digits-only
+        allowlist turns the letters into digits ("1Nhieu hon" -> "108460").
+        """
+        if roi_text is None or roi_text.size == 0:
+            return None
         reader = self.ocr_reader
         if reader is None:
             try:
@@ -225,16 +328,17 @@ class FleetTracker:
             return None
 
         try:
-            upscaled = cv2.resize(roi_drop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-            results = reader.readtext(upscaled, allowlist="0123456789", detail=0)
-            if not results:
-                return None
-            for item in results:
+            upscaled = cv2.resize(roi_text, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            results = reader.readtext(upscaled, detail=0, paragraph=False)
+            for item in results or []:
                 text = item[1] if isinstance(item, (tuple, list)) and len(item) >= 2 else str(item)
-                for token in re.findall(r"\d+", text):
-                    value = int(token)
-                    if 1 <= value <= 10:
-                        return value
+                text = text.strip()
+                # OCR often reads a lone "1" as l/I/|.
+                if text[:1] in ("l", "I", "|", "i") and not text[1:2].isdigit():
+                    text = "1" + text[1:]
+                m = re.match(r"\s*(\d{1,2})", text)
+                if m and 1 <= int(m.group(1)) <= 10:
+                    return int(m.group(1))
         except Exception:
             return None
         return None
