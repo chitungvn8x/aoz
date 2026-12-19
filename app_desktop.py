@@ -23,41 +23,9 @@ from aoz_desktop.core.logger import setup_desktop_logging
 
 
 def _ensure_qt_dll_directories():
-    """Ensure Qt6, PySide6, and QtWebEngine binaries and resources are registered on Windows."""
-    if sys.platform != "win32":
-        return
-
-    user_pyqt6 = os.path.expanduser(r"~\AppData\Roaming\Python\Python313\site-packages\PyQt6\Qt6")
-    sys_pyqt6 = r"C:\Program Files\Python313\Lib\site-packages\PyQt6\Qt6"
-    user_pyside6 = os.path.expanduser(r"~\AppData\Roaming\Python\Python313\site-packages\PySide6")
-    sys_pyside6 = r"C:\Program Files\Python313\Lib\site-packages\PySide6"
-
-    # Set WebEngine process & resource paths
-    for base in [user_pyqt6, sys_pyqt6]:
-        proc = os.path.join(base, "bin", "QtWebEngineProcess.exe")
-        res = os.path.join(base, "resources")
-        loc = os.path.join(base, "translations", "qtwebengine_locales")
-        if os.path.isfile(proc):
-            os.environ.setdefault("QTWEBENGINEPROCESS_PATH", proc)
-        if os.path.isdir(res):
-            os.environ.setdefault("QTWEBENGINE_RESOURCES_PATH", res)
-        if os.path.isdir(loc):
-            os.environ.setdefault("QTWEBENGINE_LOCALES_PATH", loc)
-
-    bin_dirs = [
-        os.path.join(user_pyqt6, "bin"),
-        os.path.join(sys_pyqt6, "bin"),
-        user_pyside6,
-        sys_pyside6,
-    ]
-    for d in bin_dirs:
-        if os.path.isdir(d):
-            if hasattr(os, "add_dll_directory"):
-                try:
-                    os.add_dll_directory(d)
-                except Exception:
-                    pass
-            os.environ["PATH"] = d + os.path.pathsep + os.environ.get("PATH", "")
+    """Register Qt / QtWebEngine binaries of the running interpreter (see qt_runtime)."""
+    from aoz_desktop.qt_runtime import ensure_qt_runtime
+    ensure_qt_runtime()
 
 
 def main():

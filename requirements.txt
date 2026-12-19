@@ -4,7 +4,8 @@
 # Computer vision, OCR, and task automation
 opencv-python>=4.10.0
 easyocr>=1.7.1
-numpy>=1.26.0,<2.0.0
+# numpy 2.x is required for prebuilt wheels on Python 3.13+ (1.26 builds from source).
+numpy>=1.26.0,<3
 
 # PyTorch uses the default package index unless an accelerator-specific index
 # is selected explicitly. Install one of these first when a specific build is

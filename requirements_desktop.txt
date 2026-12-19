@@ -1,6 +1,8 @@
 # AOZ desktop application and shared runtime dependencies.
-PyQt6>=6.6.0
-PyQt6-WebEngine>=6.6.0
+# PyQt6 and PyQt6-WebEngine must share the same minor version, otherwise
+# QtWebEngineWidgets fails to load and the app falls back to the legacy QWidget UI.
+PyQt6>=6.6.0,<6.12
+PyQt6-WebEngine>=6.6.0,<6.12
 cryptography>=42.0.0
 pydantic>=2.5.0
 pillow>=10.0.0
