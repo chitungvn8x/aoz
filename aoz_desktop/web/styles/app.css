@@ -1458,7 +1458,7 @@
     /* ══════════════════════════════════════════════════════════════════════ */
     .metrics {
       display: grid;
-      grid-template-columns: repeat(4, minmax(125px, 1fr)) minmax(328px, 1.7fr);
+      grid-template-columns: repeat(4, minmax(125px, 1fr)) minmax(340px, 1.8fr);
       gap: 10px;
       margin-bottom: 17px;
       align-items: stretch;
@@ -1521,8 +1521,8 @@
     }
     .totalres .totalsplit {
       display: grid;
-      grid-template-columns: minmax(74px, 0.85fr) minmax(0, 2.46fr);
-      gap: 14px;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 12px;
       width: 100%;
       min-height: 107px;
       height: 100%;
@@ -1536,6 +1536,7 @@
       align-items: flex-start;
       text-align: left;
       height: 100%;
+      min-width: 66px;
       gap: 0;
       padding: 0;
     }
@@ -1544,6 +1545,7 @@
       color: #bed4ed;
       font-weight: 650;
       line-height: 1.2;
+      white-space: nowrap;
     }
     .totalres .farmcount strong, .totalres .farmcount .number {
       font-size: 48px;
@@ -1559,14 +1561,15 @@
       font-size: 11px;
       color: #8ea9c5;
       margin-top: 0;
+      white-space: nowrap;
     }
     .totalres .ressection {
       min-width: 0;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
+      gap: 8px;
       border-left: 1px solid #283e55;
-      padding-left: 14px;
+      padding-left: 12px;
       height: 100%;
     }
     .totalres .ressection .totalhead {
@@ -1582,56 +1585,49 @@
       font-weight: 650;
     }
     .totalres .resgroups {
+      flex: 1;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 6px;
     }
     .totalres .totalgroup {
-      padding: 0 8px;
       display: grid;
       grid-template-rows: repeat(2, minmax(0, 1fr));
+      gap: 6px;
       min-width: 0;
-      border-left: 1px solid #344960;
     }
     .totalres .totalitem {
+      --c: #8dc7ff;
       display: flex;
       flex-direction: column;
-      align-items: center;
       justify-content: center;
-      gap: 1px;
-      padding: 3px 2px;
-      border: 0;
-      border-radius: 0;
-      background: transparent;
-      text-align: center;
+      gap: 2px;
       min-width: 0;
-    }
-    .totalres .totalitem + .totalitem {
-      border-top: 1px solid #30435a;
+      padding: 4px 8px;
+      background: rgba(12, 22, 36, 0.55);
+      border: 1px solid #2a3d54;
+      border-left: 3px solid var(--c);
+      border-radius: 8px;
+      text-align: left;
     }
     .totalres .totalitem .totalname {
       font-size: 11px;
-      color: #b7cee9;
-      line-height: 1.25;
+      color: #a9bfd8;
+      line-height: 1.2;
       white-space: nowrap;
-      text-align: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .totalres .totalitem b {
       font-size: 18px;
-      font-weight: 850;
+      font-weight: 800;
       color: #f2f7ff;
-      letter-spacing: -0.4px;
-      line-height: 1.18;
+      letter-spacing: -0.3px;
+      line-height: 1.15;
+      white-space: nowrap;
       font-variant-numeric: tabular-nums;
     }
-    .totalres .totalitem .mark {
-      display: inline-block;
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      margin-right: 5px;
-      background: var(--c);
-    }
+    .totalres .totalitem .mark { display: none; }
 
     .sectiontitle {
       display: flex;
@@ -2283,7 +2279,7 @@
     /* Responsive adjustments */
     @media(max-width: 1400px) {
       .metrics {
-        grid-template-columns: repeat(4, minmax(110px, 1fr)) minmax(280px, 1.45fr);
+        grid-template-columns: repeat(4, minmax(110px, 1fr)) minmax(300px, 1.5fr);
       }
       .lanebody {
         grid-template-columns: minmax(230px, 1.15fr) minmax(215px, 1.1fr) minmax(170px, 0.86fr) minmax(315px, 1.6fr);
