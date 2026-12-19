@@ -21,6 +21,8 @@ from aoz_desktop.bridge.aoz_bridge import extract_account_resources, refresh_acc
     ("59.2k", 59200), ("12,345", 12345), ("12.345", 12345), ("0", 0),
     (" 3.0 M ", 3000000), ("", None), ("garbage", None), ("-4", None),
     ("1.2.3k", None), ("1B", None), ("3.5Tr", None), ("12foo34", None),
+    # OCR dropped the HUD decimal point: K/M values always carry one decimal.
+    ("12M", 1200000), ("114M", 11400000), ("4783K", 478300), ("5M", 5000000),
 ])
 def test_numeric_parser(text, expected):
     assert parse_resource_value(text) == expected
@@ -31,7 +33,7 @@ def test_top_anchor_and_uranium_exclusion(height):
     assert set(RESOURCE_ROIS) == {"gold", "food", "oil", "steel", "mineral"}
     for name, (x1, y1, x2, y2) in RESOURCE_ROIS.items():
         assert resource_roi(name, 400, height) == ((x1, y1), (x2, y2))
-        assert x2 <= 320
+        assert x2 <= 340  # uranium text starts at ~353
 
 
 def scan(state=EntryState.MAIN_CITY, texts=None, **kwargs):
@@ -67,9 +69,30 @@ def test_not_unlocked_is_none_and_does_not_ocr_background():
     assert reader.readtext.call_count == 3
 
 
-def test_detect_level_from_hud():
-    result, _ = scan(city_level=None, texts=[["Lv.2"], ["3943"], ["558,0K"], ["3.0M"]])
-    assert result["field_status"]["mineral"] == "NOT_UNLOCKED"
+def test_hud_badge_level_never_marks_fields_locked():
+    # The HUD "Lv.0" badge label is not the city level; steel/mineral are still read.
+    result, reader = scan(city_level=None)
+    assert reader.readtext.call_count == 5
+    assert result["field_status"]["steel"] == "VALID"
+    assert result["field_status"]["mineral"] == "VALID"
+
+
+def test_worker_uses_caller_viewport_insets():
+    import roi_adapter
+    roi_adapter.set_viewport_insets(844, 40, 0)
+    try:
+        reader = MagicMock()
+        reader.readtext.return_value = ["1"]
+        recovery = MagicMock()
+        recovery.detect_state.return_value = (EntryState.MAIN_CITY, .1)
+        frame = np.zeros((844, 400, 3), dtype=np.uint8)
+        assert scan_resources(frame, account_id="a", profile_id="p", reader=reader, recovery=recovery, city_level=20)
+        heights = {call.args[0].shape[0] for call in reader.readtext.call_args_list}
+        assert heights == {18 * 3}
+        # boxes were shifted by the caller's 40px inset, not the legacy 39
+        assert resource_roi("food", 400, 844) == ((125, 72), (168, 90))
+    finally:
+        roi_adapter.clear_viewport_insets()
 
 
 def test_unknown_is_none_without_proof_of_lock():
