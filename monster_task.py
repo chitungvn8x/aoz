@@ -359,6 +359,11 @@ class MonsterTask:
         # Track whether presets have already been overridden/saved in this session
         self._saved_presets = set()
         self._preset_saved_this_session = False
+        # Formation plan: fleets sendable on the first dispatch of the run
+        # (fleet_count minus marches already on the map) and 1-based number
+        # of the dispatch being prepared. Set by run_loop.
+        self._dispatch_plan_size = None
+        self.current_dispatch_number = None
 
     def _capture_screenshot(self):
         """Capture and convert screenshot from RGB to BGR."""
@@ -1890,29 +1895,31 @@ class MonsterTask:
             is_last_fleet = (current_index >= fleet_count) or (getattr(self, 'current_remaining_fleets', None) == 1)
 
             if use_preset:
-                preset_idx = 1
-                saved_presets = getattr(self, '_saved_presets', set())
-                preset_already_saved = preset_idx in saved_presets
-                if override_preset and not preset_already_saved:
-                    ratio_pct = calculate_fleet_ratio(
-                        fleet_count=fleet_count,
-                        current_fleet_index=1,
-                    )
-                    if ratio_pct is not None:
-                        print(f"[MonsterTask] Initial setup: Overriding Preset {preset_idx} with {ratio_pct}% troops (fleet {current_index}/{fleet_count})...")
-                        apply_formation_ratio(self.adapter, ratio_pct)
-                        time.sleep(0.5)
-                        save_formation_preset(self.adapter, slot_index=preset_idx)
-                        time.sleep(0.5)
-                        if not hasattr(self, '_saved_presets'):
-                            self._saved_presets = set()
-                        self._saved_presets.add(preset_idx)
-                        self._preset_saved_this_session = True
-                    else:
-                        print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops (no preset needed)")
+                plan_size = getattr(self, '_dispatch_plan_size', None) or fleet_count
+                dispatch_no = getattr(self, 'current_dispatch_number', None) or current_index
+                action = self.formation_plan(dispatch_no, plan_size)
+                if not hasattr(self, '_saved_presets'):
+                    self._saved_presets = set()
+                tag = f"Dispatch #{dispatch_no} (plan {plan_size} fleet(s))"
+                if action[0] == "save" and (not override_preset or action[1] in self._saved_presets):
+                    # Already saved this session (e.g. a failed Set Out retried),
+                    # or saving disabled: reuse the slot as it is.
+                    action = ("select", action[1])
+                if action[0] == "full":
+                    print(f"[MonsterTask] {tag}: using 100% remaining troops (no preset)")
+                elif action[0] == "save":
+                    _, preset_idx, ratio_pct = action
+                    print(f"[MonsterTask] {tag}: applying {ratio_pct}% troops and saving Preset {preset_idx}...")
+                    apply_formation_ratio(self.adapter, ratio_pct)
+                    time.sleep(0.5)
+                    save_formation_preset(self.adapter, slot_index=preset_idx)
+                    time.sleep(0.5)
+                    self._saved_presets.add(preset_idx)
+                    self._preset_saved_this_session = True
                 else:
+                    preset_idx = action[1]
                     pos = TOP_PRESET_COORDS.get(preset_idx, (150, 107))
-                    print(f"[MonsterTask] Fleet {current_index}/{fleet_count}: selecting formation Preset [{preset_idx}] at {pos}...")
+                    print(f"[MonsterTask] {tag}: selecting formation Preset [{preset_idx}] at {pos}...")
                     select_formation_preset(self.adapter, preset_index=preset_idx)
                     time.sleep(0.5)
 
@@ -2216,6 +2223,31 @@ class MonsterTask:
         """
         return self.run(wait_march=False)
 
+    @staticmethod
+    def formation_plan(dispatch_number: int, plan_size: int):
+        """Formation action for one dispatch: ("full",) | ("save", slot, ratio) | ("select", slot).
+
+        plan_size = fleets sendable at the start of the run (free slots).
+        - 1 fleet : 100% remaining troops.
+        - 2 fleets: #1 split 50% and save slot 1; #2 100% (keeps the Queen
+          titan, which a slot-1 copy would drop); later odd/even repeat.
+        - >=3     : #1 split 100/N% save slot 1; #2 split 100/(N-1)% save
+          slot 2 (2nd formation with the Queen); #3+ select slot 1.
+        """
+        n = max(1, int(plan_size or 1))
+        k = max(1, int(dispatch_number or 1))
+        if n == 1:
+            return ("full",)
+        if n == 2:
+            if k % 2 == 1:
+                return ("save", 1, 50) if k == 1 else ("select", 1)
+            return ("full",)
+        if k == 1:
+            return ("save", 1, calculate_fleet_ratio(remaining_fleets=n))
+        if k == 2:
+            return ("save", 2, calculate_fleet_ratio(remaining_fleets=n - 1))
+        return ("select", 1)
+
     def _observe_total_marches(self, tracker, attempts: int = 4, interval: float = 1.0) -> Optional[int]:
         """Count every march on the World Map (2 visible bars + hidden "X More").
 
@@ -2259,6 +2291,8 @@ class MonsterTask:
         """
         self._in_run_loop = True
         self._session_level_set = None
+        self._dispatch_plan_size = None
+        self.current_dispatch_number = None
         try:
             success_wm, wm_state = self._ensure_world_map()
             if not success_wm:
@@ -2359,6 +2393,11 @@ class MonsterTask:
                     # (fleet_count minus every march on the map):
                     s_free = max(1, fleet_count - active)
                     self.current_remaining_fleets = s_free
+                    if self._dispatch_plan_size is None:
+                        # Fleets sendable this run (gather marches carry no titan,
+                        # so the preset plan follows the free count).
+                        self._dispatch_plan_size = s_free
+                    self.current_dispatch_number = dispatch_count + 1
                     self.current_fleet_index = (dispatch_count % fleet_count) + 1
                     ratio_val = calculate_fleet_ratio(remaining_fleets=s_free)
                     ratio_str = f"{ratio_val}%" if ratio_val is not None else "100%"

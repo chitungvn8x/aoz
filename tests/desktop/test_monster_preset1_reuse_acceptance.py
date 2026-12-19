@@ -1,6 +1,10 @@
 """
-Targeted Acceptance Tests for Monster Preset 1 Reuse.
-Tests against actual monster_task.py AST block and live classes.
+Acceptance tests for Monster formation presets, run against the actual
+monster_task.py formation block (AST) and live helpers.
+
+Rule (2026-12-19): 2 fleets -> #1 50% + save slot 1, #2 100% (no preset);
+>=3 fleets -> #1 save slot 1, #2 save slot 2 (carries the Queen titan),
+#3+ select slot 1. Slot 1 alone for fleet 2 left it without the Queen.
 """
 
 import ast
@@ -9,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 import pytest
 
+from monster_task import MonsterTask
 from formation_ratio import TOP_PRESET_COORDS, select_formation_preset, calculate_fleet_ratio
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,30 +42,8 @@ def test_initial_ratio_calculations():
     assert calculate_fleet_ratio(fleet_count=3, current_fleet_index=1) == 33
 
 
-@pytest.mark.parametrize("fleet_count,expected_ratio", [(2, 50), (3, 33)])
-def test_preset1_live_ast_lifecycle(formation_block, fleet_count, expected_ratio):
-    adapter = SimpleNamespace(click=Mock(return_value=True))
-
-    # Dispatch 1: Initial setup -> Overrides and saves Preset 1 with calculated ratio
-    task = SimpleNamespace(
-        config=SimpleNamespace(fleet_count=fleet_count, use_preset=True, override_preset=True, screenshot_dir=None),
-        current_fleet_index=1,
-        adapter=adapter,
-        _saved_presets=set(),
-        _capture_screenshot=Mock(return_value=None),
-    )
-    landmarks = SimpleNamespace(get_preset_slot_coord=Mock(return_value=(150, 107)))
-
-    def select(adapter, preset_index):
-        return select_formation_preset(adapter, preset_index=preset_index,
-                                      sleep_fn=lambda _: None, landmarks=landmarks)
-
-    selector = Mock(side_effect=select)
-    ratio_mock = Mock()
-    save_mock = Mock()
-    sleep_mock = Mock()
-
-    ns = {
+def _ns(task, ratio_mock, save_mock, selector, sleep_mock):
+    return {
         "self": task,
         "calculate_fleet_ratio": calculate_fleet_ratio,
         "apply_formation_ratio": ratio_mock,
@@ -72,69 +55,86 @@ def test_preset1_live_ast_lifecycle(formation_block, fleet_count, expected_ratio
         "os": SimpleNamespace(makedirs=Mock(), path=SimpleNamespace(join=Mock())),
     }
 
-    exec(formation_block, ns)
-    ratio_mock.assert_called_once_with(adapter, expected_ratio)
-    save_mock.assert_called_once_with(adapter, slot_index=1)
-    selector.assert_not_called()
-    assert 1 in task._saved_presets
-    # Confirm sleep(0.5) is preserved
-    assert sleep_mock.call_args_list == [call(0.5), call(0.5)]
 
-    # Dispatch 2: Subsequent dispatch -> MUST select Preset 1 (NO ratio re-calc, NO preset 2/3, NO 100%)
-    ratio_mock.reset_mock()
-    save_mock.reset_mock()
-    selector.reset_mock()
-    sleep_mock.reset_mock()
-    task.current_fleet_index = 2
-
-    exec(formation_block, ns)
-    ratio_mock.assert_not_called()
-    save_mock.assert_not_called()
-    selector.assert_called_once_with(adapter, preset_index=1)
-    assert sleep_mock.call_args_list == [call(0.5)]
-
-    # Dispatch 3: Subsequent dispatch -> MUST select Preset 1
-    selector.reset_mock()
-    sleep_mock.reset_mock()
-    task.current_fleet_index = 3
-
-    exec(formation_block, ns)
-    ratio_mock.assert_not_called()
-    save_mock.assert_not_called()
-    selector.assert_called_once_with(adapter, preset_index=1)
-    assert sleep_mock.call_args_list == [call(0.5)]
-
-
-def test_preset1_never_calls_preset_2_or_3(formation_block):
-    adapter = SimpleNamespace(click=Mock(return_value=True))
-    task = SimpleNamespace(
-        config=SimpleNamespace(fleet_count=3, use_preset=True, override_preset=True, screenshot_dir=None),
+def _task(adapter, fleet_count, plan_size):
+    return SimpleNamespace(
+        config=SimpleNamespace(fleet_count=fleet_count, use_preset=True, override_preset=True, screenshot_dir=None),
         current_fleet_index=1,
+        current_dispatch_number=1,
+        _dispatch_plan_size=plan_size,
+        formation_plan=MonsterTask.formation_plan,
         adapter=adapter,
         _saved_presets=set(),
         _capture_screenshot=Mock(return_value=None),
     )
-    save_mock = Mock()
-    select_mock = Mock()
-    ns = {
-        "self": task,
-        "calculate_fleet_ratio": calculate_fleet_ratio,
-        "apply_formation_ratio": Mock(),
-        "save_formation_preset": save_mock,
-        "select_formation_preset": select_mock,
-        "TOP_PRESET_COORDS": TOP_PRESET_COORDS,
-        "time": SimpleNamespace(sleep=Mock()),
-        "cv2": SimpleNamespace(imwrite=Mock()),
-        "os": SimpleNamespace(makedirs=Mock(), path=SimpleNamespace(join=Mock())),
-    }
 
-    # Dispatch 1
+
+def test_two_fleets_second_goes_full_without_preset(formation_block):
+    adapter = SimpleNamespace(click=Mock(return_value=True))
+    task = _task(adapter, fleet_count=2, plan_size=2)
+    ratio_mock, save_mock, selector, sleep_mock = Mock(), Mock(), Mock(), Mock()
+    ns = _ns(task, ratio_mock, save_mock, selector, sleep_mock)
+
+    # Dispatch 1: 50% and save slot 1
     exec(formation_block, ns)
+    ratio_mock.assert_called_once_with(adapter, 50)
+    save_mock.assert_called_once_with(adapter, slot_index=1)
+    selector.assert_not_called()
+    assert sleep_mock.call_args_list == [call(0.5), call(0.5)]
+
+    # Dispatch 2: 100% remaining troops, no preset at all (keeps the Queen)
+    for m in (ratio_mock, save_mock, selector, sleep_mock):
+        m.reset_mock()
+    task.current_dispatch_number = 2
+    exec(formation_block, ns)
+    ratio_mock.assert_not_called()
+    save_mock.assert_not_called()
+    selector.assert_not_called()
+
+    # Dispatch 3 (fleet 1 returned): reuse slot 1
+    task.current_dispatch_number = 3
+    exec(formation_block, ns)
+    selector.assert_called_once_with(adapter, preset_index=1)
+    save_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("plan,r1,r2", [(3, 33, 50), (4, 25, 33)])
+def test_three_plus_fleets_save_slot_1_and_2_then_select_slot_1(formation_block, plan, r1, r2):
+    adapter = SimpleNamespace(click=Mock(return_value=True))
+    task = _task(adapter, fleet_count=plan, plan_size=plan)
+    ratio_mock, save_mock, selector, sleep_mock = Mock(), Mock(), Mock(), Mock()
+    ns = _ns(task, ratio_mock, save_mock, selector, sleep_mock)
+
+    exec(formation_block, ns)
+    assert ratio_mock.call_args == call(adapter, r1)
     assert save_mock.call_args == call(adapter, slot_index=1)
 
-    # Dispatches 2 to 5
-    for idx in [2, 3, 1, 2]:
-        task.current_fleet_index = idx
-        select_mock.reset_mock()
+    task.current_dispatch_number = 2
+    exec(formation_block, ns)
+    assert ratio_mock.call_args == call(adapter, r2)
+    assert save_mock.call_args == call(adapter, slot_index=2)
+    selector.assert_not_called()
+    assert task._saved_presets == {1, 2}
+
+    for k in range(3, plan + 3):
+        ratio_mock.reset_mock()
+        save_mock.reset_mock()
+        selector.reset_mock()
+        task.current_dispatch_number = k
         exec(formation_block, ns)
-        assert select_mock.call_args == call(adapter, preset_index=1)
+        ratio_mock.assert_not_called()
+        save_mock.assert_not_called()
+        selector.assert_called_once_with(adapter, preset_index=1)
+
+
+def test_failed_set_out_retry_reuses_saved_slot_instead_of_resaving(formation_block):
+    adapter = SimpleNamespace(click=Mock(return_value=True))
+    task = _task(adapter, fleet_count=3, plan_size=3)
+    ratio_mock, save_mock, selector, sleep_mock = Mock(), Mock(), Mock(), Mock()
+    ns = _ns(task, ratio_mock, save_mock, selector, sleep_mock)
+
+    exec(formation_block, ns)  # dispatch 1 saves slot 1, Set Out then fails
+    save_mock.reset_mock()
+    exec(formation_block, ns)  # same dispatch number retried
+    save_mock.assert_not_called()
+    selector.assert_called_once_with(adapter, preset_index=1)
