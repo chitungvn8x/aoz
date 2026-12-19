@@ -1009,6 +1009,8 @@ class BioExplorationTask:
                 t_p = int(np.sum((hues_t >= 122) & (hues_t <= 165)))
                 t_b = int(np.sum((hues_t >= 92) & (hues_t <= 122)))
                 t_g = int(np.sum((hues_t >= 35) & (hues_t <= 88)))
+                print(f"[BioExplorationTask] slot {slot_idx} title hue px: purple={t_p} blue={t_b} green={t_g} "
+                      f"(sat_px={int(np.sum(mask_t))}, crop y{ty1}-{ty2} x{tx1}-{tx2}, screen {w}x{h}, template best={best_tier}:{best_score:.3f})")
 
                 if t_p >= 200 and t_p > t_b:
                     return self.TIER_PURPLE, 0.05
@@ -1027,6 +1029,8 @@ class BioExplorationTask:
                 n_p = int(np.sum((hues >= 122) & (hues <= 165)))
                 n_b = int(np.sum((hues >= 92) & (hues <= 122)))
                 n_g = int(np.sum((hues >= 35) & (hues <= 88)))
+                print(f"[BioExplorationTask] slot {slot_idx} item hue px: purple={n_p} blue={n_b} green={n_g} "
+                      f"(sat_px={int(np.sum(sat_mask))}, box y{ay1}-{ay2} x{ax1}-{ax2})")
 
                 if n_p >= 150 and n_p > n_b:
                     return self.TIER_PURPLE, 0.05
@@ -1291,6 +1295,12 @@ class BioExplorationTask:
                 best_slot = explorable_slots[0]
                 selected_slot = best_slot["slot"]
                 selected_tier = best_slot["tier"]
+                try:  # Diagnostics: keep the evaluated panel for tier tuning.
+                    from aoz_desktop.core.debug_frames import save_debug_frame
+                    save_debug_frame(screenshot, "", "bio_exploration_task",
+                                     f"pick_slot{selected_slot}_{selected_tier}_" + "-".join(s["tier"] for s in slot_evals))
+                except Exception:
+                    pass
                 self._update_progress(
                     "EVALUATING_TIERS",
                     f"Chọn nhóm phẩm chất cao nhất hiện có: Slot {selected_slot} ({selected_tier})",

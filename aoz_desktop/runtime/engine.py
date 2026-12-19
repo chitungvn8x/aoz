@@ -25,6 +25,7 @@ from aoz_desktop.services.profile_service import ProfileService
 from aoz_desktop.services.script_service import ScriptService
 from aoz_desktop.runtime.scheduler import PriorityScheduler, synchronized
 from aoz_desktop.runtime import timing
+from aoz_desktop.core.debug_frames import save_debug_frame
 
 logger = logging.getLogger(__name__)
 
@@ -1127,17 +1128,20 @@ class ProfileRunner(QObject):
             recovery = EntryRecovery(self._device_adapter, pattern_dir=_PATTERNS_DIR)
             entry_sc = recovery.capture_screenshot()
             cur_entry_st, _ = recovery.detect_state(entry_sc) if entry_sc is not None else (EntryState.UNKNOWN, 0.0)
-            is_entry_modal, _ = recovery.is_modal_container_confirmed(entry_sc) if entry_sc is not None else (False, "")
+            is_entry_modal, entry_modal_reason = recovery.is_modal_container_confirmed(entry_sc) if entry_sc is not None else (False, "")
 
             if cur_entry_st != target_entry or is_entry_modal:
                 self._emit("log_emitted", "INFO", "BOUNDARY",
-                           f"Task '{task_key}' requires ENTRY {target_entry.value}; current is {cur_entry_st.value} (modal={is_entry_modal}). Recovering boundary...")
+                           f"Task '{task_key}' requires ENTRY {target_entry.value}; current is {cur_entry_st.value} (modal={is_entry_modal}, modal_reason={entry_modal_reason}). Recovering boundary...")
+                save_debug_frame(entry_sc, self.profile_id, task_key, f"entry_{cur_entry_st.value}")
                 rec_ok, actual_entry_st, rec_reason = recovery.safe_return_to_target(
                     target_state=target_entry,
                     navigation_context={"task_key": task_key, "phase": "ENTRY"},
                     max_steps=4,
                     stop_event=self._stop_event
                 )
+                self._emit("log_emitted", "INFO", "BOUNDARY",
+                           f"Task '{task_key}' ENTRY recovery: ok={rec_ok}, state={actual_entry_st.value}, reason={rec_reason}")
                 if not rec_ok and rec_reason in (
                     "UNKNOWN_SCREEN_WITHOUT_DISMISSAL_EVIDENCE",
                     "LOADING_OR_SPLASH",
@@ -1236,16 +1240,17 @@ class ProfileRunner(QObject):
                 self._emit(
                     "log_emitted",
                     "WARNING", "TASK",
-                    f"Task '{task_key}' failed on attempt 1 ({result_type}). Checking screen state before Retry 1..."
+                    f"Task '{task_key}' failed on attempt 1 ({result_type}; error_code={error_code_str or '-'}; summary={getattr(res, 'summary', '') or '-'}). Checking screen state before Retry 1..."
                 )
                 # Verify and restore ENTRY boundary before Retry 1
                 retry_sc = recovery.capture_screenshot()
+                save_debug_frame(retry_sc, self.profile_id, task_key, f"fail1_{result_type}")
                 retry_st, _ = recovery.detect_state(retry_sc) if retry_sc is not None else (EntryState.UNKNOWN, 0.0)
-                is_retry_modal, _ = recovery.is_modal_container_confirmed(retry_sc) if retry_sc is not None else (False, "")
+                is_retry_modal, retry_modal_reason = recovery.is_modal_container_confirmed(retry_sc) if retry_sc is not None else (False, "")
 
                 if retry_st != target_entry or is_retry_modal:
                     self._emit("log_emitted", "INFO", "BOUNDARY",
-                               f"Before Retry 1: Screen is {retry_st.value} (modal={is_retry_modal}), target is {target_entry.value}. Recovering boundary...")
+                               f"Before Retry 1: Screen is {retry_st.value} (modal={is_retry_modal}, modal_reason={retry_modal_reason}), target is {target_entry.value}. Recovering boundary...")
                     rec_ok, actual_retry_st, rec_reason = recovery.safe_return_to_target(
                         target_state=target_entry,
                         navigation_context={"task_key": task_key, "phase": "ENTRY"},
@@ -1293,8 +1298,9 @@ class ProfileRunner(QObject):
                 self._emit(
                     "log_emitted",
                     "ERROR", "RECOVERY",
-                    f"Task '{task_key}' failed. Executing Safe-Skip to Main City..."
+                    f"Task '{task_key}' failed ({result_type}; error_code={error_code_str or '-'}; summary={getattr(res, 'summary', '') or '-'}). Executing Safe-Skip to Main City..."
                 )
+                save_debug_frame(recovery.capture_screenshot(), self.profile_id, task_key, f"fail2_{result_type}")
                 _t_skip = time.perf_counter()
                 safe_ok = self._safe_skip_to_main_city()
                 timing.record("safe_skip", time.perf_counter() - _t_skip)
@@ -1333,13 +1339,14 @@ class ProfileRunner(QObject):
             if res.success and not skipped:
                 post_sc = recovery.capture_screenshot()
                 post_st, _ = recovery.detect_state(post_sc) if post_sc is not None else (EntryState.UNKNOWN, 0.0)
-                is_post_modal, _ = recovery.is_modal_container_confirmed(post_sc) if post_sc is not None else (False, "")
+                is_post_modal, post_modal_reason = recovery.is_modal_container_confirmed(post_sc) if post_sc is not None else (False, "")
 
                 exit_valid = (post_st == expected_exit) and not is_post_modal
 
                 if not exit_valid:
                     self._emit("log_emitted", "WARNING", "BOUNDARY",
-                               f"Task '{task_key}' returned SUCCESS, but EXIT state is {post_st.value} (expected {expected_exit.value}, modal={is_post_modal}). Attempting safe return...")
+                               f"Task '{task_key}' returned SUCCESS, but EXIT state is {post_st.value} (expected {expected_exit.value}, modal={is_post_modal}, modal_reason={post_modal_reason}). Attempting safe return...")
+                    save_debug_frame(post_sc, self.profile_id, task_key, f"exit_{post_st.value}")
                     exit_rec_ok, final_exit_st, exit_rec_reason = recovery.safe_return_to_target(
                         target_state=expected_exit,
                         navigation_context={"task_key": task_key, "phase": "EXIT"},
@@ -1349,7 +1356,7 @@ class ProfileRunner(QObject):
                     recovered_clean = exit_rec_ok and (final_exit_st == expected_exit)
                     if recovered_clean:
                         self._emit("log_emitted", "INFO", "BOUNDARY",
-                                   f"Task '{task_key}' EXIT successfully recovered to {final_exit_st.value}.")
+                                   f"Task '{task_key}' EXIT successfully recovered to {final_exit_st.value} (reason={exit_rec_reason}).")
                     else:
                         err_msg = f"Task '{task_key}' completed work but failed EXIT contract: screen is {final_exit_st.value} (expected {expected_exit.value}, reason={exit_rec_reason})"
                         self._emit("log_emitted", "ERROR", "BOUNDARY", err_msg)

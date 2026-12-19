@@ -600,6 +600,7 @@ class MonsterTask:
 
         if state == MonsterGameState.WORLD_MAP_READY:
             return True, state
+        print(f"[MonsterTask] _ensure_world_map: current state={state.value} (score={score:.3f}); recovering to WORLD_MAP_READY")
 
         if state in (MonsterGameState.MONSTER_SEARCH_FOUND, MonsterGameState.MONSTER_ATTACK_MENU):
             # Already on World Map with a monster targeted. Press ESC to deselect.
@@ -2310,6 +2311,9 @@ class MonsterTask:
             # as visible bars + hidden "X Nhiều hơn" count, confirmed twice.
             # fleet_count caps ALL marches on the map, so no fleet is sent
             # before this count is known (the gate below re-confirms it).
+            print(f"[MonsterLoop] Config: fleet_count={fleet_count}, march_timeout={getattr(self.config, 'march_timeout', None)}, "
+                  f"poll_interval={poll_interval}, max_dispatches={raw_limit}, level={getattr(self.config, 'configured_level', None)}, "
+                  f"use_preset={getattr(self.config, 'use_preset', None)}, override_preset={getattr(self.config, 'override_preset', None)}")
             start_active = self._observe_total_marches(tracker) if fleet_count is not None else None
             print(f"[MonsterLoop] Start: {start_active} march(es) already on the map, fleet_count={fleet_count}.")
             if fleet_count is not None and start_active is not None and start_active >= fleet_count:
@@ -2367,7 +2371,8 @@ class MonsterTask:
                         consecutive_free = 0
                         remaining = fleet_gate_deadline - time.monotonic()
                         if remaining <= 0:
-                            print("[MonsterLoop] Timeout waiting for fleet return.")
+                            print(f"[MonsterLoop] Timeout waiting for fleet return (gate {timeout:.0f}s expired, "
+                                  f"last active={active}/{fleet_count}, dispatched={dispatch_count}).")
                             return _result(MonsterResult.TIMEOUT)
 
                         if active is None:
@@ -2386,7 +2391,8 @@ class MonsterTask:
                             world_map_check=lambda screen: self._detect_state(screen)[0] == MonsterGameState.WORLD_MAP_READY,
                         )
                         if not returned:
-                            print("[MonsterLoop] Timeout waiting for fleet return.")
+                            print(f"[MonsterLoop] Timeout waiting for fleet return (gate {timeout:.0f}s expired, "
+                                  f"last active={active}/{fleet_count}, dispatched={dispatch_count}).")
                             return _result(MonsterResult.TIMEOUT)
 
                     # Dynamic troop ratio calculation based on free fleet slots
@@ -2404,6 +2410,7 @@ class MonsterTask:
                     print(f"[MonsterLoop] Active fleets: {active}/{fleet_count} on map -> S_free = {s_free}. Next dispatch ratio: {ratio_str}")
 
                 result = self.run_dispatch()
+                print(f"[MonsterLoop] run_dispatch #{dispatch_count + 1} -> {getattr(result, 'value', result)}")
 
                 if result == MonsterResult.SUCCESS:
                     consecutive_transition_failures = 0

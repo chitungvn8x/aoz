@@ -535,6 +535,7 @@ class EntryRecovery:
                 continue
 
             has_modal_overlay = False
+            modal_reason = "-"
             if screen.size > 0 and screen.max() > 0:
                 try:
                     is_modal, modal_reason = self.is_modal_container_confirmed(screen)
@@ -576,6 +577,8 @@ class EntryRecovery:
 
             # Safe retraction is attempted once first. If an overlay persists, use
             # its contextual close control instead of issuing repeated blind ESCs.
+            print(f"[EntryRecovery] safe_return_to_target({target_state.value}): screen={final_state.value}, "
+                  f"modal_overlay={has_modal_overlay} ({modal_reason}) -> pressing ESC")
             self.press_esc()
             self.sleep_fn(0.5)
             fresh = self.capture_screenshot()
@@ -1568,6 +1571,8 @@ class EntryRecovery:
                 continue
 
             if allow_esc:
+                print(f"[EntryRecovery] Attempt {attempt + 1}/{max_attempts}: State UNKNOWN "
+                      f"(modal={is_dim_modal}, {modal_reason}), allow_esc=True -> pressing ESC")
                 self.press_esc()
                 self.sleep_fn(0.8)
             else:

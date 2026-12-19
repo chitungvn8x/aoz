@@ -26,6 +26,28 @@ from roi_adapter import (
 )
 
 
+_WRAPPER_FUNCS = {"press_esc", "_press_esc", "click", "_click", "send_key", "android_keyevent",
+                  "swipe", "_swipe", "click_box", "_click_box", "tap", "_tap"}
+
+
+def _caller_chain(depth: int = 3) -> str:
+    """Short 'file:line func' chain of the code that asked for an input event
+    (adapter/wrapper frames skipped). Diagnostics only."""
+    try:
+        import sys as _sys
+        frame = _sys._getframe(2)
+        out = []
+        while frame is not None and len(out) < depth:
+            code = frame.f_code
+            fname = os.path.basename(code.co_filename)
+            if fname not in ("phone_farm_adapter.py", "device_adapter.py") and code.co_name not in _WRAPPER_FUNCS:
+                out.append(f"{fname}:{frame.f_lineno} {code.co_name}")
+            frame = frame.f_back
+        return " <- ".join(out) or "?"
+    except Exception:
+        return "?"
+
+
 class PhoneFarmAdapter(DeviceAdapter):
     """
     Adapter dieu khien dien thoai Android that qua ADB truc tiep.
@@ -257,14 +279,14 @@ class PhoneFarmAdapter(DeviceAdapter):
         va gui lenh adb shell input tap.
         """
         dev_x, dev_y = self.map_to_device(norm_x, norm_y)
-        print(f"[PhoneFarmAdapter] CLICK norm=({norm_x}, {norm_y}) -> device=({dev_x}, {dev_y}) [scale={self.scale:.4f}]")
+        print(f"[PhoneFarmAdapter] CLICK norm=({norm_x}, {norm_y}) -> device=({dev_x}, {dev_y}) [scale={self.scale:.4f}] by {_caller_chain(2)}")
         self._run_adb_cmd(["shell", "input", "tap", str(dev_x), str(dev_y)])
 
     def swipe(self, norm_x1: int, norm_y1: int, norm_x2: int, norm_y2: int, duration_ms: int = 500) -> None:
         """Quy doi toa do normalized va thuc hien swipe tren thiet bi that."""
         dx1, dy1 = self.map_to_device(norm_x1, norm_y1)
         dx2, dy2 = self.map_to_device(norm_x2, norm_y2)
-        print(f"[PhoneFarmAdapter] SWIPE norm=({norm_x1},{norm_y1})->({norm_x2},{norm_y2}) => dev=({dx1},{dy1})->({dx2},{dy2}) [{duration_ms}ms]")
+        print(f"[PhoneFarmAdapter] SWIPE norm=({norm_x1},{norm_y1})->({norm_x2},{norm_y2}) => dev=({dx1},{dy1})->({dx2},{dy2}) [{duration_ms}ms] by {_caller_chain(2)}")
         self._run_adb_cmd(["shell", "input", "swipe", str(dx1), str(dy1), str(dx2), str(dy2), str(duration_ms)])
 
     def send_key(self, key: str) -> None:
@@ -278,7 +300,10 @@ class PhoneFarmAdapter(DeviceAdapter):
 
     def android_keyevent(self, keycode: int) -> None:
         """Gui Android keyevent (4 = BACK, 66 = ENTER, v.v.)."""
-        print(f"[PhoneFarmAdapter] KEYEVENT keycode={keycode}")
+        if int(keycode) == 4:
+            print(f"[PhoneFarmAdapter] KEYEVENT keycode=4 (BACK/ESC) by {_caller_chain(4)}")
+        else:
+            print(f"[PhoneFarmAdapter] KEYEVENT keycode={keycode} by {_caller_chain(1)}")
         self._run_adb_cmd(["shell", "input", "keyevent", str(keycode)])
 
     def input_text(self, text: str) -> None:

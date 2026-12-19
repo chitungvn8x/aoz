@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 from aoz_desktop.core.task_registry import TaskRegistry, normalize_task_key
 
 logger = logging.getLogger(__name__)
+_event_logger = logging.getLogger("aoz.print.task_event")
 
 
 class StandardTaskLifecycle(str, Enum):
@@ -99,6 +100,13 @@ class UnifiedTaskAdapter:
             "lifecycle_state": self.lifecycle_state.value,
             "timestamp": time.time(),
         })
+        try:  # Debug log only (aoz.print.* never reaches the main log).
+            import threading as _threading
+            _tag = (_threading.current_thread().name or "").replace("ProfileRunner-", "")
+            _brief = {k: v for k, v in payload.items() if k not in ("timestamp", "task_key", "lifecycle_state")}
+            _event_logger.info("[%s] %s %s %s", _tag, self.canonical_key, event_type, _brief)
+        except Exception:
+            pass
         if self.event_callback:
             try:
                 self.event_callback(event_type, payload)
@@ -336,6 +344,14 @@ class UnifiedTaskAdapter:
         # Unified Fleet Limit for Gather:
         # Strictly never use max(1, available_slots) to force dispatches when slots are 0 or negative.
         available_dispatches = max(0, fleet_count - active_fleets)
+        logger.info("[GatherAdapter] Fleet probe at start: %d march(es) on map, fleet_count=%d -> %d free.",
+                    active_fleets, fleet_count, available_dispatches)
+        if active_fleets > 0:
+            try:  # Diagnostics: which marches (gather/monster) were out at gather start.
+                from aoz_desktop.core.debug_frames import save_debug_frame
+                save_debug_frame(sc_probe, "", self.canonical_key, f"start_marches{active_fleets}")
+            except Exception:
+                pass
         if available_dispatches <= 0 or active_fleets >= fleet_count:
             logger.info(
                 "GatherTask: All %d fleets already active on map (%d detected). Handing off to dynamic schedule.",
