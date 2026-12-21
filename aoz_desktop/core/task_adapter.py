@@ -241,6 +241,55 @@ class UnifiedTaskAdapter:
         else:
             return self._run_adr0005_standard_task(cfg)
 
+    def _read_gather_remaining_seconds(self, screenshot) -> Optional[int]:
+        """Longest remaining gather countdown among all marches on the World Map.
+
+        Reads the visible march bars; when more marches hide under
+        "X Nhiều hơn ▼" the list is expanded, read, and collapsed again.
+
+        Never raises: an unexpected exception in a task marks the profile
+        BLOCKED, while an unread timer only means "no dynamic wake"
+        (the scheduler then uses its fallback interval).
+        """
+        try:
+            return self._read_gather_remaining_seconds_unsafe(screenshot)
+        except Exception as e:
+            logger.warning("[GatherAdapter] Gather timer read failed (no dynamic wake): %s", e)
+            return None
+
+    def _read_gather_remaining_seconds_unsafe(self, screenshot) -> Optional[int]:
+        from gather_scheduler import read_march_queue_gather_time
+        from fleet_tracker import FleetTracker, read_march_rows
+
+        if screenshot is None or getattr(screenshot, "size", 0) == 0:
+            return None
+        rows = read_march_rows(screenshot)
+        if not rows:  # legacy layouts / template path
+            return read_march_queue_gather_time(screenshot, default_fallback_seconds=None)
+        texts = [r["text"] for r in rows]
+        secs = [r["seconds"] for r in rows if r["gathering"] and r["seconds"]]
+
+        tracker = FleetTracker()
+        toggle = tracker.find_list_toggle(screenshot, expanded=False) if len(rows) == 2 else None
+        if toggle is not None and hasattr(self.device_adapter, "click"):
+            logger.info("[GatherAdapter] Expanding march list at %s to read hidden marches", toggle)
+            self.device_adapter.click(*toggle)
+            time.sleep(1.2)
+            expanded = self.device_adapter.capture_game_area()
+            rows2 = read_march_rows(expanded) if expanded is not None else []
+            if len(rows2) > len(rows):
+                texts = [r["text"] for r in rows2]
+                secs = [r["seconds"] for r in rows2 if r["gathering"] and r["seconds"]]
+            collapse = tracker.find_list_toggle(expanded, expanded=True) if expanded is not None else None
+            if collapse is not None:
+                self.device_adapter.click(*collapse)
+                time.sleep(0.8)
+            else:
+                logger.warning("[GatherAdapter] March list collapse control not found; list left as is")
+
+        logger.info("[GatherAdapter] March list: %s -> gather timers %s", texts, secs)
+        return max(secs) if secs else None
+
     def _run_gather_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run GatherTask with unified fleet limit, proactive FleetTracker check, and dynamic wake extraction."""
         from gather_task import GatherTask, GatherConfig, GatherResult, GameState
@@ -362,7 +411,7 @@ class UnifiedTaskAdapter:
                 next_wake_at = float(existing_due)
             else:
                 if sc_probe is not None and getattr(sc_probe, "size", 0) > 0:
-                    actual_sec = read_march_queue_gather_time(sc_probe, default_fallback_seconds=None)
+                    actual_sec = self._read_gather_remaining_seconds(sc_probe)
                     if actual_sec is not None and actual_sec > 0:
                         next_wake_at = time.time() + actual_sec + 120.0
                 if next_wake_at is None and parsed_estimated_sec is not None and parsed_estimated_sec > 0:
@@ -530,7 +579,7 @@ class UnifiedTaskAdapter:
 
                 # Fleets have arrived. Read actual gathering time remaining via OCR
                 sc_map = self.device_adapter.capture_game_area()
-                actual_gather_sec = read_march_queue_gather_time(sc_map, default_fallback_seconds=None)
+                actual_gather_sec = self._read_gather_remaining_seconds(sc_map)
 
                 # Retry up to 3 times if first read returned None
                 attempts = 0
@@ -539,7 +588,7 @@ class UnifiedTaskAdapter:
                         break
                     time.sleep(2.0)
                     sc_map = self.device_adapter.capture_game_area()
-                    actual_gather_sec = read_march_queue_gather_time(sc_map, default_fallback_seconds=None)
+                    actual_gather_sec = self._read_gather_remaining_seconds(sc_map)
                     attempts += 1
 
                 if actual_gather_sec is not None and actual_gather_sec > 0:

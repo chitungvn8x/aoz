@@ -41,6 +41,122 @@ def _strip_top_inset(screenshot: np.ndarray) -> np.ndarray:
     return screenshot[top:] if 0 < top < screenshot.shape[0] // 4 else screenshot
 
 
+def _top_inset(screenshot: np.ndarray) -> int:
+    """Height of the top letterbox band removed by _strip_top_inset (0 if none)."""
+    try:
+        from roi_adapter import get_viewport_insets
+        top, _ = get_viewport_insets(screenshot.shape[0])
+    except Exception:
+        return 0
+    return int(top) if 0 < top < screenshot.shape[0] // 4 else 0
+
+
+# Countdown on a march bar: "01:45:58" / "08:16"; OCR often turns ':' into '.' or ','.
+_BAR_TIMER_RE = re.compile(r"(?<!\d)(\d{1,2})[:.,;*](\d{2})(?:[:.,;*](\d{2}))?(?!\d)")
+# Gathering bars read "Thu thập (Tiến hành)" (VN) / "Gathering" (EN). OCR is
+# English-only, so match loosely: "Thu thap", "Thuuiap", "Thujtiap", ...
+_GATHER_STATUS_RE = re.compile(r"\bthu|gather|collect", re.IGNORECASE)
+
+
+# Gather march states (VN): "Thu thập (Trên đường)" = travelling to the mine,
+# "Thu thập (Tiến hành)" = gathering, "Thu thập (Quay về)" = returning home.
+# Only "Tiến hành" carries the remaining gather time. English-only OCR reads it
+# as "(Tien hanh)", "(ien hanh)", "(len hanh)", "(iei lianh)", "(ieihanh)":
+# all contain "anh", which "Trên đường" and "Quay về" do not.
+_IN_PROGRESS_STATUS_RE = re.compile(r"anh|gathering", re.IGNORECASE)
+_NOT_GATHERING_STATUS_RE = re.compile(r"quay|return|duong|d[uư]ờng|tren|on the way|march", re.IGNORECASE)
+_MORE_LABEL_RE = re.compile(r"nhi|h[o0]n\b|more", re.IGNORECASE)
+
+
+def _is_gathering_status(text: str) -> bool:
+    """True only for "Thu thập (Tiến hành)" (gathering at the mine)."""
+    status = re.split(r"\d{1,2}[:.,;*]\d{2}", text or "", maxsplit=1)[0]
+    return bool(
+        _GATHER_STATUS_RE.search(status)
+        and _IN_PROGRESS_STATUS_RE.search(status)
+        and not _NOT_GATHERING_STATUS_RE.search(status)
+    )
+
+
+def _hms(h: int, mnt: int, s: int) -> Optional[int]:
+    if mnt >= 60 or s >= 60:
+        return None
+    total = h * 3600 + mnt * 60 + s
+    return total if total > 0 else None
+
+
+def _parse_bar_timer(text: str) -> Optional[int]:
+    m = _BAR_TIMER_RE.search(text or "")
+    if m:
+        a, b, c = m.group(1), m.group(2), m.group(3)
+        if c is not None:
+            return _hms(int(a), int(b), int(c))
+        # "01.3241" / "0133.21": OCR dropped one separator of HH:MM:SS.
+        tail = (text or "")[m.end():m.end() + 3]
+        if not re.match(r"\d", tail):
+            head = (text or "")[max(0, m.start() - 2):m.start()]
+            if not re.search(r"\d", head):
+                return _hms(0, int(a), int(b))
+    for part in re.split(r"\|", text or ""):
+        part = part.strip()
+        if not part or re.search(r"[^\d.,:;*\s]", part):
+            continue
+        digits = re.sub(r"\D", "", part)
+        if len(digits) == 6:
+            return _hms(int(digits[:2]), int(digits[2:4]), int(digits[4:]))
+        if len(digits) == 4:
+            return _hms(0, int(digits[:2]), int(digits[2:]))
+    return None
+
+
+def read_march_rows(screenshot: np.ndarray, ocr_reader=None) -> list:
+    """OCR every visible march bar on WORLD_MAP_READY (top-left march list).
+
+    Rows are located by their green right-hand button (FleetTracker._find_bar_rows);
+    the status + countdown text sits in the green bar left of that button.
+    Returns [{"row": (top, bottom) in the frame given, "text": str,
+              "seconds": int|None, "gathering": bool}, ...] top to bottom.
+    """
+    if screenshot is None or not isinstance(screenshot, np.ndarray) or screenshot.size == 0:
+        return []
+    top = _top_inset(screenshot)
+    frame = screenshot[top:] if top else screenshot
+    rows = FleetTracker._find_bar_rows(frame)
+    if not rows:
+        return []
+    reader = ocr_reader
+    if reader is None:
+        try:
+            from gather_scheduler import get_easyocr_reader
+            reader = get_easyocr_reader()
+        except Exception:
+            reader = None
+    if reader is None:
+        return []
+
+    w = frame.shape[1]
+    x0, x1 = int(w * 0.075), int(w * 0.325)  # green status bar (30..130 on 400 px)
+    out = []
+    for y0, y1 in rows:
+        roi = frame[y0:y1, x0:x1]
+        text = ""
+        try:
+            up = cv2.resize(roi, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            parts = reader.readtext(up, detail=0, paragraph=False)
+            text = " | ".join(
+                (p[1] if isinstance(p, (tuple, list)) and len(p) >= 2 else str(p)) for p in (parts or [])
+            )
+        except Exception:
+            text = ""
+        out.append({
+            "row": (y0 + top, y1 + top),
+            "text": text,
+            "seconds": _parse_bar_timer(text),
+            "gathering": _is_gathering_status(text),
+        })
+    return out
+
+
 class FleetState(Enum):
     ACTIVE = "ACTIVE"
     RETURNING = "RETURNING"
@@ -281,9 +397,58 @@ class FleetTracker:
 
         return 1
 
+    def find_list_toggle(self, screenshot: np.ndarray, expanded: bool = False) -> Optional[Tuple[int, int]]:
+        """Tap point of the march-list toggle, in the coordinates of *screenshot*.
+
+        expanded=False: the "X Nhiều hơn ▼" control under the 2 visible bars.
+        expanded=True:  the "▲" control under the last row of the expanded list.
+        Returns None when the control is not found.
+        """
+        if screenshot is None or not isinstance(screenshot, np.ndarray) or screenshot.size == 0:
+            return None
+        top = _top_inset(screenshot)
+        frame = screenshot[top:] if top else screenshot
+        h, w = frame.shape[:2]
+        rows = self._find_bar_rows(frame)
+        if len(rows) < 2 or (not expanded and len(rows) > 2):
+            return None
+        y0 = rows[-1][1] + 2
+        region = frame[y0:min(h, y0 + 45), 0:min(w, 130)]
+        tri = self._find_dropdown_triangle(region, pointing_down=not expanded)
+        if tri is None:
+            return None
+        tx, ty, tw, th = tri
+        if not expanded:
+            # Yellow mine tiles under the list can pass the triangle shape test;
+            # tap only when the "X Nhiều hơn" label is really there.
+            reader = self.ocr_reader
+            if reader is None:
+                try:
+                    from gather_scheduler import get_easyocr_reader
+                    reader = get_easyocr_reader()
+                except Exception:
+                    reader = None
+            if reader is None:
+                return None
+            band = frame[y0:min(h, y0 + 40), 0:min(w, 130)]
+            try:
+                up = cv2.resize(band, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+                words = " ".join(
+                    (p[1] if isinstance(p, (tuple, list)) and len(p) >= 2 else str(p))
+                    for p in (reader.readtext(up, detail=0) or [])
+                )
+            except Exception:
+                return None
+            if not _MORE_LABEL_RE.search(words):
+                return None
+        return int(tx + tw // 2), int(y0 + ty + th // 2 + top)
+
     @staticmethod
-    def _find_dropdown_triangle(region: np.ndarray):
-        """Find the small ▼ (yellow in EN, cyan in VN builds); (x, y, w, h) or None."""
+    def _find_dropdown_triangle(region: np.ndarray, pointing_down: bool = True):
+        """Find the small ▼ (yellow in EN, cyan in VN builds); (x, y, w, h) or None.
+
+        pointing_down=False finds the ▲ shown under an expanded march list.
+        """
         if region is None or region.size == 0:
             return None
         hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
@@ -303,7 +468,8 @@ class FleetTracker:
                 cv2.drawContours(cmask, [c], -1, 255, -1)
                 widths = (cmask[y:y + bh, x:x + bw] > 0).sum(axis=1)
                 third = max(1, bh // 3)
-                if widths[:third].mean() <= widths[-third:].mean():
+                top_wider = widths[:third].mean() > widths[-third:].mean()
+                if top_wider != pointing_down:
                     continue
                 if best is None or area > best[0]:
                     best = (area, (x, y, bw, bh))

@@ -310,6 +310,20 @@ def read_march_queue_gather_time(
             pass
 
     if bar_crop is None or bar_crop.size == 0:
+        # frame_march_queue_bar.* was never shipped: read the live march list
+        # ("Thu thập (Tiến hành) HH:MM:SS" bars, top-left of the World Map).
+        try:
+            from fleet_tracker import read_march_rows
+            rows = read_march_rows(screenshot, ocr_reader=ocr_reader)
+        except Exception as e:
+            print(f"[gather_scheduler] march list read failed: {e}")
+            rows = []
+        secs = [r["seconds"] for r in rows if r.get("gathering") and r.get("seconds")]
+        if secs:
+            print(f"[gather_scheduler] Gather time from march list: {[r['text'] for r in rows]} -> max {max(secs)}s")
+            return max(secs)
+        if rows:
+            print(f"[gather_scheduler] March list has no readable gather timer: {[r['text'] for r in rows]}")
         return default_fallback_seconds
 
     # The countdown timer resides in the bottom half of the march bar
