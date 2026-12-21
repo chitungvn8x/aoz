@@ -1951,6 +1951,19 @@ class BuildingUpgradeTask:
                 logger.debug("find_close_x_button exception: %s", e)
 
         if close_pos is not None:
+            # Popup policy: ESC first, Close X only when ESC did not close it.
+            how = None
+            dismiss = getattr(self.entry_recovery, "dismiss_popup_esc_first", None)
+            if callable(dismiss):
+                try:
+                    result = dismiss(screen, close_threshold=0.12)
+                    if isinstance(result, tuple) and len(result) == 2:
+                        how = result[1]
+                except Exception as e:
+                    logger.debug("dismiss_popup_esc_first exception: %s", e)
+            if how is not None:
+                logger.info("Dismissing popup (ESC first): %s (X seen at %s)", how, close_pos)
+                return True, None
             cx, cy = close_pos
             logger.info("Dismissing popup via Close X at (%d, %d)", cx, cy)
             if hasattr(self.adapter, "click"):

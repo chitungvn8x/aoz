@@ -32,6 +32,7 @@ import cv2
 import numpy as np
 
 from entry_recovery import EntryRecovery, EntryState
+from entry_recovery import dismiss_popup_esc_first as _dismiss_popup_esc_first
 
 
 class DailyLoginState(Enum):
@@ -785,7 +786,10 @@ class DailyLoginTask:
                         sc, threshold=self.config.close_x_threshold
                     )
                     if close_pos is not None:
-                        self._click(close_pos[0], close_pos[1])
+                        # Popup policy: ESC first, Close X only as fallback.
+                        if not _dismiss_popup_esc_first(self.entry_recovery, sc, close_pos,
+                                                        self.config.close_x_threshold):
+                            self._click(close_pos[0], close_pos[1])
                         self.sleep_fn(0.5)
 
                 # Ensure UI is at MAIN_CITY

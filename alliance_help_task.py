@@ -32,10 +32,12 @@ import numpy as np
 
 try:
     from entry_recovery import EntryRecovery, EntryState
+    from entry_recovery import dismiss_popup_esc_first as _dismiss_popup_esc_first
 except ImportError:
     import sys
     sys.path.insert(0, r"D:\Automation AI Tool\AOZ_ALLIANCE_HELP")
     from entry_recovery import EntryRecovery, EntryState
+    from entry_recovery import dismiss_popup_esc_first as _dismiss_popup_esc_first
 
 
 class AllianceHelpState(Enum):
@@ -842,7 +844,10 @@ class AllianceHelpTask:
                     screenshot, threshold=self.config.close_threshold
                 )
                 if close_pos is not None:
-                    self.entry_recovery.click(close_pos[0], close_pos[1])
+                    # Popup policy: ESC first, Close X only as fallback.
+                    if not _dismiss_popup_esc_first(self.entry_recovery, screenshot, close_pos,
+                                                    self.config.close_threshold):
+                        self.entry_recovery.click(close_pos[0], close_pos[1])
                     self.sleep_fn(1.0)
                     continue
 

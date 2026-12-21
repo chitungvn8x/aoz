@@ -1233,10 +1233,11 @@ class TestSafeTaskLevelEscFallback(unittest.TestCase):
 
         self.assertTrue(self.recovery.is_purchase_or_resource_confirm(sc_confirm))
 
-        # 1) safe_return_to_target with Close-X present -> clicks Close-X, no ESC, reaches target
+        # 1) safe_return_to_target with Close-X present -> popup policy: ESC first,
+        #    the dialog persists, so Close-X is clicked as fallback; reaches target
         self.adapter.clicks.clear()
         self.adapter.keyevents.clear()
-        self.recovery.capture_screenshot = MagicMock(side_effect=[sc_confirm, sc_city])
+        self.recovery.capture_screenshot = MagicMock(side_effect=[sc_confirm, sc_confirm, sc_city])
         self.recovery.detect_state = MagicMock(
             side_effect=[(EntryState.UNKNOWN, 1.0), (EntryState.MAIN_CITY, 0.02)]
         )
@@ -1255,12 +1256,12 @@ class TestSafeTaskLevelEscFallback(unittest.TestCase):
         self.assertEqual(state, EntryState.MAIN_CITY)
         self.assertEqual(reason, "REACHED_TARGET")
         self.assertEqual(self.adapter.clicks, [(350, 120)])
-        self.assertEqual(self.adapter.keyevents, [])
+        self.assertEqual(len(self.adapter.keyevents), 1)
 
-        # 2) ensure_entry_state with Close-X present -> clicks Close-X, no ESC, reaches target
+        # 2) ensure_entry_state with Close-X present -> ESC first, Close-X fallback, reaches target
         self.adapter.clicks.clear()
         self.adapter.keyevents.clear()
-        self.recovery.capture_screenshot = MagicMock(side_effect=[sc_confirm, sc_city])
+        self.recovery.capture_screenshot = MagicMock(side_effect=[sc_confirm, sc_confirm, sc_city])
         self.recovery.detect_state = MagicMock(
             side_effect=[(EntryState.UNKNOWN, 1.0), (EntryState.MAIN_CITY, 0.02)]
         )
@@ -1274,7 +1275,7 @@ class TestSafeTaskLevelEscFallback(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(state, EntryState.MAIN_CITY)
         self.assertEqual(self.adapter.clicks, [(350, 120)])
-        self.assertEqual(self.adapter.keyevents, [])
+        self.assertEqual(len(self.adapter.keyevents), 1)
 
         # 3) safe_return_to_target without Close-X -> suppresses ESC and fails closed
         self.adapter.clicks.clear()

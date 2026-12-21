@@ -407,6 +407,8 @@ class EntryRecovery:
                     matched_patch = sc_roi[min_loc[1]:min_loc[1] + ph, min_loc[0]:min_loc[0] + pw]
                     if matched_patch.std() < 5.0:
                         continue
+                    if not self._is_close_x_shape(matched_patch, pat):
+                        continue
                     cx = x1 + min_loc[0] + pw // 2
                     cy = y1 + min_loc[1] + ph // 2
                     excluded, _ = self.is_in_hud_exclusion_zone(cx, cy, w, h, modal_confirmed=True)
@@ -555,10 +557,8 @@ class EntryRecovery:
                     self.sleep_fn(1.0)
                     continue
                 if protected_reason == "PURCHASE_OR_RESOURCE_CONFIRM":
-                    close_pos = self.find_close_x_button(screen, threshold=0.12)
-                    if close_pos is not None:
-                        self.click(*close_pos)
-                        self.sleep_fn(0.5)
+                    if self.find_close_x_button(screen, threshold=0.12) is not None:
+                        self.dismiss_popup_esc_first(screen, close_threshold=0.12, settle_s=0.5)
                         continue
                 return False, final_state, f"PROTECTED_STATE: {protected_reason}"
 
@@ -615,10 +615,8 @@ class EntryRecovery:
                     self.sleep_fn(1.0)
                     continue
                 if fresh_reason == "PURCHASE_OR_RESOURCE_CONFIRM":
-                    close_pos = self.find_close_x_button(fresh, threshold=0.12)
-                    if close_pos is not None:
-                        self.click(*close_pos)
-                        self.sleep_fn(0.5)
+                    if self.find_close_x_button(fresh, threshold=0.12) is not None:
+                        self.dismiss_popup_esc_first(fresh, close_threshold=0.12, settle_s=0.5)
                         continue
                 return False, final_state, f"PROTECTED_STATE: {fresh_reason}"
 
@@ -638,6 +636,59 @@ class EntryRecovery:
             if final_state == target_state:
                 return True, target_state, "REACHED_TARGET"
         return False, final_state, "MAX_STEPS_EXCEEDED"
+
+    # A colour/intensity match (TM_SQDIFF_NORMED) alone accepts any patch whose
+    # palette resembles the template -- e.g. the pale-blue "Nu vuong bang gia"
+    # event icon/art matched close_x_white at score ~0.018 on every screen
+    # (2026-12-20 farm log, all phones BLOCKED).  A real X must also correlate
+    # in shape; every false hit on that day scored <= 0.31 here.
+    CLOSE_X_SHAPE_MIN_CC = 0.6
+
+    @staticmethod
+    def _close_x_shape_score(patch: np.ndarray, pat: np.ndarray) -> float:
+        """Grayscale normalized cross-correlation between a matched patch and the X template."""
+        try:
+            g1 = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY) if patch.ndim == 3 else patch
+            g2 = cv2.cvtColor(pat, cv2.COLOR_BGR2GRAY) if pat.ndim == 3 else pat
+            if g1.shape != g2.shape or float(g1.std()) < 1.0 or float(g2.std()) < 1.0:
+                return 0.0
+            return float(cv2.matchTemplate(g1, g2, cv2.TM_CCOEFF_NORMED)[0, 0])
+        except Exception:
+            return 0.0
+
+    def _is_close_x_shape(self, patch: np.ndarray, pat: np.ndarray) -> bool:
+        return self._close_x_shape_score(patch, pat) >= self.CLOSE_X_SHAPE_MIN_CC
+
+    def dismiss_popup_esc_first(
+        self,
+        screenshot: Optional[np.ndarray] = None,
+        close_threshold: float = 0.12,
+        settle_s: float = 1.0,
+    ) -> Tuple[bool, str]:
+        """Close the popup on screen with ESC first; Close-X is only the fallback.
+
+        If the ESC brings up the exit-game prompt there was no popup to close:
+        the prompt is cancelled ('Không') and NO_POPUP_ESC_EXIT_PROMPT returned.
+
+        Returns (acted, how) with how in ESC_SENT, ESC_CLOSED, CLOSE_X,
+        NO_POPUP_ESC_EXIT_PROMPT.
+        """
+        print("[EntryRecovery] Popup dismiss: ESC first")
+        self.press_esc()
+        self.sleep_fn(settle_s)
+        fresh = self.capture_screenshot()
+        if fresh is None:
+            return True, "ESC_SENT"
+        if self.handle_exit_game_modal(fresh):
+            print("[EntryRecovery] ESC raised the exit-game prompt -> no popup was open; cancelled it")
+            return True, "NO_POPUP_ESC_EXIT_PROMPT"
+        close_pos = self.find_close_x_button(fresh, threshold=close_threshold)
+        if close_pos is None:
+            return True, "ESC_CLOSED"
+        print(f"[EntryRecovery] Popup still open after ESC -> Close X at {close_pos}")
+        self.click(*close_pos)
+        self.sleep_fn(settle_s)
+        return True, "CLOSE_X"
 
     def press_esc(self) -> None:
         """Send a single ESC keyevent to emulator safely."""
@@ -980,17 +1031,27 @@ class EntryRecovery:
         # 3. Full-screen takeover ad: No dim backdrop, but has an ultra-high-confidence
         # close X match (score <= 0.04) in top-right
         best_x_score = 1.0
+        best_x_shape = 0.0
+        roi_x = screenshot[90:min(190, h), 310:min(390, w)]
         for _, pat in self.close_patterns:
             ph, pw = pat.shape[:2]
-            roi_x = screenshot[90:min(190, h), 310:min(390, w)]
             if roi_x.shape[0] >= ph and roi_x.shape[1] >= pw:
                 res = cv2.matchTemplate(roi_x, pat, cv2.TM_SQDIFF_NORMED)
-                best_x_score = min(best_x_score, float(res.min()))
+                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
+                if min_val > 0.04:
+                    best_x_score = min(best_x_score, float(min_val))
+                    continue
+                patch = roi_x[min_loc[1]:min_loc[1] + ph, min_loc[0]:min_loc[0] + pw]
+                shape = self._close_x_shape_score(patch, pat)
+                if shape >= self.CLOSE_X_SHAPE_MIN_CC:
+                    return True, f"FULLSCREEN_AD_STRICT_X(score={float(min_val):.4f}, shape={shape:.2f})"
+                best_x_score = min(best_x_score, float(min_val))
+                best_x_shape = max(best_x_shape, shape)
 
-        if best_x_score <= 0.04:
-            return True, f"FULLSCREEN_AD_STRICT_X(score={best_x_score:.4f})"
-
-        return False, f"NO_MODAL_DETECTED(edge_mean={edge_mean:.1f}, best_x={best_x_score:.4f})"
+        return False, (
+            f"NO_MODAL_DETECTED(edge_mean={edge_mean:.1f}, best_x={best_x_score:.4f}, "
+            f"x_shape={best_x_shape:.2f})"
+        )
 
     def is_dim_or_modal_present(self, screenshot: Optional[np.ndarray]) -> Tuple[bool, str]:
         """
@@ -1198,6 +1259,8 @@ class EntryRecovery:
                 if min_val < best_score:
                     matched_patch = sc_roi[min_loc[1]:min_loc[1] + ph, min_loc[0]:min_loc[0] + pw]
                     if matched_patch.std() < 5.0:
+                        continue
+                    if not self._is_close_x_shape(matched_patch, pat):
                         continue
                     cx = x1 + min_loc[0] + pw // 2
                     cy = y1 + min_loc[1] + ph // 2
@@ -1451,9 +1514,8 @@ class EntryRecovery:
                 elif "PURCHASE" in prot_reason or "RESOURCE" in prot_reason:
                     close_pos = self.find_close_x_button(screenshot, threshold=0.12)
                     if close_pos is not None:
-                        print(f"[EntryRecovery] Purchase / Resource confirmation detected ({prot_reason}). Dismissing via Close-X at {close_pos}.")
-                        self.click(*close_pos)
-                        self.sleep_fn(0.5)
+                        print(f"[EntryRecovery] Purchase / Resource confirmation detected ({prot_reason}). Dismissing ESC first (Close-X at {close_pos} as fallback).")
+                        self.dismiss_popup_esc_first(screenshot, close_threshold=0.12, settle_s=0.5)
                         continue
                     print(f"[EntryRecovery] Purchase / Resource confirmation detected ({prot_reason}). Generic dismissal suppressed.")
                     self.sleep_fn(1.0)
@@ -1667,6 +1729,24 @@ class EntryRecovery:
         final_sc = self.capture_screenshot()
         final_state, _ = self.detect_state(final_sc)
         return final_state in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY), final_state
+
+
+def dismiss_popup_esc_first(entry_recovery, screenshot, close_pos, close_threshold: float = 0.12) -> bool:
+    """Task-side helper for the popup policy: ESC first, Close X as fallback.
+
+    Returns True when EntryRecovery.dismiss_popup_esc_first handled the popup;
+    False tells the caller to fall back to its legacy direct Close-X click
+    (e.g. a test double without the method).
+    """
+    dismiss = getattr(entry_recovery, "dismiss_popup_esc_first", None)
+    if not callable(dismiss) or not isinstance(entry_recovery, EntryRecovery):
+        return False
+    try:
+        acted, how = dismiss(screenshot, close_threshold=close_threshold)
+    except Exception:
+        return False
+    print(f"[PopupPolicy] ESC-first dismiss: {how} (X seen at {close_pos})")
+    return bool(acted)
 
 
 def ensure_entry_state(
