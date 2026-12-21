@@ -192,3 +192,20 @@ def test_live_s10_expanded_list_texts():
     gathering = [t for t in texts if fleet_tracker._is_gathering_status(t)]
     assert gathering == texts[2:]
     assert [_parse_bar_timer(t) for t in gathering] == [20477, 22485]
+
+
+def test_yellow_blob_without_real_dropdown_adds_no_phantom_fleet(monkeypatch):
+    """2026-12-20: yellow mine tiles under bar 2 were counted as '1 Nhiều hơn' (+1 fleet)."""
+    import cv2
+    monkeypatch.setattr(fleet_tracker, "_top_inset", lambda _s: 0)
+    img = _map_with_rows([124, 158])
+    pts = np.array([[55, 197], [66, 197], [60, 204]], dtype=np.int32)
+    cv2.fillPoly(img, [pts], (0, 230, 255))  # yellow triangle-ish blob, not the real control
+    tracker = FleetTracker(pattern_dir=os.path.join(ROOT, "patterns", "Monster"), ocr_reader=FakeReader([]))
+    assert tracker.detect_more_fleets(img, visible_bars=2) == 0
+
+    real = cv2.imread(os.path.join(ROOT, "patterns", "Monster", "dropdown_triangle.png"))
+    img2 = _map_with_rows([124, 158])
+    img2[208:208 + real.shape[0], 59:59 + real.shape[1]] = real
+    tracker2 = FleetTracker(pattern_dir=os.path.join(ROOT, "patterns", "Monster"), ocr_reader=FakeReader(["1 Nhieu hon"]))
+    assert tracker2.detect_more_fleets(img2, visible_bars=2) == 1

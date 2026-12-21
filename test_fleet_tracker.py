@@ -279,10 +279,13 @@ def _make_2_bars_with_triangle_image():
     bh, bw = btn.shape[:2]
     sc[108:108 + bh, 115:115 + bw] = btn
     sc[145:145 + bh, 115:115 + bw] = btn
-    # Draw synthetic yellow dropdown triangle in roi_drop = sc[175:205, 10:75]
-    # Contour geometry expects bx in [35, 62], by in [8, 25], bw in 5..16, bh in 4..14, area >= 12
-    tri_pts = np.array([[10 + 45, 175 + 12], [10 + 55, 175 + 12], [10 + 50, 175 + 20]], dtype=np.int32)
-    cv2.fillPoly(sc, [tri_pts], (0, 230, 255))
+    # Stamp the real "Nhiều hơn" dropdown triangle (cyan on VN builds) under bar 2.
+    # A hand-drawn yellow polygon is no longer accepted: detect_more_fleets now
+    # requires the dropdown_triangle.png template, so yellow mine tiles cannot
+    # add a phantom fleet (2026-12-20 farm frames).
+    tri = cv2.imread(os.path.join("patterns", "Monster", "dropdown_triangle.png"))
+    th, tw = tri.shape[:2]
+    sc[187:187 + th, 55:55 + tw] = tri
     return sc
 
 
@@ -304,7 +307,7 @@ def test_detect_more_fleets_ocr_counts_4_and_5_active_fleets():
 
 
 def test_detect_more_fleets_synthetic_triangle_without_ocr_falls_back_to_1():
-    """Synthetic yellow triangle without OCR digits (or out-of-range) falls back to 1."""
+    """Real dropdown triangle without OCR digits (or out-of-range) falls back to 1."""
     sc = _make_2_bars_with_triangle_image()
 
     empty_reader = MagicMock()

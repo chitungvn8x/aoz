@@ -366,16 +366,17 @@ class FleetTracker:
             region = screenshot[175:205, 0:75]
 
         tri = self._find_dropdown_triangle(region)
-        if tri is None and self.dropdown_triangle_template is not None:
-            roi_drop = screenshot[175:205, 10:75]
-            if (roi_drop.shape[0] >= self.dropdown_triangle_template.shape[0] and
-                    roi_drop.shape[1] >= self.dropdown_triangle_template.shape[1]):
-                res_tri = cv2.matchTemplate(roi_drop, self.dropdown_triangle_template, cv2.TM_SQDIFF_NORMED)
-                min_tri, _, (tx, ty), _ = cv2.minMaxLoc(res_tri)
-                if min_tri <= 0.15:
-                    region = screenshot[175:205, 0:75]
-                    tri = (tx + 10, ty, self.dropdown_triangle_template.shape[1],
-                           self.dropdown_triangle_template.shape[0])
+        tmpl = self.dropdown_triangle_template
+        if (tmpl is not None and region.shape[0] >= tmpl.shape[0]
+                and region.shape[1] >= tmpl.shape[1]):
+            # The colour/shape test alone accepts edges of yellow mine tiles
+            # (2026-12-20: +1 phantom fleet on frames with no "Nhiều hơn").
+            # The real ▼ (cyan on VN builds; template re-cut 2026-12-21 from a
+            # farm frame, the old one had R/B swapped) matches <= 0.012 on real
+            # toggles and >= 0.27 elsewhere.
+            res_tri = cv2.matchTemplate(region, tmpl, cv2.TM_SQDIFF_NORMED)
+            min_tri, _, (tx, ty), _ = cv2.minMaxLoc(res_tri)
+            tri = (tx, ty, tmpl.shape[1], tmpl.shape[0]) if min_tri <= 0.15 else None
         if tri is None:
             return 0
 
