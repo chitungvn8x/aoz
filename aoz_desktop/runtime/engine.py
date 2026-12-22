@@ -1288,6 +1288,7 @@ class ProfileRunner(QObject):
                     "QUEUE_BUSY",
                     "INSUFFICIENT_RESOURCES",
                     "GOLD_CONFIRMATION_BLOCKED",
+                    "PLAZA_NOT_LIBERATED",
                 }
             status_str = str(getattr(res, "status", "") or "").upper()
             error_code_str = str(getattr(res, "error_code", "") or "").upper()

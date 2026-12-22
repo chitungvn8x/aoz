@@ -888,6 +888,27 @@ class EntryRecovery:
             return 1.0
         return float(cv2.matchTemplate(roi, title_pat, cv2.TM_SQDIFF_NORMED).min())
 
+    # A title accepted only thanks to the loose phone threshold must also
+    # correlate with the template: the march bar text "Thu thap (Tien hanh)"
+    # scored 0.334 on SQDIFF but only 0.49 on correlation (Farm_Phone_04,
+    # 2026-12-22), while the title redrawn at 0.88-1.12 scale stays at 0.54+.
+    REGISTRATION_TITLE_STRICT_SQDIFF = 0.15
+    REGISTRATION_TITLE_MIN_CORRELATION = 0.53
+
+    def _registration_title_matches(
+        self, screenshot: np.ndarray, title_pat: np.ndarray, max_score: float
+    ) -> bool:
+        """True when the registration title is on screen (loose scores need correlation too)."""
+        score = self._registration_title_score(screenshot, title_pat)
+        if score > max_score:
+            return False
+        if score <= self.REGISTRATION_TITLE_STRICT_SQDIFF:
+            return True
+        th = title_pat.shape[0]
+        roi_h = max(th, int(screenshot.shape[0] * self.REGISTRATION_TITLE_MAX_Y_FRAC))
+        correlation = float(cv2.matchTemplate(screenshot[:roi_h], title_pat, cv2.TM_CCOEFF_NORMED).max())
+        return correlation >= self.REGISTRATION_TITLE_MIN_CORRELATION
+
     def is_account_registration_modal_present(
         self,
         screenshot: np.ndarray,
@@ -947,7 +968,7 @@ class EntryRecovery:
         has_title_context = False
         if title_pat is not None:
             for sc in candidates:
-                if self._registration_title_score(sc, title_pat) <= effective_title_thresh:
+                if self._registration_title_matches(sc, title_pat, effective_title_thresh):
                     has_title_context = True
                     break
 
@@ -1019,7 +1040,7 @@ class EntryRecovery:
             sc_u8 = screenshot.astype(np.uint8) if screenshot.dtype != np.uint8 else screenshot
             dev_type = getattr(self.adapter, "device_type", None)
             t_thresh = 0.35 if (dev_type == "PHONE" or (hasattr(self.adapter, "supports_shake") and not self.adapter.supports_shake)) else 0.15
-            if self._registration_title_score(sc_u8, title_pat) <= t_thresh:
+            if self._registration_title_matches(sc_u8, title_pat, t_thresh):
                 return True, "ACCOUNT_REGISTRATION_MODAL"
 
         # 1. Dim Backdrop Check: Modals darken the left/right screen margins

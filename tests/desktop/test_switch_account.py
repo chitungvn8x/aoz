@@ -22,6 +22,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
+import cv2
 import numpy as np
 import pytest
 
@@ -1170,6 +1171,9 @@ class TestDeviceAwareRegistrationModalGuard:
 
         def mock_match(sc, pat, method):
             if pat.shape[0] == 26:  # title
+                # A loosely matching real title also correlates with the template.
+                if method == cv2.TM_CCOEFF_NORMED:
+                    return np.array([[0.70]], dtype=np.float32)
                 return np.array([[0.3003]], dtype=np.float32)
             else:
                 return np.array([[0.0935]], dtype=np.float32)

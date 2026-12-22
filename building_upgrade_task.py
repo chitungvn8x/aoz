@@ -189,6 +189,7 @@ class BuildingUpgradeResult(str, Enum):
     PANEL_NOT_OPENED = "PANEL_NOT_OPENED"
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
     DEPENDENCY_APPROVAL_REQUIRED = "DEPENDENCY_APPROVAL_REQUIRED"
+    PLAZA_NOT_LIBERATED = "PLAZA_NOT_LIBERATED"
     CANCELLED = "CANCELLED"
 
 
@@ -224,6 +225,7 @@ class BuildingUpgradeEventType(str, Enum):
 
 _RESULT_TO_ERROR: Dict[BuildingUpgradeResult, Tuple[Optional[str], Optional[bool], Optional[str]]] = {
     BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED: (None, False, "Await explicit dependency upgrade approval"),
+    BuildingUpgradeResult.PLAZA_NOT_LIBERATED: ("ERR_PLAZA_NOT_LIBERATED", False, "Liberate the plaza in the game first"),
     BuildingUpgradeResult.SUCCESS: (None, None, None),
     BuildingUpgradeResult.QUEUE_BUSY: (BuildingUpgradeErrorCode.ERR_QUEUE_BUSY.value, False, "Wait for active upgrade to complete"),
     BuildingUpgradeResult.NOT_FOUND: (BuildingUpgradeErrorCode.ERR_TARGET_NOT_FOUND.value, True, "Check city layout or adjust scan parameters"),
@@ -281,6 +283,7 @@ SAFE_STOP_RESULTS = frozenset({
     BuildingUpgradeResult.QUEUE_BUSY,
     BuildingUpgradeResult.BLOCKED_BY_CITY_HALL,
     BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED,
+    BuildingUpgradeResult.PLAZA_NOT_LIBERATED,
     BuildingUpgradeResult.INSUFFICIENT_RESOURCES,
     BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED,
 })
@@ -3703,6 +3706,16 @@ class BuildingUpgradeTask:
                 red[row_y1:row_y2, :] = 0
         return int(cv2.countNonZero(red)) >= 120
 
+    def _is_plaza_liberation_screen(self, screen) -> bool:
+        """True on the full-screen 'Giai phong quang truong' page (title in the top bar)."""
+        if screen is None or screen.size == 0:
+            return False
+        # 0.15 of the height covers the black top inset of the S10+ as well.
+        header = screen[: int(screen.shape[0] * 0.15)]
+        return self._match_external_template(
+            header, os.path.join("patterns", "Shared", "title_plaza_liberation.png"), 0.80
+        ) is not None
+
     def _open_forward_dependency_panel(self, cancel_token=None):
         """Navigation only. Leaves a verified dependency upgrade panel open.
 
@@ -3783,6 +3796,17 @@ class BuildingUpgradeTask:
                 return fail("Dependency building click failed")
             self.sleep_fn(.8)
             screen = self._capture_screen()
+            if self._is_plaza_liberation_screen(screen):
+                # The prerequisite stands on a plaza still held by zombies. Its
+                # only button starts a battle with every troop in the city, so
+                # leave with ESC and never tap anything here.
+                self._error = "Required building is on a plaza that has not been liberated yet"
+                logger.warning("[DEPENDENCY] hop=%d stopped: %s", hop, self._error)
+                # Placeholder key: the target was never opened, so it must not
+                # be reported as a dependency cycle by the caller.
+                self._last_dependency_key = f"dep_hop_{hop + 1}"
+                self._press_esc(confirmed_overlay=True)
+                return BuildingUpgradeResult.PLAZA_NOT_LIBERATED
             up = self._match_up_menu(screen)
             if up is not None:
                 logger.info("[DEPENDENCY] hop=%d attempt=%d/2 UP menu verified via %s conf=%.3f", hop, attempt + 1, up[3], up[2])

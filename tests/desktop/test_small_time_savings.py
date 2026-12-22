@@ -41,7 +41,7 @@ def _run_engine(task_key, result_type, summary=""):
         return adapter_cls.return_value.execute.call_count
 
 
-@pytest.mark.parametrize("result_type", ["QUEUE_BUSY", "INSUFFICIENT_RESOURCES", "GOLD_CONFIRMATION_BLOCKED"])
+@pytest.mark.parametrize("result_type", ["QUEUE_BUSY", "INSUFFICIENT_RESOURCES", "GOLD_CONFIRMATION_BLOCKED", "PLAZA_NOT_LIBERATED"])
 def test_building_safe_stop_is_not_retried(result_type):
     assert _run_engine("building_upgrade_task", result_type) == 1
 
