@@ -869,6 +869,25 @@ class EntryRecovery:
             return True
         return False
 
+    # The registration dialog header sits in the upper part of the screen
+    # (title ~y=116 on 652px, skip button in y 100-260). Restricting the title
+    # search to the top half stops the loose phone threshold (0.35) from
+    # matching green quest-tip text near the bottom of the city HUD
+    # ("Chu thanh bat dau tien hanh thang cap..." matched at 0.335, y=633/822).
+    REGISTRATION_TITLE_MAX_Y_FRAC = 0.5
+
+    def _registration_title_score(self, screenshot: np.ndarray, title_pat: np.ndarray) -> float:
+        """Best TM_SQDIFF_NORMED score of the registration title in the top half (1.0 = no match)."""
+        if screenshot is None or title_pat is None:
+            return 1.0
+        th, tw = title_pat.shape[:2]
+        h, w = screenshot.shape[:2]
+        roi_h = max(th, int(h * self.REGISTRATION_TITLE_MAX_Y_FRAC))
+        roi = screenshot[:min(h, roi_h)]
+        if roi.shape[0] < th or w < tw:
+            return 1.0
+        return float(cv2.matchTemplate(roi, title_pat, cv2.TM_SQDIFF_NORMED).min())
+
     def is_account_registration_modal_present(
         self,
         screenshot: np.ndarray,
@@ -927,13 +946,10 @@ class EntryRecovery:
         # Must strictly match 'title_dang_ky_tai_khoan.png'. Never rely on generic modal containers or dim backdrops!
         has_title_context = False
         if title_pat is not None:
-            th, tw = title_pat.shape[:2]
-            if h >= th and w >= tw:
-                for sc in candidates:
-                    res_t = cv2.matchTemplate(sc, title_pat, cv2.TM_SQDIFF_NORMED)
-                    if float(res_t.min()) <= effective_title_thresh:
-                        has_title_context = True
-                        break
+            for sc in candidates:
+                if self._registration_title_score(sc, title_pat) <= effective_title_thresh:
+                    has_title_context = True
+                    break
 
         if not has_title_context:
             # Strict Context guard failed: Never match or click 'Bỏ qua' without specific registration title!
@@ -999,12 +1015,11 @@ class EntryRecovery:
 
         # 0c. Account Registration modal (check title only to prevent recursion)
         title_pat = self.registration_modal_patterns.get("title_dang_ky_tai_khoan.png")
-        if title_pat is not None and h >= title_pat.shape[0] and w >= title_pat.shape[1]:
+        if title_pat is not None:
             sc_u8 = screenshot.astype(np.uint8) if screenshot.dtype != np.uint8 else screenshot
-            res_t = cv2.matchTemplate(sc_u8, title_pat, cv2.TM_SQDIFF_NORMED)
             dev_type = getattr(self.adapter, "device_type", None)
             t_thresh = 0.35 if (dev_type == "PHONE" or (hasattr(self.adapter, "supports_shake") and not self.adapter.supports_shake)) else 0.15
-            if float(res_t.min()) <= t_thresh:
+            if self._registration_title_score(sc_u8, title_pat) <= t_thresh:
                 return True, "ACCOUNT_REGISTRATION_MODAL"
 
         # 1. Dim Backdrop Check: Modals darken the left/right screen margins
