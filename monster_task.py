@@ -37,6 +37,7 @@ from formation_ratio import (
 
 # Dedicated fleet tracking module
 from fleet_tracker import FleetTracker, read_march_rows
+from gather_share import is_gather_row
 from monster_claims import MIN_FRAME_HEIGHT, MONSTER_CLAIMS, read_map_coords, same_monster
 
 # Shared Entry State recovery and ads dismissal module
@@ -61,12 +62,19 @@ class MonsterResult(Enum):
 
 
 # "Tiếp tục" is pressed again this many times when the monster found is already
-# targeted by another phone; after that the search goes one level lower.
+# targeted by another phone; after that the search goes one level lower, and
+# further down (one search per level) while that monster is taken as well.
 CLAIM_SEARCH_RETRIES = 3
+CLAIM_MAX_LEVELS_LOWER = 5
 # Longest total wait for a fleet to come home while its countdown is readable,
 # and when it is not.
 FLEET_WAIT_CEILING_S = 900.0
 FLEET_WAIT_CEILING_UNREADABLE_S = 300.0
+# Other tasks run while every fleet is out, unless one is home sooner than this
+# (leaving the World Map and coming back costs about 16 s).
+MIN_AWAY_S = 20.0
+# Time away when no countdown can be read.
+AWAY_UNREADABLE_S = 60.0
 
 
 class MonsterGameState(Enum):
@@ -96,6 +104,7 @@ class MonsterConfig:
     fleet_count: Optional[int] = None  # None/1=full troops; 2-10=split ratio 100/N%
     use_preset: bool = True  # Use formation preset when fleet_count is configured
     override_preset: bool = False  # If True, re-save preset ratio on initial dispatch of session
+    wait_home_at_end: bool = True  # False: Gather runs later in the script and waits for these fleets itself
 
 
 @dataclass
@@ -1884,7 +1893,7 @@ class MonsterTask:
         """Move on to a monster no other phone is attacking.
 
         The search panel is still open after a find, so "Tiếp tục" is pressed
-        again up to CLAIM_SEARCH_RETRIES times, then once more one level lower.
+        again up to CLAIM_SEARCH_RETRIES times, then once per level going down.
         Returns False when that search does not end on a monster.
         """
         if self._claim_target(getattr(self, "_last_found_frame", None), panel_open=True):
@@ -1901,20 +1910,22 @@ class MonsterTask:
         if self.search_level <= 1:
             self._claim_conflicts = CLAIM_SEARCH_RETRIES
             return getattr(self, "_last_arrow_info", None) is not None
-        lower = self.search_level - 1
-        print(f"[MonsterTask] Still on a claimed monster. Searching one level lower ({lower}) for this fleet.")
         # The configured level must be typed in again before the next dispatch.
         self._session_level_set = None
-        self.current_level = self.search_level = lower
-        if not self._wait_for_clean_base() or not self._set_level(lower) or not self._verify_exact_search_level():
-            return False
-        state, _ = self._scan_level()
-        if state != MonsterGameState.MONSTER_SEARCH_FOUND:
-            return False
-        self.found_level = lower
-        if not self._claim_target(self._last_found_frame, panel_open=True):
-            print("[MonsterTask] No free monster found; attacking this one anyway.")
-            self._claim_conflicts = CLAIM_SEARCH_RETRIES
+        start = self.search_level
+        for lower in range(start - 1, max(0, start - 1 - CLAIM_MAX_LEVELS_LOWER), -1):
+            print(f"[MonsterTask] Still on a claimed monster. Searching one level lower ({lower}) for this fleet.")
+            self.current_level = self.search_level = lower
+            if not self._wait_for_clean_base() or not self._set_level(lower) or not self._verify_exact_search_level():
+                return False
+            state, _ = self._scan_level()
+            if state != MonsterGameState.MONSTER_SEARCH_FOUND:
+                return False
+            self.found_level = lower
+            if self._claim_target(self._last_found_frame, panel_open=True):
+                return True
+        print("[MonsterTask] No free monster found; attacking this one anyway.")
+        self._claim_conflicts = CLAIM_SEARCH_RETRIES
         return True
 
     def _attack_unclaimed(self, wait_march: bool) -> MonsterResult:
@@ -2436,6 +2447,21 @@ class MonsterTask:
                 time.sleep(interval)
         return None
 
+    # Called with the seconds until a fleet is home; runs other tasks of the
+    # script. True = did something, False = nothing left, None = stop.
+    run_while_waiting = None
+
+    def _seconds_until_fleet_home(self, tracker, screenshot) -> float:
+        """Earliest time one of our fleets can be home, from the march bars."""
+        etas = []
+        for row in read_march_rows(screenshot, ocr_reader=tracker.ocr_reader):
+            if row["seconds"] is None or is_gather_row(row):
+                continue
+            # On the way out it still has to drive back at least as long.
+            returning = "quay" in row["text"].lower()
+            etas.append(row["seconds"] * (1 if returning else 2))
+        return float(min(etas)) if etas else AWAY_UNREADABLE_S
+
     def _fleet_wait_extension(self, tracker, waited: float) -> float:
         """Seconds to keep waiting for our fleets after march_timeout ran out.
 
@@ -2583,6 +2609,25 @@ class MonsterTask:
                             time.sleep(min(poll_interval, remaining))
                             continue
 
+                        if self.run_while_waiting is not None:
+                            home_in = self._seconds_until_fleet_home(tracker, sc_verify)
+                            if home_in >= MIN_AWAY_S:
+                                print(f"[MonsterLoop] All fleets out, first one home in about {home_in:.0f}s. "
+                                      "Running other tasks meanwhile.")
+                                worked = self.run_while_waiting(home_in)
+                                if worked is None:
+                                    return _result(MonsterResult.STOPPED)
+                                if worked:
+                                    # Back from other screens: look at everything again.
+                                    self._session_level_set = None
+                                    self._last_frame = None
+                                    expected_active = None
+                                    self._ensure_world_map()
+                                    fleet_gate_start = time.monotonic()
+                                    fleet_gate_deadline = fleet_gate_start + timeout
+                                    continue
+                                self.run_while_waiting = None
+
                         print(f"[MonsterLoop] All {fleet_count} fleets occupied ({active} on map). "
                               f"Waiting for a fleet to return at WORLD_MAP_READY ({poll_interval}s polling)...")
                         returned, now_active = tracker.wait_for_fleet_return(
@@ -2638,6 +2683,10 @@ class MonsterTask:
                 if result == MonsterResult.OUT_OF_MOBILITY:
                     if dispatch_count == 0:
                         print("[MonsterLoop] OUT_OF_MOBILITY on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
+                        self._ensure_world_map()
+                        return _result(result)
+                    if not getattr(self.config, "wait_home_at_end", True):
+                        print(f"[MonsterLoop] Out of mobility after {dispatch_count} dispatches. Leaving the last fleets to come home on their own.")
                         self._ensure_world_map()
                         return _result(result)
                     print(f"[MonsterLoop] Out of mobility after {dispatch_count} dispatches. Waiting for all fleets to return cleanly...")

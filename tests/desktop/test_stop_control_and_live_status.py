@@ -365,7 +365,8 @@ def test_next_schedule_countdown_and_gather_wake(env):
     assert row["state"] == "waiting"
     assert row["next_account_name"] == acc1.account_name
     assert row["next_script_name"] == "TEST PHONE"
-    assert row["next_task_name"] == TASK_TITLE_MAP["city_harvest_task"]
+    # A script holding both monsters and gathering starts with monsters.
+    assert row["next_task_name"] == TASK_TITLE_MAP["monster_task"]
     assert row["next_run_at"] == pytest.approx(target_due, abs=1.0)
 
     # Now simulate GatherTask registering a dynamic wake at 5400s

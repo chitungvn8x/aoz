@@ -933,8 +933,16 @@ class ProfileRunner(QObject):
 
             cycle_key = (profile.id, account_id, script_id)
             offset = self.scheduler._task_offsets.get(cycle_key, 0)
+            from aoz_desktop.services.script_service import has_monster_and_gather
+            self._monster_plan_size = None
+            self._run_while_waiting = None
+            self._gather_follows = has_monster_and_gather(script.tasks, self.script_service.registry.normalize_key)
+            done_early = set()  # steps already run while monster fleets were out
             for step_idx, t_item in enumerate(script.tasks, 1):
                 if step_idx <= offset:
+                    continue
+                if step_idx in done_early:
+                    self.scheduler._task_offsets[cycle_key] = step_idx
                     continue
                 task_key = t_item.task_key
                 if self._stop_event.is_set():
@@ -978,6 +986,10 @@ class ProfileRunner(QObject):
                 self._task_status = "RUNNING"
                 self._task_started_ts = time.time()
                 self._last_task_error = None
+
+                if self._gather_follows and task_key == "monster_task":
+                    self._run_while_waiting = lambda seconds, first=step_idx + 1: self._run_steps_while_waiting(
+                        profile, account_id, script_id, priority_index, script.tasks, first, done_early, seconds)
 
                 # Run task with Failure Policy (Retry 1 -> SafeSkip)
                 task_success = self._execute_single_task_with_recovery(profile, account_id, script_id, priority_index, task_key)
@@ -1057,6 +1069,45 @@ class ProfileRunner(QObject):
             self._current_step_text = None
             self._task_progress_pct = 0
 
+    def _run_steps_while_waiting(self, profile, account_id, script_id, priority_index,
+                                 tasks, first_step, done, seconds) -> Optional[bool]:
+        """Run the next tasks of the script, in order, while monster fleets are out.
+
+        Starts no further task once *seconds* have passed and never starts
+        Gather. True = ran something, False = nothing left, None = stop.
+        """
+        shown = ("_current_step_index", "_current_step_text", "_current_task_key", "_current_task_name",
+                 "_task_progress_pct", "_task_status", "_task_started_ts", "_last_task_error")
+        saved = {name: getattr(self, name, None) for name in shown}
+        deadline = time.monotonic() + seconds
+        ran = False
+        try:
+            for step_idx, item in enumerate(tasks, 1):
+                task_key = item.task_key
+                if (step_idx < first_step or step_idx in done or
+                        self.script_service.registry.normalize_key(task_key) in ("monster_task", "gather_task")):
+                    continue
+                if ran and time.monotonic() >= deadline:
+                    break
+                state = self.script_service.resolve_effective_task_state(
+                    account_id=account_id, script_id=script_id, task_key=task_key, profile_id=profile.id)
+                if not state.get("enabled", True):
+                    continue  # reported as skipped when the script gets there
+                self._current_step_index = step_idx
+                self._current_step_text = f"Task {step_idx}/{self._total_steps} (chờ xe diệt quái)"
+                self._task_status = "RUNNING"
+                self._task_started_ts = time.time()
+                self._last_task_error = None
+                self._execute_single_task_with_recovery(profile, account_id, script_id, priority_index, task_key)
+                if self._stop_event.is_set() or profile.status == "BLOCKED":
+                    return None
+                done.add(step_idx)
+                ran = True
+            return ran
+        finally:
+            for name, value in saved.items():
+                setattr(self, name, value)
+
     def _publish_schedule_status(self, profile: Profile):
         if profile.status == "BLOCKED":
             return
@@ -1108,6 +1159,11 @@ class ProfileRunner(QObject):
                 cfg_copy["_existing_gather_due_at"] = self.scheduler.get_gather_wake(
                     self.profile_id, account_id, script_id
                 )
+                if getattr(self, "_gather_follows", False):
+                    cfg_copy["_monster_plan_size"] = getattr(self, "_monster_plan_size", None)
+            elif task_key == "monster_task" and getattr(self, "_gather_follows", False):
+                cfg_copy["_run_while_waiting"] = getattr(self, "_run_while_waiting", None)
+                cfg_copy["_wait_home_at_end"] = False
             adapter_wrapper = UnifiedTaskAdapter(
                 task_key=task_key,
                 adapter=self._device_adapter,
@@ -1210,6 +1266,10 @@ class ProfileRunner(QObject):
 
             if self._stop_event.is_set():
                 self._task_status = "CANCELLED"
+                self._emit("task_finished", self.profile_id, account_id, task_key, False)
+                return False
+            if task_key == "monster_task" and profile.status == "BLOCKED":
+                # A task that ran while the fleets were out blocked the profile.
                 self._emit("task_finished", self.profile_id, account_id, task_key, False)
                 return False
 
@@ -1428,6 +1488,11 @@ class ProfileRunner(QObject):
                     "INFO", "SCHEDULER",
                     f"{task_key} wake registered for '{script_id}' at timestamp {res.next_wake_at:.1f}."
                 )
+
+            if task_key == "monster_task":
+                sent = dict(getattr(res, "telemetry", None) or {})
+                if sent.get("dispatched_fleets"):
+                    self._monster_plan_size = sent.get("plan_size")
 
             self._emit("task_finished", self.profile_id, account_id, task_key, res.success)
             self._current_task_key = None

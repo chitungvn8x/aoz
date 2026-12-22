@@ -228,7 +228,8 @@ class TestP0EndToEndOrchestrationAcceptance(unittest.TestCase):
             
             runner._execute_script_pipeline(self.p1, self.acc1.id, self.script.id, priority_index=0)
 
-            self.assertEqual(executed_tasks, ["gather_task", "monster_task"])
+            # A script holding both keeps monsters first and gathering last.
+            self.assertEqual(executed_tasks, ["monster_task", "gather_task"])
             # Verified ENTRY checked before tasks (Step 1) and EXIT checked after tasks (Step 2)
             self.assertGreaterEqual(mock_detect_state.call_count, 4)
             self.assertNotEqual(runner._task_status, "BLOCKED")

@@ -16,6 +16,29 @@ from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.core.task_registry import TaskRegistry
 
 
+MONSTER_TASK = "monster_task"
+GATHER_TASK = "gather_task"
+
+
+def has_monster_and_gather(tasks: Optional[List[Any]], normalize=lambda key: key) -> bool:
+    """True when a script attacks monsters and gathers."""
+    keys = {normalize(getattr(t, "task_key", None)) for t in tasks or []}
+    return MONSTER_TASK in keys and GATHER_TASK in keys
+
+
+def pin_monster_and_gather(tasks: Optional[List[Any]], normalize=lambda key: key) -> List[Any]:
+    """Monster first and Gather last when a script has both; else unchanged.
+
+    The other tasks keep their order: they run while monster fleets are out,
+    and gather marches must not take the slots before that is over.
+    """
+    tasks = list(tasks or [])
+    if not has_monster_and_gather(tasks, normalize):
+        return tasks
+    rank = {MONSTER_TASK: 0, GATHER_TASK: 2}
+    return sorted(tasks, key=lambda t: rank.get(normalize(t.task_key), 1))
+
+
 def normalize_schedule(
     schedule_mode: Optional[str] = None,
     schedule_config: Optional[Dict[str, Any]] = None,
@@ -62,11 +85,22 @@ class ScriptService:
 
     def list_scripts(self) -> List[SavedScript]:
         """Return all saved scripts."""
-        return self.storage.list_scripts()
+        return [self._pinned(s) for s in self.storage.list_scripts()]
+
+    def _pinned(self, script: Optional[SavedScript]) -> Optional[SavedScript]:
+        """Script with Monster first and Gather last (scripts saved earlier too)."""
+        if script is not None and isinstance(getattr(script, "tasks", None), list):
+            ordered = pin_monster_and_gather(script.tasks, self.registry.normalize_key)
+            if [id(t) for t in ordered] != [id(t) for t in script.tasks]:
+                script.tasks = ordered
+        return script
+
+    def _save(self, script: SavedScript) -> SavedScript:
+        return self.storage.save_script(self._pinned(script))
 
     def get_script(self, script_id: str) -> Optional[SavedScript]:
         """Get script by ID."""
-        return self.storage.get_script(script_id)
+        return self._pinned(self.storage.get_script(script_id))
 
     def has_runnable_tasks(self, account_id: str, script_id: str, profile_id: Optional[str] = None) -> bool:
         """
@@ -233,7 +267,7 @@ class ScriptService:
             schedule_config=norm_cfg,
             tasks=task_list
         )
-        return self.storage.save_script(script)
+        return self._save(script)
 
     def update_script(self, script: SavedScript) -> SavedScript:
         """Save modifications to an existing script with authoring eligibility enforcement."""
@@ -243,7 +277,7 @@ class ScriptService:
         if mode == "GATHER":
             if not self.has_auto_schedule_task(getattr(script, "tasks", [])):
                 raise ValueError("Chế độ Theo đoàn quân yêu cầu kịch bản phải có ít nhất một tác vụ Thu gom tài nguyên.")
-        return self.storage.save_script(script)
+        return self._save(script)
 
     def delete_script(self, script_id: str) -> bool:
         """Delete script and cascade its account overrides."""
@@ -275,7 +309,7 @@ class ScriptService:
             schedule_config=dict(src.schedule_config),
             tasks=cloned_tasks
         )
-        return self.storage.save_script(new_script)
+        return self._save(new_script)
 
     def append_task_to_script(
         self,
@@ -304,7 +338,7 @@ class ScriptService:
                 config=default_cfg
             )
         )
-        return self.storage.save_script(script)
+        return self._save(script)
 
     def remove_task_from_script(self, script_id: str, task_index: int) -> Optional[SavedScript]:
         """Remove task at specific index with automatic Gather schedule demotion."""
@@ -323,7 +357,7 @@ class ScriptService:
             script.schedule_mode = norm_mode
             script.schedule_config = norm_cfg
 
-        return self.storage.save_script(script)
+        return self._save(script)
 
     def reorder_tasks(self, script_id: str, new_task_keys: List[str]) -> Optional[SavedScript]:
         """
@@ -349,7 +383,7 @@ class ScriptService:
                 reordered.append(ScriptTaskItem(task_key=key, enabled=True, config=default_cfg))
         
         script.tasks = reordered
-        return self.storage.save_script(script)
+        return self._save(script)
 
     # --- Account Override Management ---
 

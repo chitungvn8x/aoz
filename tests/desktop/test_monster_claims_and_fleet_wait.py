@@ -211,9 +211,27 @@ def test_goes_one_level_lower_after_three_searches(monkeypatch, registry):
 def test_everything_claimed_attacks_instead_of_giving_up(monkeypatch, registry):
     registry.claim("o1", A)
     registry.claim("o2", C)
-    task = _search_task(monkeypatch, [A, A, A, A, C])
+    task = _search_task(monkeypatch, [A, A, A, A] + [C] * 5)
     assert task._avoid_claimed_monster()
-    assert task._scan_level.call_count == 4
+    assert [c.args[0] for c in task._set_level.call_args_list] == [7, 6, 5, 4, 3]
+
+
+def test_keeps_going_down_while_the_lower_monster_is_taken_too(monkeypatch, registry):
+    # Farm 2026-12-22 17:39:50: phone 05 attacked the level 12 monster of phone 02.
+    registry.claim("o1", A)
+    registry.claim("o2", C)
+    task = _search_task(monkeypatch, [A, A, A, A, C, B])
+    assert task._avoid_claimed_monster()
+    assert task.found_level == 6
+    assert not registry.claim("other", B)
+
+
+def test_search_stops_going_down_at_level_one(monkeypatch, registry):
+    registry.claim("o1", A)
+    registry.claim("o2", C)
+    task = _search_task(monkeypatch, [A, A, A, A, C, C], level=3)
+    assert task._avoid_claimed_monster()
+    assert [c.args[0] for c in task._set_level.call_args_list] == [2, 1]
 
 
 def test_level_one_is_never_lowered(monkeypatch, registry):

@@ -3957,11 +3957,27 @@ window.AOZApp = {
     }
   },
 
+  // Script with both tasks: Monster is fixed first and Gather last (the
+  // backend enforces the same order). Returns true when the order is locked.
+  pinMonsterAndGather: function(tasks) {
+    const rank = t => ({ monster_task: 0, gather_task: 2 })[this.normalizeTaskKey(t.task_key)] ?? 1;
+    const locked = tasks.some(t => rank(t) === 0) && tasks.some(t => rank(t) === 2);
+    if (locked) tasks.sort((a, b) => rank(a) - rank(b));
+    return locked;
+  },
+
+  isPinnedTask: function(tasks, idx) {
+    const key = t => this.normalizeTaskKey(t.task_key);
+    return ['monster_task', 'gather_task'].includes(key(tasks[idx])) &&
+      tasks.some(t => key(t) === 'monster_task') && tasks.some(t => key(t) === 'gather_task');
+  },
+
   renderScriptSequence: function() {
     const container = document.getElementById('studio-sequence-list');
     if (!container) return;
 
     const tasks = (this.selectedScript && this.selectedScript.tasks) ? this.selectedScript.tasks : [];
+    this.pinMonsterAndGather(tasks);
 
     if (tasks.length === 0) {
       container.innerHTML = `
@@ -3979,6 +3995,11 @@ window.AOZApp = {
       const descVi = taskMeta ? taskMeta.description_vi : '';
       const iconSvg = this.getTaskIconSvg(taskMeta || { key: t.task_key });
       const hasUserParams = this.taskHasUserParameters(t.task_key);
+      const pinned = this.isPinnedTask(tasks, idx);
+      const cannotMove = step => pinned || !tasks[idx + step] || this.isPinnedTask(tasks, idx + step);
+      const handle = pinned
+        ? '<span style="cursor: default;" title="Cố định: Diệt quái luôn chạy đầu, Thu thập luôn chạy cuối">🔒</span>'
+        : '<span class="drag-handle" style="cursor: grab; color: var(--text-muted);" title="Kéo để đổi thứ tự">⋮⋮</span>';
 
       const row = document.createElement('div');
       row.className = 'task-row';
@@ -3990,7 +4011,7 @@ window.AOZApp = {
       row.innerHTML = `
         <div class="task-header-row" onclick="AOZApp.toggleTaskInline(${idx})">
           <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
-            <span class="drag-handle" style="cursor: grab; color: var(--text-muted);" title="Kéo để đổi thứ tự">⋮⋮</span>
+            ${handle}
             <span class="badge badge-neutral" style="font-size: 11px; font-weight: 700; flex-shrink: 0;">#${idx + 1}</span>
             <span class="task-icon-box" style="width: 24px; height: 24px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;">${iconSvg}</span>
             <div style="min-width: 0; flex: 1;">
@@ -4000,8 +4021,8 @@ window.AOZApp = {
           </div>
           <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
             <span class="badge badge-neutral" id="ind-task-${idx}" data-has-user-parameters="${hasUserParams ? 'true' : 'false'}" style="font-size: 10px;">${hasUserParams ? 'Cấu hình ▾' : 'Tự động'}</span>
-            <button type="button" class="btn btn-secondary btn-sm task-move-up" ${idx === 0 ? 'disabled' : ''} onclick="event.stopPropagation(); AOZApp.moveTaskInSequence(${idx}, -1)" title="Di chuyển lên" aria-label="Di chuyển lên">↑</button>
-            <button type="button" class="btn btn-secondary btn-sm task-move-down" ${idx === tasks.length - 1 ? 'disabled' : ''} onclick="event.stopPropagation(); AOZApp.moveTaskInSequence(${idx}, 1)" title="Di chuyển xuống" aria-label="Di chuyển xuống">↓</button>
+            <button type="button" class="btn btn-secondary btn-sm task-move-up" ${cannotMove(-1) ? 'disabled' : ''} onclick="event.stopPropagation(); AOZApp.moveTaskInSequence(${idx}, -1)" title="Di chuyển lên" aria-label="Di chuyển lên">↑</button>
+            <button type="button" class="btn btn-secondary btn-sm task-move-down" ${cannotMove(1) ? 'disabled' : ''} onclick="event.stopPropagation(); AOZApp.moveTaskInSequence(${idx}, 1)" title="Di chuyển xuống" aria-label="Di chuyển xuống">↓</button>
             <button class="btn btn-secondary btn-sm" style="color: var(--color-danger); padding: 2px 8px;" onclick="event.stopPropagation(); AOZApp.removeTaskFromSequence(${idx})" title="Xóa tác vụ">✕</button>
           </div>
         </div>

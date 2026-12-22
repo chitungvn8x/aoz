@@ -19,8 +19,9 @@ Coords = Tuple[str, str]
 
 # Search -> formation -> Set Out takes well under 2 minutes.
 PENDING_TTL_S = 120.0
-# Kept after Set Out: a fleet needs about 1 minute to reach the monster.
-DISPATCHED_TTL_S = 180.0
+# Kept after Set Out until the fleet has reached the monster. Drives of up to
+# 214 s were seen on the farm (2026-12-22).
+DISPATCHED_TTL_S = 300.0
 
 # (x0, x1) of the X and Y numbers and distance of their row from the frame
 # bottom, measured on 400 px wide phone frames (2026-12-20/21, Note10+).

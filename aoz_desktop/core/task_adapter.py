@@ -259,16 +259,21 @@ class UnifiedTaskAdapter:
 
     def _read_gather_remaining_seconds_unsafe(self, screenshot) -> Optional[int]:
         from gather_scheduler import read_march_queue_gather_time
-        from fleet_tracker import FleetTracker, read_march_rows
 
         if screenshot is None or getattr(screenshot, "size", 0) == 0:
             return None
-        rows = read_march_rows(screenshot)
+        rows = self._read_all_march_rows(screenshot)
         if not rows:  # legacy layouts / template path
             return read_march_queue_gather_time(screenshot, default_fallback_seconds=None)
-        texts = [r["text"] for r in rows]
         secs = [r["seconds"] for r in rows if r["gathering"] and r["seconds"]]
+        logger.info("[GatherAdapter] March list: %s -> gather timers %s", [r["text"] for r in rows], secs)
+        return max(secs) if secs else None
 
+    def _read_all_march_rows(self, screenshot) -> list:
+        """Every march bar; a list folded under "X Nhiều hơn" is opened and closed again."""
+        from fleet_tracker import FleetTracker, read_march_rows
+
+        rows = read_march_rows(screenshot)
         tracker = FleetTracker()
         toggle = tracker.find_list_toggle(screenshot, expanded=False) if len(rows) == 2 else None
         if toggle is not None and hasattr(self.device_adapter, "click"):
@@ -278,17 +283,60 @@ class UnifiedTaskAdapter:
             expanded = self.device_adapter.capture_game_area()
             rows2 = read_march_rows(expanded) if expanded is not None else []
             if len(rows2) > len(rows):
-                texts = [r["text"] for r in rows2]
-                secs = [r["seconds"] for r in rows2 if r["gathering"] and r["seconds"]]
+                rows = rows2
             collapse = tracker.find_list_toggle(expanded, expanded=True) if expanded is not None else None
             if collapse is not None:
                 self.device_adapter.click(*collapse)
                 time.sleep(0.8)
             else:
                 logger.warning("[GatherAdapter] March list collapse control not found; list left as is")
+        return rows
 
-        logger.info("[GatherAdapter] March list: %s -> gather timers %s", texts, secs)
-        return max(secs) if secs else None
+    def _plan_gather_shares(self, monster_plan_size, active: int, fleet_count: int, screenshot):
+        """Share plan when fleets of the monster task are still out, else None."""
+        if not monster_plan_size or active <= 0:
+            return None
+        from gather_share import GatherSharePlan, is_gather_row
+        try:
+            rows = self._read_all_march_rows(screenshot)
+        except InterruptedError:
+            raise
+        except Exception as e:
+            logger.warning("[GatherAdapter] March list unreadable, no share plan: %s", e)
+            return None
+        gathering = sum(1 for r in rows if is_gather_row(r))
+        pending = min(int(monster_plan_size), max(0, active - gathering))
+        slots = fleet_count - (active - pending)
+        logger.info("[GatherAdapter] Monster fleets still out: %d of %d; gather fleets to send: %d (march list %s)",
+                    pending, monster_plan_size, slots, [r["text"] for r in rows])
+        if pending <= 0 or slots <= 0:
+            return None
+        return GatherSharePlan(monster_plan_size, pending, slots, fleet_count - active)
+
+    def _wait_for_monster_fleet(self, plan, on_map: int, tracker, state_check, deadline: float) -> int:
+        """Wait until the next gather fleet can get its full share. Returns marches on the map."""
+        while plan.must_wait():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.info("[GatherAdapter] Monster fleet not home in time; splitting the troops at home.")
+                plan.gave_up = True
+                break
+            logger.info("[GatherAdapter] Waiting for a monster fleet to come home (%d out, max %.0fs more).",
+                        plan.pending, remaining)
+            returned, now = tracker.wait_for_fleet_return(
+                self.device_adapter, initial_count=on_map, timeout=remaining, poll_interval=3.0,
+                cancel_check=lambda: self._stop_event.is_set() or self._cancel_event.is_set(),
+                world_map_check=state_check,
+            )
+            check = getattr(self.device_adapter, "check_cancelled", None)
+            if callable(check):
+                check()  # raises when the user pressed Stop
+            if self._stop_event.is_set() or self._cancel_event.is_set():
+                raise InterruptedError("Gather stopped while waiting for monster fleets.")
+            if returned:
+                plan.fleets_home(on_map - now)
+                on_map = now
+        return on_map
 
     def _run_gather_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run GatherTask with unified fleet limit, proactive FleetTracker check, and dynamic wake extraction."""
@@ -393,6 +441,7 @@ class UnifiedTaskAdapter:
         # Unified Fleet Limit for Gather:
         # Strictly never use max(1, available_slots) to force dispatches when slots are 0 or negative.
         available_dispatches = max(0, fleet_count - active_fleets)
+        share_plan = self._plan_gather_shares(cfg.get("_monster_plan_size"), active_fleets, fleet_count, sc_probe)
         logger.info("[GatherAdapter] Fleet probe at start: %d march(es) on map, fleet_count=%d -> %d free.",
                     active_fleets, fleet_count, available_dispatches)
         if active_fleets > 0:
@@ -401,7 +450,7 @@ class UnifiedTaskAdapter:
                 save_debug_frame(sc_probe, "", self.canonical_key, f"start_marches{active_fleets}")
             except Exception:
                 pass
-        if available_dispatches <= 0 or active_fleets >= fleet_count:
+        if share_plan is None and (available_dispatches <= 0 or active_fleets >= fleet_count):
             logger.info(
                 "GatherTask: All %d fleets already active on map (%d detected). Handing off to dynamic schedule.",
                 fleet_count, active_fleets
@@ -434,7 +483,7 @@ class UnifiedTaskAdapter:
                 },
             )
 
-        gather_max_disp = available_dispatches
+        gather_max_disp = share_plan.slots if share_plan is not None else available_dispatches
         g_cfg.max_dispatches = gather_max_disp
         self._task_instance.active_fleets_at_start = active_fleets
 
@@ -468,6 +517,30 @@ class UnifiedTaskAdapter:
 
         self._task_instance._run_single_scan_pass = custom_run_single_scan_pass
 
+        if share_plan is not None:
+            from gather_share import MONSTER_WAIT_CEILING_S
+            wait_deadline = time.monotonic() + MONSTER_WAIT_CEILING_S
+            original_open_search = self._task_instance._open_resource_search
+
+            def custom_open_resource_search():
+                # Still on the World Map here: the march bars are readable.
+                nonlocal active_fleets
+                sent = self._task_instance.successful_dispatches
+                while share_plan.sent < sent:
+                    share_plan.fleet_sent()
+                on_map = self._wait_for_monster_fleet(
+                    share_plan, active_fleets + sent, tracker_runtime,
+                    lambda sc: self._task_instance._detect_state(sc) == GameState.WORLD_MAP_READY,
+                    wait_deadline)
+                active_fleets = on_map - sent
+                if share_plan.free <= 0:
+                    self._share_queue_full = True
+                    return False, GameState.WORLD_MAP_READY
+                return original_open_search()
+
+            self._share_queue_full = False
+            self._task_instance._open_resource_search = custom_open_resource_search
+
         # Real-time Formation screen ratio adjustment and pre-Set Out limit check:
         original_click_set_out = self._task_instance._click_set_out
 
@@ -484,6 +557,21 @@ class UnifiedTaskAdapter:
                 self._task_instance.last_set_out_abort_result = GatherResult.QUEUE_FULL
                 self._task_instance._press_esc()
                 return False
+
+            if share_plan is not None:
+                from formation_ratio import apply_formation_ratio
+                percent = share_plan.percent() if getattr(self._task_instance.config, "use_preset", True) else 100
+                logger.info("[GatherAdapter] Gather fleet %d/%d: %d%% of the troops in the city (%d monster fleet(s) out).",
+                            current_dispatches + 1, share_plan.slots, percent, share_plan.pending)
+                if percent < 100 and not apply_formation_ratio(self.device_adapter, percent):
+                    logger.warning("[GatherAdapter] Formation ratio failed; Set Out aborted.")
+                    return False
+                # "Final fleet" = set out with the formation as it is, no preset.
+                self._task_instance.successful_dispatches = max(current_dispatches, fc - 1)
+                try:
+                    return original_click_set_out(screenshot)
+                finally:
+                    self._task_instance.successful_dispatches = current_dispatches
 
             effective_fleet_index = active_fleets + current_dispatches + 1
             is_last_fleet = (effective_fleet_index >= fc) or (current_dispatches + 1 >= gather_max_disp)
@@ -510,6 +598,8 @@ class UnifiedTaskAdapter:
         self._task_instance._click_set_out = custom_click_set_out
 
         raw_res = self._task_instance.run()
+        if share_plan is not None and self._share_queue_full:
+            raw_res = GatherResult.QUEUE_FULL
         elapsed = time.time() - self._start_time
 
         # Extract dispatched fleets and compute dynamic schedule
@@ -742,7 +832,9 @@ class UnifiedTaskAdapter:
                 elapsed_seconds=time.time() - self._start_time,
                 error_code="ERR-INVALID-CONFIG",
             )
+        m_cfg.wait_home_at_end = bool(cfg.get("_wait_home_at_end", True))
         self._task_instance = MonsterTask(self.device_adapter, m_cfg)
+        self._task_instance.run_while_waiting = cfg.get("_run_while_waiting")
         loop_result = None
         if cfg.get("_max_dispatches_explicit", False) and max_dispatches == 0:
             loop_result = self._task_instance.run_loop(max_dispatches=None)
@@ -767,6 +859,7 @@ class UnifiedTaskAdapter:
                 "fleet_count": fleet_count,
                 "stop_reason": res_str,
                 "start_active_fleets": start_active,
+                "plan_size": getattr(self._task_instance, "_dispatch_plan_size", None),
             }
             summary += (f" (dispatched={loop_result.total_dispatches}, "
                         f"marches_on_map_at_start={start_active})")
