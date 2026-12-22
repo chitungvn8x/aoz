@@ -202,3 +202,27 @@ def test_final_exit_clicks_safe_island_then_reaches_main_city():
     assert action_count == 1
     assert adapter.clicks == [(27, 23)]
     assert adapter.keys == []
+
+
+@pytest.mark.parametrize(("height", "top", "expected"), [(822, 0, (115, 784)), (844, 39, (115, 807))])
+def test_open_quest_taps_the_button_and_knows_the_dialog(height, top, expected):
+    # S10+ hides the camera cutout behind a 39 px black bar, so the whole
+    # dialog sits lower than on the 822-high phones.
+    adapter = _Adapter(height)
+    task = QuestTask(adapter, QuestConfig())
+    task.detector.frames = {}
+    click = adapter.click
+
+    def open_dialog(x, y):
+        click(x, y)
+        adapter.image[top + 45:top + 75, 55:195] = 190
+        adapter.image[top + 45:top + 75, 205:345] = 45
+
+    adapter.click = open_dialog
+    with patch.object(task, "_detect_main_city", return_value=True) as city, \
+         patch.object(task, "_detect_world_map", return_value=False), \
+         patch.object(task.detector, "detect_mc_quest_reward", return_value=(True, 123)), \
+         patch("quest_task.time.sleep"):
+        assert task._open_quest() is True
+    assert adapter.clicks == [expected]
+    assert city.call_args[0][0].shape[0] == height

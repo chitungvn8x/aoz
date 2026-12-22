@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 
 from gather_task import GatherFrame
+from roi_adapter import get_viewport_insets
 
 # Emergency infinite-loop safety guard.
 # This is NOT a business reward limit.
@@ -876,6 +877,7 @@ class QuestTask:
 
         self.detector = QuestDetector()
         self.screenshot_count = 0
+        self._top_inset = 0
 
         self._main_city_frame = GatherFrame("main_city_map_menu")
         try:
@@ -894,7 +896,19 @@ class QuestTask:
             filepath = os.path.join(self.screenshot_dir, filename)
             cv2.imwrite(filepath, screenshot)
 
-        return screenshot
+        # Quest positions are measured from the top of the game picture. Phones
+        # that hide the camera cutout behind a black bar push it all down.
+        self._top_inset = get_viewport_insets(screenshot.shape[0])[0]
+        return screenshot[self._top_inset:]
+
+    def _click(self, x: int, y: int) -> None:
+        self.adapter.click(x, y + self._top_inset)
+
+    def _full_frame(self, screenshot: cv2.Mat) -> cv2.Mat:
+        """Put the black bar back for detectors that expect the whole screen."""
+        if not self._top_inset:
+            return screenshot
+        return cv2.copyMakeBorder(screenshot, self._top_inset, 0, 0, 0, cv2.BORDER_CONSTANT)
 
     def _detect_main_city(self, screenshot: cv2.Mat) -> bool:
         """
@@ -948,14 +962,14 @@ class QuestTask:
         if qg_already:
             tab1_center = (125, 60) if screenshot.shape[0] > 700 else (130, 65)
             print("[QuestTask] Quest dialog is on Growth; switching to Daily first")
-            self.adapter.click(*tab1_center)
+            self._click(*tab1_center)
             time.sleep(1.5)
             daily_screen = self._capture_screenshot()
             daily_detected, _ = self.detector.detect_quest_daily(daily_screen)
             return daily_detected
 
-        is_city = self._detect_main_city(screenshot)
-        is_map = self._detect_world_map(screenshot)
+        is_city = self._detect_main_city(self._full_frame(screenshot))
+        is_map = self._detect_world_map(self._full_frame(screenshot))
 
         if not (is_city or is_map):
             print("[QuestTask] Not in MAIN_CITY or WORLD_MAP, cannot open Quest")
@@ -984,12 +998,10 @@ class QuestTask:
         # Calculate click target from match box center
         click_x = (quest_box[0] + quest_box[2]) // 2
         click_y = (quest_box[1] + quest_box[3]) // 2
-        if screenshot.shape[0] > 700:
-            click_x, click_y = 115, 785
 
         print(f"[QuestTask] QUEST_BUTTON detected (score={quest_score:.4f}, box={quest_box})")
         print(f"[QuestTask] Clicking Quest button at ({click_x}, {click_y})")
-        self.adapter.click(click_x, click_y)
+        self._click(click_x, click_y)
 
         # Wait for Quest dialog to open (either QUEST_DAILY or QUEST_GROWTH)
         start_wait = time.time()
@@ -1007,7 +1019,7 @@ class QuestTask:
                 # Try to switch to Daily Quest tab
                 print("[QuestTask] Switching to Daily Quest tab...")
                 tab1_center = (125, 60) if screenshot.shape[0] > 700 else (130, 65)
-                self.adapter.click(*tab1_center)
+                self._click(*tab1_center)
                 time.sleep(1.5)
                 screenshot = self._capture_screenshot()
                 qd, s = self.detector.detect_quest_daily(screenshot)
@@ -1061,7 +1073,7 @@ class QuestTask:
         click_y = chest_target.target_y
 
         print(f"[QuestTask] Clicking Daily chest at ({click_x}, {click_y})")
-        self.adapter.click(click_x, click_y)
+        self._click(click_x, click_y)
         time.sleep(2)  # Wait for transition
 
         return True
@@ -1178,7 +1190,7 @@ class QuestTask:
                 return True
             from entry_recovery import EntryRecovery
             er = EntryRecovery(self.adapter)
-            if er.handle_login_reward_or_modal(screenshot):
+            if er.handle_login_reward_or_modal(self._full_frame(screenshot)):
                 time.sleep(0.8)
                 return True
         except Exception:
@@ -1207,7 +1219,7 @@ class QuestTask:
                 cx = (b[0] + b[2]) // 2
                 cy = (b[1] + b[3]) // 2
                 print(f"[QuestTask] Daily Mission Claim detected at ({cx}, {cy}), clicking...")
-                self.adapter.click(cx, cy)
+                self._click(cx, cy)
                 claimed_count += 1
                 time.sleep(1.0)
 
@@ -1260,7 +1272,7 @@ class QuestTask:
                     continue
 
             print(f"[QuestTask] Tapping Daily Chest #{idx + 1} at ({cx}, {cy})...")
-            self.adapter.click(cx, cy)
+            self._click(cx, cy)
             time.sleep(1.2)
 
             sc_after = self._capture_screenshot()
@@ -1277,7 +1289,7 @@ class QuestTask:
                 try:
                     from entry_recovery import EntryRecovery
                     er = EntryRecovery(self.adapter)
-                    if er.handle_login_reward_or_modal(sc_after):
+                    if er.handle_login_reward_or_modal(self._full_frame(sc_after)):
                         print(f"[QuestTask] Daily Chest #{idx + 1} modal dismissed.")
                         claimed_chests += 1
                         time.sleep(1.0)
@@ -1321,7 +1333,7 @@ class QuestTask:
 
             # Step 3: Click Growth Quest tab
             print("[QuestTask] Clicking Growth Quest tab...")
-            self.adapter.click(tab_center[0], tab_center[1])
+            self._click(tab_center[0], tab_center[1])
             time.sleep(2)
 
             # Step 4: Verify QUEST_GROWTH
@@ -1354,7 +1366,7 @@ class QuestTask:
                 claim_center = (int((claim_box[0] + claim_box[2]) // 2), int((claim_box[1] + claim_box[3]) // 2))
                 print(f"[QuestTask] Growth Claim #{claim_click_count + 1} detected at {claim_center} (score={claim_score:.4f}, total visible={len(claim_boxes)}). Clicking...")
 
-                self.adapter.click(claim_center[0], claim_center[1])
+                self._click(claim_center[0], claim_center[1])
                 claim_click_count += 1
                 # Short pause for reward claim animation/update (Growth quest has no modal, no ESC)
                 time.sleep(0.7)
@@ -1367,7 +1379,7 @@ class QuestTask:
             if groups:
                 group_to_expand = groups[0]
                 print(f"[QuestTask] Current group exhausted. Found {len(groups)} collapsed group(s) with reward! Expanding group at {group_to_expand.center} (score={group_to_expand.score:.4f})...")
-                self.adapter.click(group_to_expand.center[0], group_to_expand.center[1])
+                self._click(group_to_expand.center[0], group_to_expand.center[1])
                 time.sleep(1.0)
                 screenshot = self._capture_screenshot()
                 continue
@@ -1461,8 +1473,8 @@ class QuestTask:
             screenshot = self._capture_screenshot()
 
             # Detect terminal states
-            is_main_city = self._detect_main_city(screenshot)
-            is_world_map = self._detect_world_map(screenshot)
+            is_main_city = self._detect_main_city(self._full_frame(screenshot))
+            is_world_map = self._detect_world_map(self._full_frame(screenshot))
 
             print(f"[QuestTask] Final exit step {exit_step + 1}: MAIN_CITY={is_main_city}, WORLD_MAP={is_world_map}")
 
@@ -1475,7 +1487,7 @@ class QuestTask:
                 return QuestResult.SUCCESS_WORLD_MAP, action_count
 
             exit_target = self._top_left_back_arrow_center(screenshot) or (27, 23)
-            self.adapter.click(*exit_target)
+            self._click(*exit_target)
 
             action_count += 1
             print(f"[QuestTask] Clicked top-left Back arrow target {exit_target}")
@@ -1489,8 +1501,8 @@ class QuestTask:
         print("[QuestTask] Starting Quest task (Slices 1-3)")
 
         screenshot = self._capture_screenshot()
-        is_main_city = self._detect_main_city(screenshot)
-        is_world_map = self._detect_world_map(screenshot)
+        is_main_city = self._detect_main_city(self._full_frame(screenshot))
+        is_world_map = self._detect_world_map(self._full_frame(screenshot))
 
         if not (is_main_city or is_world_map):
             print("[QuestTask] Entry state is neither MAIN_CITY nor WORLD_MAP")
