@@ -33,6 +33,7 @@ from formation_ratio import (
 
 # Shared Entry State recovery and ads dismissal module
 from entry_recovery import EntryRecovery, EntryState
+from monster_claims import CLAIM_MAX_LEVELS_LOWER, CLAIM_SEARCH_RETRIES, MINE_CLAIMS, read_map_coords
 
 
 class GatherResult(Enum):
@@ -1772,6 +1773,122 @@ class GatherTask:
         print(f"[NO TROOPS] FAILED: state={state.value if state else 'None'}")
         return False, GameState.UNKNOWN
 
+    def _claim_owner(self) -> str:
+        """Identity of this phone in the shared mine claims.
+
+        Cached: after a stop request the adapter proxy raises on every access,
+        and the claim still has to be released then.
+        """
+        if getattr(self, "_claim_owner_id", None) is None:
+            self._claim_owner_id = str(getattr(self.adapter, "serial", None) or id(self.adapter))
+        return self._claim_owner_id
+
+    def _claim_mine(self, screenshot) -> bool:
+        """Claim the mine on screen; False only when another fleet has it.
+
+        Unreadable coordinates never block a dispatch.
+        """
+        coords = read_map_coords(screenshot, panel_open=True)
+        if coords is None:
+            print("[MineClaim] Mine coordinates unreadable; gathering without a claim.")
+            return True
+        if not MINE_CLAIMS.claim(self._claim_owner(), coords):
+            print(f"[MineClaim] Mine at X{coords[0]} Y{coords[1]} is already targeted by another fleet.")
+            return False
+        print(f"[MineClaim] Claimed mine at X{coords[0]} Y{coords[1]} (level {self.current_level}).")
+        return True
+
+    def _search_again(self):
+        """Press Go once more; the frame of the mine it ends on, or None.
+
+        The menu of the previous mine may still be open, so the result only
+        counts once the coordinates have stopped changing.
+        """
+        screenshot = self._capture_screenshot()
+        if not self._detect_resource_search_base_internal(screenshot)[0] or not self._click_go(screenshot):
+            return None
+        time.sleep(1.0)
+        previous = None
+        started = time.time()
+        while time.time() - started < 5.0:
+            screenshot = self._capture_screenshot()
+            state = self._detect_state(screenshot)
+            if state == GameState.RESOURCE_SEARCH_FAILED:
+                return None
+            coords = read_map_coords(screenshot, panel_open=True) if state == GameState.RESOURCE_ACTION_MENU else None
+            if coords is not None and coords == previous:
+                return screenshot
+            previous = coords
+            time.sleep(0.3)
+        return None
+
+    def _avoid_claimed_mine(self) -> bool:
+        """Move on to a mine no other fleet of the farm is heading for.
+
+        Same rule as for monsters: search again up to CLAIM_SEARCH_RETRIES
+        times, then once per level going down. False when no mine is open.
+        """
+        if self._claim_mine(self._capture_screenshot()):
+            return True
+
+        for attempt in range(1, CLAIM_SEARCH_RETRIES + 1):
+            print(f"[MineClaim] Searching again ({attempt}/{CLAIM_SEARCH_RETRIES}) at level {self.current_level}...")
+            found = self._search_again()
+            if found is None:
+                break
+            if self._claim_mine(found):
+                return True
+
+        start = self.current_level
+        for lower in range(start - 1, max(self.config.min_level, start - CLAIM_MAX_LEVELS_LOWER) - 1, -1):
+            print(f"[MineClaim] Searching one level lower ({lower}) for this fleet.")
+            if not self._click_level_decrease(self._capture_screenshot()):
+                break
+            self.current_level = lower
+            time.sleep(0.3)
+            found = self._search_again()
+            if found is not None and self._claim_mine(found):
+                return True
+
+        if self._detect_state(self._capture_screenshot()) != GameState.RESOURCE_ACTION_MENU:
+            print("[MineClaim] No free mine found in this pass.")
+            return False
+        print("[MineClaim] No free mine found; gathering this one anyway.")
+        return True
+
+    def _gather_unclaimed(self) -> Tuple[bool, GatherResult]:
+        """Secure a mine of our own, send the fleet and settle its claim."""
+        dispatched = False
+        try:
+            if not self._avoid_claimed_mine():
+                return False, None
+            dispatched, result = self._gather_found_mine()
+            return dispatched, result
+        finally:
+            if dispatched:
+                MINE_CLAIMS.confirm(self._claim_owner())
+            else:
+                MINE_CLAIMS.release(self._claim_owner())
+
+    def _gather_found_mine(self) -> Tuple[bool, GatherResult]:
+        """Gather the mine whose action menu is open; same result as a scan pass."""
+        success, next_state = self._handle_resource_found()
+        if not success:
+            self._ensure_world_map()
+            return False, GatherResult.TRANSITION_FAILED
+        if next_state == GameState.QUEUE_FULL:
+            _, queue_result = self._handle_queue_full()
+            return False, queue_result
+
+        success, next_state = self._handle_formation()
+        if next_state == GameState.NO_TROOPS_AVAILABLE:
+            return False, GatherResult.NO_TROOPS_AVAILABLE
+        if success:
+            return True, None  # Successfully gathered
+        if next_state == GameState.QUEUE_FULL:
+            return False, GatherResult.QUEUE_FULL
+        return False, GatherResult.TRANSITION_FAILED
+
     def _run_single_scan_pass(self) -> Tuple[bool, GatherResult]:
         """
         Run a single scan pass from level 6 down to 1.
@@ -1798,27 +1915,7 @@ class GatherTask:
 
             if result_state == GameState.RESOURCE_ACTION_MENU:
                 # Resource found!
-                success, next_state = self._handle_resource_found()
-                if success:
-                    if next_state == GameState.QUEUE_FULL:
-                        queue_found, queue_result = self._handle_queue_full()
-                        return False, queue_result
-                    elif next_state == GameState.GATHER_FORMATION or next_state == GameState.NO_TROOPS_AVAILABLE:
-                        success, next_state = self._handle_formation()
-                        if success:
-                            if next_state == GameState.NO_TROOPS_AVAILABLE:
-                                # No troops available - terminal state
-                                return False, GatherResult.NO_TROOPS_AVAILABLE
-                            return True, None  # Successfully gathered
-                        else:
-                            if next_state == GameState.QUEUE_FULL:
-                                return False, GatherResult.QUEUE_FULL
-                            if next_state == GameState.NO_TROOPS_AVAILABLE:
-                                return False, GatherResult.NO_TROOPS_AVAILABLE
-                            return False, GatherResult.TRANSITION_FAILED
-                else:
-                    self._ensure_world_map()
-                    return False, GatherResult.TRANSITION_FAILED
+                return self._gather_unclaimed()
 
             elif result_state == GameState.RESOURCE_SEARCH_FAILED:
                 # Search failed - decrease level

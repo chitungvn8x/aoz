@@ -5,6 +5,8 @@ Cities of the farm stand close together, so two phones often find the same
 monster. Only the first fleet gets it and the other one drives home for
 nothing. A phone therefore claims the monster's map coordinates before it
 attacks; another phone that finds the same monster searches again.
+
+Gathering uses the same list for mines (MINE_CLAIMS).
 """
 
 import re
@@ -22,6 +24,14 @@ PENDING_TTL_S = 120.0
 # Kept after Set Out until the fleet has reached the monster. Drives of up to
 # 214 s were seen on the farm (2026-12-22).
 DISPATCHED_TTL_S = 300.0
+# Once the fleet has arrived the mine stays taken for hours, so a long hold is free.
+MINE_DISPATCHED_TTL_S = 600.0
+
+# "Tiếp tục" is pressed again this many times when the target found is already
+# targeted by another phone; after that the search goes one level lower, and
+# further down (one search per level) while that target is taken as well.
+CLAIM_SEARCH_RETRIES = 3
+CLAIM_MAX_LEVELS_LOWER = 5
 
 # (x0, x1) of the X and Y numbers and distance of their row from the frame
 # bottom, measured on 400 px wide phone frames (2026-12-20/21, Note10+).
@@ -86,8 +96,13 @@ def same_monster(a: Coords, b: Coords) -> bool:
 class MonsterClaimRegistry:
     """Thread-safe list of monsters currently targeted, one thread per phone."""
 
-    def __init__(self, clock=time.monotonic):
+    def __init__(self, clock=time.monotonic, dispatched_ttl_s: float = DISPATCHED_TTL_S,
+                 own_dispatches_block: bool = False):
+        """own_dispatches_block: a fleet sent earlier by the same phone (another
+        account on it) counts as a competitor too."""
         self._clock = clock
+        self._dispatched_ttl_s = dispatched_ttl_s
+        self._own_dispatches_block = own_dispatches_block
         self._lock = threading.Lock()
         self._claims: List[dict] = []
 
@@ -99,7 +114,8 @@ class MonsterClaimRegistry:
         with self._lock:
             now = self._clock()
             self._claims = [c for c in self._claims if c["expires"] > now]
-            if any(c["owner"] != owner and same_monster(c["coords"], coords) for c in self._claims):
+            if any((c["owner"] != owner or (self._own_dispatches_block and not c["pending"]))
+                   and same_monster(c["coords"], coords) for c in self._claims):
                 return False
             self._drop_pending(owner)
             self._claims.append({"owner": owner, "coords": coords, "pending": True,
@@ -112,7 +128,7 @@ class MonsterClaimRegistry:
             for c in self._claims:
                 if c["owner"] == owner and c["pending"]:
                     c["pending"] = False
-                    c["expires"] = self._clock() + DISPATCHED_TTL_S
+                    c["expires"] = self._clock() + self._dispatched_ttl_s
 
     def release(self, owner: str) -> None:
         """No fleet was sent: free the monster for the other phones."""
@@ -124,3 +140,4 @@ class MonsterClaimRegistry:
 
 
 MONSTER_CLAIMS = MonsterClaimRegistry()
+MINE_CLAIMS = MonsterClaimRegistry(dispatched_ttl_s=MINE_DISPATCHED_TTL_S, own_dispatches_block=True)

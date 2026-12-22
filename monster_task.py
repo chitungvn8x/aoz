@@ -38,7 +38,9 @@ from formation_ratio import (
 # Dedicated fleet tracking module
 from fleet_tracker import FleetTracker, read_march_rows
 from gather_share import is_gather_row
-from monster_claims import MIN_FRAME_HEIGHT, MONSTER_CLAIMS, read_map_coords, same_monster
+from monster_claims import (
+    CLAIM_MAX_LEVELS_LOWER, CLAIM_SEARCH_RETRIES, MIN_FRAME_HEIGHT, MONSTER_CLAIMS, read_map_coords, same_monster,
+)
 
 # Shared Entry State recovery and ads dismissal module
 from entry_recovery import EntryRecovery, EntryState
@@ -59,13 +61,6 @@ class MonsterResult(Enum):
     OUT_OF_MOBILITY = "OUT_OF_MOBILITY"
     QUEUE_FULL = "QUEUE_FULL"
     STOPPED = "STOPPED"
-
-
-# "Tiếp tục" is pressed again this many times when the monster found is already
-# targeted by another phone; after that the search goes one level lower, and
-# further down (one search per level) while that monster is taken as well.
-CLAIM_SEARCH_RETRIES = 3
-CLAIM_MAX_LEVELS_LOWER = 5
 # Longest total wait for a fleet to come home while its countdown is readable,
 # and when it is not.
 FLEET_WAIT_CEILING_S = 900.0
