@@ -1333,7 +1333,9 @@ class TestWaitScreenReadyConfigurableTimeout:
                 val = time_seq[time_idx]
                 time_idx += 1
                 return val
-            return 200.0
+            # Clock keeps advancing so the post-restart wait also times out.
+            time_idx += 1
+            return 200.0 + 100.0 * time_idx
 
         orchestrator = ProfileStartupOrchestrator(
             discovery_service=mock_discovery,
@@ -1345,9 +1347,12 @@ class TestWaitScreenReadyConfigurableTimeout:
 
         with patch("time.time", side_effect=fake_time), \
              patch.object(orchestrator, "check_game_screen_state", return_value="UNKNOWN"), \
+             patch.object(orchestrator, "restart_game", return_value=True) as mock_restart, \
              patch("entry_recovery.EntryRecovery.ensure_entry_state") as mock_ensure_entry:
 
             res = orchestrator.orchestrate_startup(profile=prof, adapter=mock_adapter)
+            # One-shot frozen-game recovery: restart once, then still fail safe.
+            mock_restart.assert_called_once()
 
             # Hard Gate: Must fail safe
             assert res.success is False

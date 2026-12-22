@@ -310,8 +310,10 @@ class TestTaskDispatchAndEntryHandoff:
                 first_task_key="city_harvest_task",
             )
 
-            # Protected: ensure_entry_ready WAS called and failed -> startup failed
-            mock_entry_ready.assert_called_once()
+            # Protected: ensure_entry_ready WAS called and failed -> startup failed.
+            # Called twice: once, then once more after the one-shot game restart
+            # recovery (frozen-game guard) before the profile is blocked.
+            assert mock_entry_ready.call_count == 2
             assert res.success is False
             assert res.stage == "ENTRY_RECOVERY"
             assert res.error_code == "ERR_ENTRY_RECOVERY_FAILED"

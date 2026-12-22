@@ -306,6 +306,55 @@ class PhoneFarmAdapter(DeviceAdapter):
             print(f"[PhoneFarmAdapter] KEYEVENT keycode={keycode} by {_caller_chain(1)}")
         self._run_adb_cmd(["shell", "input", "keyevent", str(keycode)])
 
+    # ---- Game process control (used by startup frozen-game recovery and the
+    # manual "Restart game" button). Package names mirror the orchestrator.
+    GAME_PACKAGES = ("com.camelgames.aoz.vn", "com.camelgames.aoz")
+
+    def _shell_out(self, *args: str) -> str:
+        res = self._run_adb_cmd(["shell", *args])
+        return res.stdout.decode("utf-8", errors="ignore").strip()
+
+    def running_game_package(self) -> Optional[str]:
+        """Package of the running AOZ game, or None."""
+        for pkg in self.GAME_PACKAGES:
+            out = self._shell_out("pidof", pkg)
+            if out and any(p.isdigit() for p in out.split()):
+                return pkg
+        return None
+
+    def _installed_game_package(self) -> str:
+        out = self._shell_out("pm", "list", "packages", "camelgames")
+        for pkg in self.GAME_PACKAGES:
+            if f"package:{pkg}" in out:
+                return pkg
+        return self.GAME_PACKAGES[0]
+
+    def stop_game(self) -> bool:
+        """Force-stop the AOZ game. True when no game process remains."""
+        pkg = self.running_game_package() or self._installed_game_package()
+        print(f"[PhoneFarmAdapter] FORCE-STOP {pkg} by {_caller_chain(2)}")
+        self._run_adb_cmd(["shell", "am", "force-stop", pkg])
+        time.sleep(2.0)
+        return self.running_game_package() is None
+
+    def launch_game(self, timeout_s: float = 30.0) -> bool:
+        """Launch the AOZ game; True once its process is up."""
+        pkg = self._installed_game_package()
+        print(f"[PhoneFarmAdapter] LAUNCH {pkg}")
+        self._run_adb_cmd(["shell", "monkey", "-p", pkg, "-c",
+                           "android.intent.category.LAUNCHER", "1"])
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            if self.running_game_package():
+                return True
+            time.sleep(1.0)
+        return False
+
+    def restart_game(self) -> bool:
+        """Force-stop then relaunch the AOZ game."""
+        self.stop_game()
+        return self.launch_game()
+
     def input_text(self, text: str) -> None:
         """Nhap text qua adb shell input text."""
         escaped = text.replace(" ", "\\ ")

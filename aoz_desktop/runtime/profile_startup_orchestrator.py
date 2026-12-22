@@ -39,6 +39,12 @@ _SUBPROCESS_FLAGS = 0x08000000 if sys.platform == "win32" else 0
 PRIORITY_GAME_PACKAGES = ["com.camelgames.aoz.vn", "com.camelgames.aoz"]
 DEFAULT_WAIT_SCREEN_READY_TIMEOUT_S = 150.0
 
+# Frozen-game probe: a pixel counts as "changed" when any channel moves by more
+# than FROZEN_PIXEL_DELTA; the screen counts as still when fewer than
+# FROZEN_CHANGED_FRACTION of pixels changed (absorbs PNG/scaling noise).
+FROZEN_PIXEL_DELTA = 25
+FROZEN_CHANGED_FRACTION = 0.002
+
 _AOZ_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _PATTERNS_DIR = os.path.join(_AOZ_ROOT, "patterns")
 
@@ -598,6 +604,109 @@ class ProfileStartupOrchestrator:
         logger.error("[Startup] Timed out waiting for game '%s' to start (%ds).", target_pkg, timeout_s)
         return False
 
+    @staticmethod
+    def _changed_fraction(a: Optional[np.ndarray], b: Optional[np.ndarray]) -> float:
+        """Fraction of pixels that differ between two frames (1.0 if not comparable)."""
+        if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
+            return 1.0
+        diff = np.abs(a.astype(np.int16) - b.astype(np.int16))
+        if diff.ndim == 3:
+            diff = diff.max(axis=2)
+        return float(np.count_nonzero(diff > FROZEN_PIXEL_DELTA)) / float(max(diff.size, 1))
+
+    def detect_game_frozen(
+        self,
+        adapter: Any,
+        samples: int = 3,
+        interval_s: float = 2.0,
+        probe_esc: bool = True,
+    ) -> Tuple[bool, str, Optional[np.ndarray]]:
+        """
+        Decide whether the game looks hung: consecutive frames do not change and
+        the screen does not react to one ESC (BACK). AOZ screens always animate,
+        so a still frame that also ignores input is treated as frozen.
+        Returns (frozen, reason, last_screenshot). Never raises.
+        """
+        try:
+            first = self._capture_screenshot(adapter)
+            if first is None:
+                return False, "NO_SCREENSHOT", None
+            if float(np.max(first)) <= 8:
+                return True, "BLACK_SCREEN", first
+            last = first
+            for _ in range(max(1, samples - 1)):
+                self.sleep_fn(interval_s)
+                cur = self._capture_screenshot(adapter)
+                frac = self._changed_fraction(last, cur)
+                if frac >= FROZEN_CHANGED_FRACTION:
+                    return False, f"ANIMATING(changed={frac:.4f})", cur
+                last = cur
+            if probe_esc:
+                key_fn = getattr(adapter, "send_key", None)
+                if callable(key_fn):
+                    key_fn("{ESC}")
+                elif callable(getattr(adapter, "android_keyevent", None)):
+                    adapter.android_keyevent(4)
+                self.sleep_fn(1.5)
+                cur = self._capture_screenshot(adapter)
+                frac = self._changed_fraction(last, cur)
+                if frac >= FROZEN_CHANGED_FRACTION:
+                    return False, f"RESPONDS_TO_ESC(changed={frac:.4f})", cur
+                last = cur
+            return True, "STILL_FRAMES_NO_INPUT_RESPONSE", last
+        except Exception as exc:
+            logger.debug("[Startup] detect_game_frozen error: %s", exc)
+            return False, f"PROBE_ERROR({exc})", None
+
+    def restart_game(self, adapter: Any, serial: Optional[str] = None, timeout_s: float = 45.0) -> bool:
+        """Force-stop the AOZ game and launch it again (waits for foreground)."""
+        pkg = self._active_package or self.is_game_running(adapter, serial) or PRIORITY_GAME_PACKAGES[0]
+        logger.warning("[Startup] Force-stopping game '%s' for recovery restart...", pkg)
+        self._emit("STARTUP_STATUS", {"stage": "GAME_RESTARTING", "package": pkg})
+        self._run_shell(adapter, f"am force-stop {pkg}", serial)
+        self.sleep_fn(2.0)
+        still = self.is_game_running(adapter, serial)
+        if still:
+            logger.warning("[Startup] Game '%s' still has a process after force-stop.", still)
+        return bool(self.ensure_game_running(adapter, serial=serial, timeout_s=timeout_s))
+
+    def _recover_failed_startup(
+        self,
+        profile: Profile,
+        adapter: Any,
+        serial: Optional[str],
+        failure: "StartupResult",
+        game_timeout: float,
+    ) -> bool:
+        """
+        Last resort before a startup failure blocks the profile: save a debug
+        frame, probe for a frozen game, then force-stop and relaunch it once.
+        Returns True when the game was relaunched (caller retries startup).
+        """
+        frozen, reason, sc = self.detect_game_frozen(adapter)
+        verdict = "GAME_FROZEN" if frozen else "GAME_NOT_FROZEN"
+        logger.warning(
+            "[Startup] %s failed (%s) for '%s'. Frozen probe: %s (%s). Restarting game once before blocking.",
+            failure.stage, failure.error_code, profile.name, verdict, reason,
+        )
+        try:
+            from aoz_desktop.core.debug_frames import save_debug_frame
+            save_debug_frame(sc if sc is not None else self._capture_screenshot(adapter),
+                             getattr(profile, "id", "") or profile.name, "startup",
+                             f"{failure.stage}_{verdict}")
+        except Exception as exc:
+            logger.debug("[Startup] debug frame save failed: %s", exc)
+        if self._is_cancelled():
+            return False
+        try:
+            ok = self.restart_game(adapter, serial=serial, timeout_s=game_timeout)
+        except Exception as exc:
+            logger.exception("[Startup] Game restart raised: %s", exc)
+            return False
+        if not ok:
+            logger.error("[Startup] Game restart failed for '%s'.", profile.name)
+        return ok
+
     def check_game_screen_state(
         self,
         adapter: Any,
@@ -942,89 +1051,20 @@ class ProfileStartupOrchestrator:
         logger.error("[Startup] EntryRecovery FAILED. Final state: %s (expected MAIN_CITY).", final_state)
         return False
 
-    def orchestrate_startup(
+    def _run_screen_and_entry_stages(
         self,
         profile: Profile,
-        adapter: Optional[Any] = None,
-        target_account_id: Optional[str] = None,
-        timeout_s: Optional[float] = None,
-        require_main_city: bool = True,
-        first_task_key: Optional[str] = None,
-    ) -> StartupResult:
-        """
-        Execute full startup sequence:
-        1. Ensure LDPlayer running & ADB online.
-        2. Ensure device adapter connected.
-        3. Ensure AOZ game running.
-        4. Ensure initial login if at Login Screen.
-        5. Ensure EntryRecovery reaches MAIN_CITY.
-        """
+        active_adapter: Any,
+        target_account_id: Optional[str],
+        timeout_s: Optional[float],
+        require_main_city: bool,
+        first_task_key: Optional[str],
+        entry_timeout: float,
+        login_timeout: float,
+    ) -> Optional[StartupResult]:
+        """Startup steps 4-6 (screen readiness, login, MAIN_CITY entry).
+        Returns None on success, else the failing StartupResult."""
         prof_name = profile.name
-        ld_timeout = timeout_s if timeout_s is not None else 180.0
-        game_timeout = timeout_s if timeout_s is not None else 45.0
-        login_timeout = timeout_s if timeout_s is not None else 15.0
-        entry_timeout = timeout_s if timeout_s is not None else 30.0
-
-        # 1. LDPlayer / Phone Farm check
-        if not self._timed_stage("device_online", self.ensure_ldplayer_running, profile, timeout_s=ld_timeout):
-            return StartupResult(
-                success=False,
-                stage="LDPLAYER",
-                message=f"LDPlayer instance failed to start or reach ADB online for '{prof_name}'.",
-                error_code="ERR_LDPLAYER_STARTUP_FAILED",
-            )
-
-        # 2. Adapter connect
-        active_adapter = adapter
-        if active_adapter is None:
-            if self.device_adapter_factory:
-                active_adapter = self.device_adapter_factory(profile)
-            else:
-                from aoz_desktop.services.device_factory import DeviceAdapterFactory
-                active_adapter = DeviceAdapterFactory.create_for_profile(profile)
-
-        if hasattr(active_adapter, "connect") and callable(active_adapter.connect):
-            connect_start = time.time()
-            connect_timeout = 20.0
-            connected = False
-            last_conn_err = None
-            while (time.time() - connect_start) < connect_timeout:
-                if self._is_cancelled():
-                    return StartupResult(
-                        success=False,
-                        stage="DEVICE_CONNECT",
-                        message=f"Cancelled while connecting adapter for '{prof_name}'.",
-                        adapter=active_adapter,
-                        error_code="ERR_CANCELLED",
-                    )
-                try:
-                    active_adapter.connect()
-                    connected = True
-                    self._emit("STARTUP_STATUS", {"stage": "DEVICE_CONNECTED", "serial": getattr(active_adapter, "serial", None)})
-                    break
-                except Exception as e:
-                    last_conn_err = e
-                    self.sleep_fn(self.poll_interval)
-
-            if not connected:
-                return StartupResult(
-                    success=False,
-                    stage="DEVICE_CONNECT",
-                    message=f"Failed to connect adapter for '{prof_name}': {last_conn_err}",
-                    adapter=active_adapter,
-                    error_code="ERR_DEVICE_CONNECT_FAILED",
-                )
-
-        # 3. Game running check & launch
-        serial = getattr(active_adapter, "serial", profile.device_id)
-        if not self._timed_stage("game_running", self.ensure_game_running, active_adapter, serial=serial, timeout_s=game_timeout):
-            return StartupResult(
-                success=False,
-                stage="GAME",
-                message=f"AOZ game failed to launch or become responsive for '{prof_name}'.",
-                adapter=active_adapter,
-                error_code="ERR_GAME_LAUNCH_FAILED",
-            )
 
         # 4. Wait for game screen readiness
         screen_ready_timeout = timeout_s if timeout_s is not None else getattr(self, "wait_screen_ready_timeout_s", DEFAULT_WAIT_SCREEN_READY_TIMEOUT_S)
@@ -1110,6 +1150,112 @@ class ProfileStartupOrchestrator:
                         adapter=active_adapter,
                         error_code="ERR_ENTRY_RECOVERY_FAILED",
                     )
+        return None
+
+    def orchestrate_startup(
+        self,
+        profile: Profile,
+        adapter: Optional[Any] = None,
+        target_account_id: Optional[str] = None,
+        timeout_s: Optional[float] = None,
+        require_main_city: bool = True,
+        first_task_key: Optional[str] = None,
+    ) -> StartupResult:
+        """
+        Execute full startup sequence:
+        1. Ensure LDPlayer running & ADB online.
+        2. Ensure device adapter connected.
+        3. Ensure AOZ game running.
+        4. Ensure initial login if at Login Screen.
+        5. Ensure EntryRecovery reaches MAIN_CITY.
+        """
+        prof_name = profile.name
+        ld_timeout = timeout_s if timeout_s is not None else 180.0
+        game_timeout = timeout_s if timeout_s is not None else 45.0
+        login_timeout = timeout_s if timeout_s is not None else 15.0
+        entry_timeout = timeout_s if timeout_s is not None else 30.0
+
+        # 1. LDPlayer / Phone Farm check
+        if not self._timed_stage("device_online", self.ensure_ldplayer_running, profile, timeout_s=ld_timeout):
+            return StartupResult(
+                success=False,
+                stage="LDPLAYER",
+                message=f"LDPlayer instance failed to start or reach ADB online for '{prof_name}'.",
+                error_code="ERR_LDPLAYER_STARTUP_FAILED",
+            )
+
+        # 2. Adapter connect
+        active_adapter = adapter
+        if active_adapter is None:
+            if self.device_adapter_factory:
+                active_adapter = self.device_adapter_factory(profile)
+            else:
+                from aoz_desktop.services.device_factory import DeviceAdapterFactory
+                active_adapter = DeviceAdapterFactory.create_for_profile(profile)
+
+        if hasattr(active_adapter, "connect") and callable(active_adapter.connect):
+            connect_start = time.time()
+            connect_timeout = 20.0
+            connected = False
+            last_conn_err = None
+            while (time.time() - connect_start) < connect_timeout:
+                if self._is_cancelled():
+                    return StartupResult(
+                        success=False,
+                        stage="DEVICE_CONNECT",
+                        message=f"Cancelled while connecting adapter for '{prof_name}'.",
+                        adapter=active_adapter,
+                        error_code="ERR_CANCELLED",
+                    )
+                try:
+                    active_adapter.connect()
+                    connected = True
+                    self._emit("STARTUP_STATUS", {"stage": "DEVICE_CONNECTED", "serial": getattr(active_adapter, "serial", None)})
+                    break
+                except Exception as e:
+                    last_conn_err = e
+                    self.sleep_fn(self.poll_interval)
+
+            if not connected:
+                return StartupResult(
+                    success=False,
+                    stage="DEVICE_CONNECT",
+                    message=f"Failed to connect adapter for '{prof_name}': {last_conn_err}",
+                    adapter=active_adapter,
+                    error_code="ERR_DEVICE_CONNECT_FAILED",
+                )
+
+        # 3. Game running check & launch
+        serial = getattr(active_adapter, "serial", profile.device_id)
+        if not self._timed_stage("game_running", self.ensure_game_running, active_adapter, serial=serial, timeout_s=game_timeout):
+            return StartupResult(
+                success=False,
+                stage="GAME",
+                message=f"AOZ game failed to launch or become responsive for '{prof_name}'.",
+                adapter=active_adapter,
+                error_code="ERR_GAME_LAUNCH_FAILED",
+            )
+
+        # 4-6. Screen readiness, login and MAIN_CITY entry. If the screen never
+        # becomes usable (e.g. the game is hung on a stale frame), force-stop and
+        # relaunch the game once before giving up and blocking the profile.
+        restarted_for_recovery = False
+        while True:
+            failure = self._run_screen_and_entry_stages(
+                profile, active_adapter, target_account_id, timeout_s,
+                require_main_city, first_task_key, entry_timeout, login_timeout,
+            )
+            if failure is None:
+                break
+            if (
+                not restarted_for_recovery
+                and failure.error_code in ("ERR_SCREEN_NOT_READY", "ERR_ENTRY_RECOVERY_FAILED")
+                and self._recover_failed_startup(profile, active_adapter, serial, failure, game_timeout)
+            ):
+                restarted_for_recovery = True
+                logger.info("[Startup] Game relaunched for '%s'; retrying screen/entry stages.", prof_name)
+                continue
+            return failure
 
         if first_task_key:
             logger.info(
