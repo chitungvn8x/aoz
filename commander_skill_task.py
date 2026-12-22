@@ -1130,6 +1130,10 @@ class CommanderSkillTask:
                     current_state, _ = self.entry_recovery.detect_state(screenshot)
                 except Exception:
                     current_state = EntryState.UNKNOWN
+            # The reward popup may hide the drawer during the wait above; once
+            # it is closed the drawer can show the Harvest cooldown.
+            if not activation_confirmed and self._check_harvest_cooldown_started(screenshot):
+                activation_confirmed = True
             if not exit_modal_handled and current_state != EntryState.MAIN_CITY:
                 # Press ESC to close skill drawer.
                 self._press_esc()
@@ -1140,6 +1144,13 @@ class CommanderSkillTask:
             self._report_progress("CLOSING_DRAWER", "Verifying recovery to MAIN_CITY")
 
             ok, end_state = self.entry_recovery.ensure_entry_state(EntryState.MAIN_CITY)
+            if not activation_confirmed and ok and end_state == EntryState.MAIN_CITY:
+                # The ready button was present before Use was clicked. If it is
+                # gone now the skill was spent; a retry would only report
+                # SKILL_ON_COOLDOWN from this same check.
+                screenshot = self._capture_screenshot()
+                if screenshot is not None and not self._check_skill_ready(screenshot)[0]:
+                    activation_confirmed = True
             if activation_confirmed and ok and end_state == EntryState.MAIN_CITY:
                 self._set_state(CommanderSkillState.COMPLETE)
                 self._result = CommanderSkillResult.SKILL_ACTIVATED

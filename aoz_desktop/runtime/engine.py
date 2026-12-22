@@ -1219,6 +1219,16 @@ class ProfileRunner(QObject):
                 "CAPACITY_EXHAUSTED",
             }
             result_type = str(getattr(res, "result_type", "") or "").upper()
+            # Building safe stops describe the account (queue occupied, not
+            # enough resources), so an immediate retry cannot change them.
+            # An ambiguous queue read is still retried: that one may be a glitch.
+            if (task_key == "building_upgrade_task"
+                    and "ambiguous" not in str(getattr(res, "summary", "") or "").lower()):
+                terminal_non_retryable |= {
+                    "QUEUE_BUSY",
+                    "INSUFFICIENT_RESOURCES",
+                    "GOLD_CONFIRMATION_BLOCKED",
+                }
             status_str = str(getattr(res, "status", "") or "").upper()
             error_code_str = str(getattr(res, "error_code", "") or "").upper()
             skipped = "SKIPPED" in result_type or status_str == "SKIPPED"

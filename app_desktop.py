@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 import os
 import logging
+import threading
 
 # Ensure root directory is in sys.path and set as current working directory
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +27,28 @@ def _ensure_qt_dll_directories():
     """Register Qt / QtWebEngine binaries of the running interpreter (see qt_runtime)."""
     from aoz_desktop.qt_runtime import ensure_qt_runtime
     ensure_qt_runtime()
+
+
+# Let the window paint first: loading the OCR model is CPU heavy.
+OCR_PREWARM_DELAY_S = 3.0
+
+
+def _prewarm_ocr():
+    """Load the shared OCR model so the first account check on each phone does
+    not wait for its cold start. Never fatal: tasks load it on demand anyway."""
+    try:
+        from gather_scheduler import prewarm_easyocr_reader
+        prewarm_easyocr_reader(async_init=False)
+    except Exception as exc:
+        logging.getLogger("aoz_desktop.launcher").warning("OCR prewarm skipped: %s", exc)
+
+
+def _schedule_ocr_prewarm(delay_s: float = OCR_PREWARM_DELAY_S) -> threading.Timer:
+    timer = threading.Timer(delay_s, _prewarm_ocr)
+    timer.name = "ocr-prewarm"
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 def main():
@@ -63,6 +86,7 @@ def main():
 
             window = AOZMainWindow()
             window.show()
+            _schedule_ocr_prewarm()
             sys.exit(app.exec())
         except Exception as e:
             logger.warning(
@@ -85,6 +109,7 @@ def main():
 
         window = MainWindow()
         window.show()
+        _schedule_ocr_prewarm()
         sys.exit(app.exec())
 
 
