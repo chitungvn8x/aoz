@@ -407,6 +407,7 @@ def test_entity_retry_relocalizes_arrow_and_clicks_only_verified_attack(card_ope
                       (card_opens_before_retry, 0.01, (200, 438)),
                       (True, 0.01, (200, 438))]
     with patch.object(task, "_detect_cyan_arrow_location", return_value=(True, 0.01, 220, 280, 22)) as arrow, \
+         patch.object(task, "_detect_state", return_value=(MonsterGameState.UNKNOWN, 1.0)), \
          patch.object(task, "_detect_monster_attack_button", side_effect=attack_results), \
          patch.object(task, "_detect_queue_full", return_value=True), \
          patch.object(task, "_handle_queue_full", return_value=MonsterResult.QUEUE_FULL), \
@@ -414,9 +415,9 @@ def test_entity_retry_relocalizes_arrow_and_clicks_only_verified_attack(card_ope
          patch("monster_task.time.sleep"):
         assert task._handle_attack_and_march() == MonsterResult.QUEUE_FULL
 
-    expected = [(200, 317)]
+    expected = [(200, 317), (200, 317)]  # panel, then monster
     if not card_opens_before_retry:
-        expected.append((220, 324))
+        expected.append((220, 341))  # same depth below the arrow as the first tap
         arrow.assert_called_once()
     else:
         arrow.assert_not_called()
@@ -642,8 +643,8 @@ def test_initial_entity_click_uses_28_offset_and_fast_waits():
          patch("monster_task.time.sleep", side_effect=sleeps.append):
         assert task._handle_attack_and_march() == MonsterResult.QUEUE_FULL
     assert point.call_args.kwargs["offset_multiplier"] == 2.8
-    assert task.adapter.clicks[0] == (200, 306)
-    assert sleeps[0] == 0.8
+    assert task.adapter.clicks[:2] == [(200, 306), (200, 306)]
+    assert sleeps[:2] == [0.4, 0.6]
 
 
 def test_attack_landmark_miss_escapes_and_run_retries_same_level():

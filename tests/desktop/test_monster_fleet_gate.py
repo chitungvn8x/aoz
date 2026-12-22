@@ -12,6 +12,7 @@ Regression for the 2026-12-17 farm run: gather fleets held the queues and the
 monster task kept trying to dispatch, then stood still until TIMEOUT.
 """
 
+from itertools import chain, repeat
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -79,9 +80,16 @@ def test_sends_only_free_fleets_with_even_split_then_waits_on_total():
     task = _task(fleet_count=3)
     tracker = MagicMock()
     # start x2 (1), gate#1 x2 (1), gate#2 x2 (2), gate#3 (3 -> full, wait)
-    tracker.count_active_fleets.side_effect = [1, 1, 1, 1, 2, 2, 3]
-    tracker.wait_for_fleet_return.return_value = (False, 3)
+    tracker.count_active_fleets.side_effect = chain([1, 1, 1, 1, 2, 2], repeat(3))
+    clock = [0.0]
+
+    def _wait(adapter, initial_count, timeout, **kwargs):
+        clock[0] += timeout
+        return False, 3
+
+    tracker.wait_for_fleet_return.side_effect = _wait
     task.fleet_tracker = tracker
+    task._fleet_wait_extension = MagicMock(side_effect=[60.0, 0.0])
     free_at_dispatch = []
 
     def _dispatch():
@@ -90,13 +98,16 @@ def test_sends_only_free_fleets_with_even_split_then_waits_on_total():
 
     task.run_dispatch = MagicMock(side_effect=_dispatch)
 
-    res = _run(task)
+    with patch("monster_task.time.monotonic", lambda: clock[0]):
+        res = _run(task)
 
     assert free_at_dispatch == [2, 1]
     assert res.total_dispatches == 2
     assert res.start_active_fleets == 1
     # Total on map reached fleet_count -> waits for any march to return.
     assert tracker.wait_for_fleet_return.call_args.kwargs["initial_count"] == 3
+    # march_timeout ran out with our fleets still out -> extended once.
+    assert tracker.wait_for_fleet_return.call_count == 2
     assert res.terminal_reason == MonsterResult.TIMEOUT
 
 

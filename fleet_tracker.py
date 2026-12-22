@@ -554,7 +554,8 @@ class FleetTracker:
                 print("[FleetTracker] Cancellation requested during wait_for_fleet_return. Aborting wait.")
                 return False, current_count
 
-            sleep_fn(poll_interval)
+            # A drop in the count is confirmed quickly, not a full interval later.
+            sleep_fn(min(1.0, poll_interval) if consecutive_returned else poll_interval)
 
             if cancel_check is not None and cancel_check():
                 print("[FleetTracker] Cancellation requested during wait_for_fleet_return. Aborting wait.")
