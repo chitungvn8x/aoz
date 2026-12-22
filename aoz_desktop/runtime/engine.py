@@ -1590,6 +1590,9 @@ class ExecutionEngine(QObject):
     profile_status_updated = pyqtSignal(str, str)
     profile_blocked_alert = pyqtSignal(str, str)
 
+    # States that only mean something while a worker of this session is alive.
+    RUN_STATES = ("RUNNING", "WAITING", "STOPPING", "STOP_FAILED")
+
     def __init__(
         self,
         profile_service: ProfileService,
@@ -1619,6 +1622,22 @@ class ExecutionEngine(QObject):
         self._runners: Dict[str, ProfileRunner] = {}
         self._armed_profiles: set[str] = set()
         self._stopping_profiles: set[str] = set()
+
+    def reset_stale_run_states(self) -> List[str]:
+        """Clear run states left on disk by the previous app session.
+
+        The schedule and the workers live in memory only, so a profile that was
+        waiting or running when the app closed has nothing behind that state.
+        Call once at app start. BLOCKED is kept: the user has to look at it.
+        """
+        reset = []
+        for p in self.profile_service.list_profiles():
+            if p.status in self.RUN_STATES and not self.is_profile_running(p.id):
+                logger.info("[Engine] Profile '%s' was %s when the app closed; reset to IDLE.", p.name, p.status)
+                p.status = "IDLE"
+                self.profile_service.update_profile(p)
+                reset.append(p.id)
+        return reset
 
     def _mark_profile_blocked(
         self,
@@ -2202,7 +2221,8 @@ class ExecutionEngine(QObject):
                     continue
             if p.id in self._stopping_profiles or self.is_profile_running(p.id):
                 continue
-            if p.status in ("READY", "IDLE"):
+            # No worker is alive here, so a run state is only a leftover.
+            if p.status in ("READY", "IDLE") + self.RUN_STATES:
                 accounts = self.profile_service.list_accounts_for_profile(p.id)
                 if not accounts:
                     # Skip unconfigured profiles (e.g. phone profiles with no accounts)

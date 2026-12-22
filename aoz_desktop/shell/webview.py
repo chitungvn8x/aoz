@@ -80,6 +80,7 @@ class AOZWebEngineView(QWebEngineView):
             script_service=self.script_service,
             scheduler=self.scheduler
         )
+        self.engine.reset_stale_run_states()
 
         self._init_bridges()
         self._configure_settings()

@@ -282,6 +282,7 @@ class MainWindow(QMainWindow):
             telegram_service=self.telegram_service,
             parent=self
         )
+        self.engine.reset_stale_run_states()
         self.engine.engine_log.connect(self.view_logs.append_log)
         self.engine.profile_status_updated.connect(lambda pid, st: self.view_overview.refresh_data())
         self.engine.profile_blocked_alert.connect(
