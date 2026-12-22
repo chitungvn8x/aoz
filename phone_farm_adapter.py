@@ -7,7 +7,7 @@ chup lossless PNG, chuan hoa ve width=400 va map nguoc toa do truoc khi click.
 import os
 import time
 import subprocess
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
@@ -207,8 +207,65 @@ class PhoneFarmAdapter(DeviceAdapter):
         self.capture()
         print(f"[PhoneFarmAdapter] Ket noi thanh cong {self.serial}: raw={self.raw_width}x{self.raw_height}, norm={self.target_width}x{self.norm_height}, scale={self.scale:.6f}")
 
+    # Per phone: average seconds of each capture method ("png", "raw").
+    # inf = the phone does not support it. Kept across adapter instances.
+    _CAPTURE_COST: Dict[str, Dict[str, float]] = {}
+    _CAPTURE_COUNT: Dict[str, int] = {}
+    _CAPTURE_PROBE_EVERY = 100
+
+    def _pick_capture_method(self) -> str:
+        """The faster method for this phone; the other one is re-measured now and then.
+
+        PNG encoding on the phone takes 1-3.5 s, while the raw frame is ~2.5x
+        more data over USB, so the winner depends on phone and hub load.
+        """
+        cost = self._CAPTURE_COST.setdefault(self.serial, {})
+        count = self._CAPTURE_COUNT[self.serial] = self._CAPTURE_COUNT.get(self.serial, 0) + 1
+        if "png" not in cost:
+            return "png"
+        if "raw" not in cost:
+            return "raw"
+        best, other = ("raw", "png") if cost["raw"] < cost["png"] else ("png", "raw")
+        if count % self._CAPTURE_PROBE_EVERY == 0 and cost[other] != float("inf"):
+            return other
+        return best
+
+    def _record_capture_cost(self, method: str, seconds: float) -> None:
+        cost = self._CAPTURE_COST.setdefault(self.serial, {})
+        old = cost.get(method)
+        cost[method] = seconds if old is None else 0.5 * old + 0.5 * seconds
+
+    def _screencap_uncompressed(self) -> Optional[np.ndarray]:
+        """Same pixels as the PNG, without encoding; None when not usable."""
+        try:
+            res = self._run_adb_cmd(["exec-out", "screencap"], timeout=12)
+        except subprocess.TimeoutExpired:
+            return None
+        data = res.stdout
+        if res.returncode != 0 or not isinstance(data, bytes) or len(data) < 16:
+            return None
+        width, height, pixel_format = (int(v) for v in np.frombuffer(data, "<u4", 3))
+        header = len(data) - width * height * 4
+        # RGBA_8888 / RGBX_8888 only; header is 12 bytes (16 since Android 9).
+        if pixel_format not in (1, 2) or header not in (12, 16):
+            return None
+        rgba = np.frombuffer(data, np.uint8, offset=header).reshape(height, width, 4)
+        return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+
     def capture_raw(self) -> np.ndarray:
-        """Chup screenshot goc (lossless PNG) tu dien thoai."""
+        """Chup screenshot goc (lossless) tu dien thoai."""
+        started = time.perf_counter()
+        if self._pick_capture_method() == "raw":
+            image = self._screencap_uncompressed()
+            if image is not None:
+                self._record_capture_cost("raw", time.perf_counter() - started)
+                self.raw_height, self.raw_width = image.shape[:2]
+                self._last_raw_screenshot = image
+                return image
+            print(f"[PhoneFarmAdapter] {self.serial}: uncompressed screencap not usable, keeping PNG.")
+            self._CAPTURE_COST[self.serial]["raw"] = float("inf")
+            started = time.perf_counter()
+
         res = self._run_adb_cmd(["exec-out", "screencap", "-p"], timeout=12)
         if res.returncode != 0 or not res.stdout:
             raise RuntimeError(f"Loi chup screencap tren {self.serial}: {res.stderr.decode('utf-8', errors='ignore')}")
@@ -220,6 +277,7 @@ class PhoneFarmAdapter(DeviceAdapter):
         if img_bgr is None:
             raise RuntimeError(f"Khong the decode anh PNG tu screencap (bytes={len(res.stdout)})")
 
+        self._record_capture_cost("png", time.perf_counter() - started)
         self.raw_height, self.raw_width = img_bgr.shape[:2]
         self._last_raw_screenshot = img_bgr
         return img_bgr
