@@ -14,6 +14,7 @@ import numpy as np
 import officer_recruit_task
 from entry_recovery import EntryRecovery, EntryState
 from officer_recruit_task import OfficerRecruitTask
+from recruit_screens import find_recruit_result_confirm
 
 _HERE = os.path.dirname(__file__)
 _PATTERNS = os.path.abspath(os.path.join(_HERE, "..", "..", "patterns"))
@@ -137,3 +138,48 @@ def test_stuck_officer_screen_is_bounded(monkeypatch):
     monkeypatch.setattr(OfficerRecruitTask, "MAX_NEW_OFFICER_SCREENS", 3)
     assert not task._confirm_congrats_popup()
     assert len(game.taps) <= 3 * 5
+
+
+# --- "Chuc mung Ngai" result list -------------------------------------------
+def _result_screen():
+    screen = np.full((844, 400, 3), 25, dtype=np.uint8)
+    screen[640:740] = cv2.imread(os.path.join(_HERE, "fixtures", "recruit_result_bottom.png"))
+    return screen
+
+
+RESULT = _result_screen()
+
+
+def test_result_list_returns_only_the_green_button():
+    x, y = find_recruit_result_confirm(RESULT)
+    assert abs(x - 296) <= 5 and abs(y - 700) <= 5
+    assert find_recruit_result_confirm(OFFICER) is None
+    assert find_recruit_result_confirm(PLAIN) is None
+    no_green = RESULT.copy()
+    no_green[640:740, 200:] = 25
+    assert find_recruit_result_confirm(no_green) is None
+
+
+def test_slow_result_after_new_officers_is_still_confirmed(monkeypatch):
+    """Miss Susan: animation, reveal, animation again, then the x10 result list."""
+    game = _Game(OFFICER, RESULT, PLAIN)
+    task = _officer_task(monkeypatch, game, header_on=None)
+    reads = []
+
+    def capture():
+        reads.append(1)
+        return PLAIN if len(reads) <= 9 or 11 <= len(reads) <= 18 else game.screens[0]
+
+    monkeypatch.setattr(task, "_capture", capture)
+    monkeypatch.setattr(task, "_skip_animation", lambda ss: True)
+    assert task._confirm_congrats_popup()
+    assert [abs(x - 296) <= 5 for x, _ in game.taps] == [False, True]
+
+
+def test_recovery_closes_a_leftover_result_without_esc(monkeypatch):
+    city = _screen()
+    game = _Game(RESULT, city)
+    rec = _recovery(monkeypatch, game, lambda sc: EntryState.MAIN_CITY if sc is city else EntryState.UNKNOWN)
+    monkeypatch.setattr(rec, "press_esc", lambda: (_ for _ in ()).throw(AssertionError("ESC must not be used")))
+    ok, final, _ = rec.safe_return_to_target(EntryState.MAIN_CITY)
+    assert ok and final == EntryState.MAIN_CITY and len(game.taps) == 1

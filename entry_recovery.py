@@ -30,6 +30,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from recruit_screens import find_recruit_confirm
+
 
 class EntryState(Enum):
     """Entry states supported across AOZ tasks."""
@@ -533,7 +535,9 @@ class EntryRecovery:
                 continue
             if self.handle_account_registration_modal(screen):
                 continue
-            if final_state == EntryState.UNKNOWN and self.handle_character_dialog(screen):
+            if final_state == EntryState.UNKNOWN and (
+                self.handle_character_dialog(screen) or self.handle_recruit_result(screen)
+            ):
                 continue
             if self.handle_login_reward_or_modal(screen, allow_esc=True):
                 continue
@@ -1439,6 +1443,16 @@ class EntryRecovery:
         if score < threshold:
             return None
         return x0 + loc[0] + template.shape[1] // 2, loc[1] + template.shape[0] // 2
+
+    def handle_recruit_result(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Close a leftover officer recruitment screen; ESC does not work on it."""
+        button = find_recruit_confirm(screenshot)
+        if button is None:
+            return False
+        print(f"[EntryRecovery] Recruitment result still open -> tapping 'Xac nhan' at {button}")
+        self.click(*button)
+        self.sleep_fn(1.5)
+        return True
 
     def handle_character_dialog(self, screenshot: Optional[np.ndarray]) -> bool:
         """Skip a character dialog; the page behind it is left to the caller."""

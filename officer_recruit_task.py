@@ -36,6 +36,7 @@ except ImportError:
     _HAS_CV2 = False
 
 from entry_recovery import EntryState, EntryRecovery
+from recruit_screens import find_new_officer_confirm, find_recruit_result_confirm
 try:
     from adaptive_entry_guard import create_entry_recovery, AdaptiveEntryRecovery
     _HAS_ADAPTIVE_GUARD = True
@@ -1178,61 +1179,41 @@ class OfficerRecruitTask:
         return True
 
     MAX_NEW_OFFICER_SCREENS = 10
-
-    def _find_new_officer_confirm(self, screenshot) -> Optional[Tuple[int, int]]:
-        """Centre of 'Xac nhan' on the full-screen reveal of a newly recruited officer.
-
-        Needs both the caption "Chieu mo thanh cong, nhan duoc phan thuong" and
-        the blue button right below it, so no purchase dialog can match.
-        """
-        if not _HAS_CV2 or screenshot is None or getattr(screenshot, "ndim", 0) != 3:
-            return None
-        h, w = screenshot.shape[:2]
-        top = int(h * 0.80)
-        area = screenshot[top:]
-        found = []
-        for name in ("title_new_officer.png", "btn_new_officer_confirm.png"):
-            template = cv2.imread(os.path.join(
-                os.path.dirname(os.path.abspath(__file__)), "patterns", "OfficerRecruit", name))
-            if template is None or area.shape[0] < template.shape[0] or w < template.shape[1]:
-                return None
-            _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED))
-            if score < 0.75:
-                return None
-            found.append((loc[0] + template.shape[1] // 2, top + loc[1] + template.shape[0] // 2))
-        caption, button = found
-        return button if 20 <= button[1] - caption[1] <= 60 else None
-
-    def _confirm_new_officers(self) -> int:
-        """Confirm every new-officer reveal on screen; returns how many were confirmed."""
-        confirmed = 0
-        while confirmed < self.MAX_NEW_OFFICER_SCREENS:
-            button = self._find_new_officer_confirm(self._capture())
-            if button is None:
-                break
-            LOGGER.info("[OfficerRecruit] New officer screen -> tapping 'Xac nhan' at %s", button)
-            self.adapter.click(*button)
-            confirmed += 1
-            time.sleep(1.5)
-        return confirmed
+    # A new officer plays an animation first, so the result can take far longer
+    # than usual to show up (Farm_Phone_03, 2026-12-23: gave up after ~5 s).
+    RESULT_POLLS = 25
 
     def _confirm_congrats_popup(self) -> bool:
+        """Wait for the recruitment result and close it with 'Xac nhan'."""
         self.confirm_popup_called += 1
-        for attempt in range(5):
+        officers = 0
+        for attempt in range(self.RESULT_POLLS):
             ss = self._capture()
-            if self._find_new_officer_confirm(ss) is not None:
-                self._confirm_new_officers()
-                ss = self._capture()
-                header, _ = self._detect_frame("header_officer_recruit", ss, threshold=0.42)
-                congrats, _ = self._detect_frame("btn_congrats_confirm_green", ss, threshold=0.52)
-                if header and not congrats:
-                    return True
+            reveal = find_new_officer_confirm(ss)
+            if reveal is not None:
+                if officers >= self.MAX_NEW_OFFICER_SCREENS:
+                    return False
+                officers += 1
+                LOGGER.info("[OfficerRecruit] New officer screen -> tapping 'Xac nhan' at %s", reveal)
+                self.adapter.click(*reveal)
+                time.sleep(1.5)
+                continue
+            result = find_recruit_result_confirm(ss)
+            if result is not None:
+                self.adapter.click(*result)
+                time.sleep(1.2)
+                return True
             det, _ = self._detect_frame("btn_congrats_confirm_green", ss, threshold=0.52)
             if det:
                 self._click_frame("btn_congrats_confirm_green", ss)
                 time.sleep(1.2)
                 return True
-            if attempt == 1:
+            header, _ = self._detect_frame("header_officer_recruit", ss, threshold=0.42)
+            if header and officers:
+                return True  # the reveal was the whole result
+            if header and attempt >= 5:
+                return False  # back on the recruit page without any result
+            if attempt in (1, 7, 13):
                 self._skip_animation(ss)
             time.sleep(0.6)
         return False
