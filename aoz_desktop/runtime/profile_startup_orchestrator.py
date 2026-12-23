@@ -1065,6 +1065,12 @@ class ProfileStartupOrchestrator:
         """Startup steps 4-6 (screen readiness, login, MAIN_CITY entry).
         Returns None on success, else the failing StartupResult."""
         prof_name = profile.name
+        creation_state = ""
+        if target_account_id and self.storage:
+            creation_state = getattr(self.storage.get_account(target_account_id), "creation_state", "") or ""
+        if creation_state == "OPENING":
+            logger.info("[Startup] Account is still in the opening tutorial; AccountCreationTask handles its screens.")
+            return None
 
         # 4. Wait for game screen readiness
         screen_ready_timeout = timeout_s if timeout_s is not None else getattr(self, "wait_screen_ready_timeout_s", DEFAULT_WAIT_SCREEN_READY_TIMEOUT_S)
@@ -1114,6 +1120,14 @@ class ProfileStartupOrchestrator:
                     )
 
         # 5. Handle recognized screen states
+        if detected_screen_state == "LOGIN_SCREEN" and creation_state == "PENDING":
+            return StartupResult(
+                success=False,
+                stage="LOGIN",
+                message="Tài khoản chưa được tạo: hãy vào một nhân vật đã liên kết rồi chạy lại.",
+                adapter=active_adapter,
+                error_code="ERR_ACCOUNT_NOT_CREATED",
+            )
         if detected_screen_state == "LOGIN_SCREEN":
             if not self.ensure_initial_login_if_needed(
                 profile,

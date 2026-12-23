@@ -1,0 +1,189 @@
+"""city_development_task: choi thu tren game gia lap dung bang anh that cua nguoi dung."""
+import time
+
+import pytest
+
+pytest.importorskip("winrt.windows.media.ocr")
+
+import city_development_task as cd  # noqa: E402
+import city_expansion_task as ce  # noqa: E402
+from tests.desktop.test_city_expansion_task import FakeGame, frame  # noqa: E402
+
+S, K = ce.Screen, cd.TargetKind
+
+
+class FakeCity(FakeGame):
+    """Keo ban do khong lam gi (thanh pho gia chi co mot khung nhin)."""
+
+    def swipe(self, *args):
+        self.log.append("swipe")
+
+
+def play(states, start):
+    game = FakeCity(states, start)
+    task = cd.CityDevelopmentTask(game, sleep_fn=lambda s: None)
+    return game, task, task.run()
+
+
+def moves(game):
+    return [e for e in game.log if e != "swipe"]
+
+
+REPAIR = {
+    "ruin": ("dev_repair", [(238, 302, 12, "fixed")], None),
+    "fixed": ("dev_repaired", [(231, 352, 14, "menu"), (30, 179, 12, "team")], None),
+    "menu": ("dev_menu", [(235, 427, 12, "up")], None),
+    "up": ("dev_up_free", [(109, 815, 20, "gold")], None),
+    "gold": ("dev_up_gold", [], "clean"),
+    "clean": ("dev_repaired", [(30, 179, 12, "team")], None),
+    "team": ("team_busy", [], "clean"),
+}
+
+
+@pytest.mark.parametrize("name,screen", [
+    ("dev_clear", S.CITY), ("dev_plots", S.CITY), ("dev_plot_menu", S.CITY), ("dev_clear_panel", S.CLEAR_PANEL),
+    ("dev_clear_confirm", S.CLEAR_CONFIRM), ("dev_battle", S.UNKNOWN), ("dev_skip_confirm", S.SKIP_CONFIRM),
+    ("dev_level_up", S.LEVEL_UP), ("dev_clear_won", S.CLEAR_WON), ("dev_clear_lost", S.CLEAR_LOST), ("dev_build", S.BUILD_NEW),
+    ("dev_up_free", S.UPGRADE), ("dev_up_gold", S.UPGRADE), ("dev_event", S.EVENT),
+    ("level_up_dialog", S.DIALOG)])
+def test_classify_new_screens(name, screen):
+    assert ce.recognise(frame(name))[1] == screen
+
+
+def test_targets_and_shift():
+    assert [t.kind for t in cd.find_targets(frame("dev_clear"))] == [K.CLEAR]
+    assert [t.kind for t in cd.find_targets(frame("dev_repair"))] == [K.REPAIR]
+    plots = cd.find_targets(frame("dev_plots"))
+    assert len(plots) >= 6 and {t.kind for t in plots} == {K.PLOT}
+    dx, dy = cd.measure_shift(frame("dev_shift_a"), frame("dev_shift_b"))
+    assert abs(dx + 69) <= 6 and abs(dy - 18) <= 6
+
+
+def test_repair_then_free_upgrades_then_schedules_return():
+    game, task, result = play(REPAIR, "ruin")
+    assert result == ce.CityExpansionResult.COMPLETED, (task.last_result(), game.log)
+    assert moves(game) == ["ruin>fixed", "fixed>menu", "menu>up", "up>gold", "gold>ESC>clean", "clean>team",
+                           "team>ESC>clean"]
+    assert task.stats["repaired"] == 1 and task.stats["free_upgrades"] == 1
+    remaining = cd.read_team_remaining(frame("team_busy"))
+    assert remaining and abs(task.last_result().next_wake_at - time.time() - max(60, remaining - 300)) < 60
+
+
+def test_clear_plot_battle_then_repair():
+    states = dict(REPAIR)
+    states.update({
+        "enemy": ("dev_clear", [(206, 309, 12, "panel")], None),
+        "panel": ("dev_clear_panel", [(200, 800, 20, "battle")], None),
+        "battle": ("dev_battle", [(374, 256, 10, "skip")], None),
+        "skip": ("dev_skip_confirm", [(272, 460, 20, "level")], None),
+        "level": ("dev_level_up", [], "won"),
+        "won": ("dev_clear_won", [(199, 586, 25, "ruin")], None),
+    })
+    game, task, result = play(states, "enemy")
+    assert result == ce.CityExpansionResult.COMPLETED, (task.last_result(), game.log)
+    assert not [e for e in game.log if "miss" in e], game.log
+    assert task.stats["cleared"] == 1 and task.stats["repaired"] == 1
+
+
+def test_lost_plot_battle_is_reported_and_not_repeated():
+    states = {
+        "enemy": ("dev_clear", [(206, 309, 12, "panel")], None),
+        "panel": ("dev_clear_panel", [(200, 800, 20, "lost")], None),
+        "lost": ("dev_clear_lost", [(200, 510, 25, "enemy")], None),      # bieu tuong chiem dat van con do
+        "team": ("team_busy", [], "enemy"),
+    }
+    game, task, result = play(states, "enemy")
+    assert task.stats["clear_lost"] == 1 and task.stats["cleared"] == 0, game.log
+    assert moves(game).count("enemy>panel") == 1, game.log
+
+
+def test_plot_with_stronger_enemy_is_skipped_without_fighting():
+    states = {
+        "enemy": ("dev_clear", [(206, 309, 12, "panel")], None),
+        "panel": ("dev_clear_panel", [(200, 800, 20, "confirm")], "enemy"),
+        "confirm": ("dev_clear_confirm", [(274, 463, 20, "battle"), (126, 463, 20, "panel")], None),
+        "battle": ("dev_battle", [], None),
+        "team": ("team_busy", [], "enemy"),
+    }
+    game, task, result = play(states, "enemy")
+    assert moves(game)[:4] == ["enemy>panel", "panel>confirm", "confirm>panel", "panel>ESC>enemy"], game.log
+    assert moves(game).count("enemy>panel") == 1 and "confirm>battle" not in moves(game)
+    assert task.stats["clear_skipped"] == 1 and task.stats["cleared"] == task.stats["clear_lost"] == 0
+
+
+def test_forced_event_then_build_and_never_pays_gold():
+    states = {
+        "blocked": ("dev_plots", [(372, 275, 14, "event")], None),
+        "event": ("dev_event", [(27, 52, 9, "plots")], None),
+        "plots": ("dev_plots", [(236, 388, 12, "build")], None),
+        "build": ("dev_build", [(102, 813, 20, "farm")], None),
+        "farm": ("dev_plots", [(236, 388, 14, "farm_menu")], None),
+        "farm_menu": ("dev_plot_menu", [(187, 380, 12, "farm_up")], None),
+        "farm_up": ("dev_farm_free", [(109, 815, 20, "farm_gold")], None),
+        "farm_gold": ("dev_farm_gold", [], "clean"),
+        "clean": REPAIR["clean"], "team": REPAIR["team"],
+    }
+    game, task, result = play(states, "blocked")
+    assert result == ce.CityExpansionResult.COMPLETED, (task.last_result(), game.log)
+    assert task.stats["built"] == 1 and task.stats["free_upgrades"] == 1
+    assert moves(game)[-8:] == ["plots>build", "build>farm", "farm>farm_menu", "farm_menu>farm_up",
+                                "farm_up>farm_gold", "farm_gold>ESC>clean", "clean>team", "team>ESC>clean"]
+
+
+def test_menu_without_upgrade_button_is_recognised():
+    assert cd.building_menu_open(frame("dev_menu_no_upgrade"))
+    assert not cd.building_menu_open(frame("dev_clear"))
+    assert not cd.building_menu_open(frame("dev_plots"))
+
+
+def test_icon_at_the_edge_becomes_a_hint():
+    img = frame("dev_edge_icon")
+    edge = cd.find_targets(img, reachable=False)
+    assert [t.kind for t in edge] == [K.REPAIR] and edge[0].x > 340
+
+
+def test_plots_on_sand_are_found_and_fog_is_not_a_plot():
+    plots = cd.find_targets(frame("dev_plots_sand"))
+    assert len(plots) >= 8 and {t.kind for t in plots} == {K.PLOT}
+    assert cd.find_targets(frame("dev_fog")) == []
+    assert cd.land_ratio(frame("dev_fog")) < .3 < .45 < cd.land_ratio(frame("dev_plots_sand"))
+
+
+def test_starting_in_the_fog_returns_to_the_rescue_plot_first():
+    states = {**REPAIR, "fog": ("dev_fog", [(30, 503, 14, "plan")], None),
+              "plan": ("covered_plan", [(200, 646, 30, "clean")], None)}
+    game, task, result = play(states, "fog")
+    assert result == ce.CityExpansionResult.COMPLETED, (task.last_result(), game.log)
+    assert moves(game)[:2] == ["fog>plan", "plan>clean"]
+
+
+def test_grey_button_is_not_tapped_and_other_plots_are_left_alone():
+    states = {"plots": ("dev_plots", [(236, 388, 12, "full"), (136, 411, 12, "full"), (30, 179, 12, "team")], None),
+              "full": ("dev_build_full", [], "plots"), "team": ("team_busy", [], "plots")}
+    game, task, result = play(states, "plots")
+    assert result == ce.CityExpansionResult.COMPLETED, (task.last_result(), game.log)
+    assert task.stats["built"] == 0 and game.log.count("plots>full") == 2
+    assert not [e for e in game.log if "miss" in e], game.log
+
+
+def test_beacon_leads_to_next_plot_when_the_banner_is_gone():
+    x, y = ce.find_beacon(frame("beacon_only"))
+    assert abs(x - 197) < 8 and abs(y - 488) < 14
+    assert ce.find_beacon(frame("dev_plots")) is None
+
+
+def test_timer_is_read_from_the_speedup_panel_without_using_items(monkeypatch):
+    monkeypatch.setattr(cd, "read_team_remaining", lambda img, text=None: None)
+    states = dict(REPAIR)
+    states["team"] = ("team_busy", [(317, 360, 20, "speed")], "clean")
+    states["speed"] = ("speed_3h34", [], "team")
+    game, task, result = play(states, "clean")
+    assert result == ce.CityExpansionResult.COMPLETED, game.log
+    assert "speed>ESC>team" in game.log and not [e for e in game.log if "miss" in e]
+    assert abs(task.last_result().next_wake_at - time.time() - (12841 - 300)) < 60
+
+
+def test_adapter_passes_wake_time():
+    from aoz_desktop.core.task_adapter import UnifiedTaskAdapter
+    res = UnifiedTaskAdapter("city_development_task", FakeCity(REPAIR, "clean")).execute({"settle_s": 0.0, "poll_s": 0.0})
+    assert res.success and res.next_wake_at > time.time()

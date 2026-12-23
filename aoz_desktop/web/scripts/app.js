@@ -1038,6 +1038,8 @@ window.AOZApp = {
       const activeBadge = acc.is_active !== false
         ? '<span class="badge badge-success" style="font-size: 10px;">Kích hoạt</span>'
         : '<span class="badge badge-neutral" style="font-size: 10px;">Tạm dừng</span>';
+      const creationLabel = { PENDING: 'Chưa tạo', OPENING: 'Đang mở đầu' }[acc.creation_state];
+      const creationBadge = creationLabel ? ` <span class="badge badge-warning" style="font-size: 10px;">${creationLabel}</span>` : '';
 
       row.innerHTML = `
         <td onclick="AOZApp.openAccountOverrideModal('${acc.id}')" style="cursor: pointer;">
@@ -1047,7 +1049,7 @@ window.AOZApp = {
           <div style="font-family: var(--font-mono); font-size: 12px;">${acc.username || '—'}</div>
         </td>
         <td>${credBadge}</td>
-        <td>${activeBadge}</td>
+        <td>${activeBadge}${creationBadge}</td>
         <td style="text-align: right; display: flex; gap: 6px; justify-content: flex-end;">
           <button class="btn btn-secondary btn-sm" onclick="event.stopPropagation(); AOZApp.openEditAccountModal('${acc.id}')" title="Chỉnh sửa tài khoản">✏ Chỉnh sửa</button>
           <button class="btn btn-secondary btn-sm" onclick="AOZApp.openAccountOverrideModal('${acc.id}')" title="Cấu hình kịch bản và tham số cho tài khoản này">⚙ Tùy biến</button>
@@ -3250,6 +3252,9 @@ window.AOZApp = {
       try {
         const res = JSON.parse(resJson);
         if (res.success) {
+          const pendingInp = document.getElementById('modal-add-account-pending');
+          if (pendingInp && pendingInp.checked) this.saveCreationPending(res.id, true);
+          if (pendingInp) pendingInp.checked = false;
           if (typeof closeModal === 'function') closeModal('modal-add-account');
           if (nameInp) nameInp.value = '';
           if (userInp) userInp.value = '';
@@ -3267,6 +3272,14 @@ window.AOZApp = {
       } catch (e) {
         console.error('[AOZApp] Error addFarmAccount:', e);
       }
+    });
+  },
+
+  saveCreationPending: function(accountId, pending) {
+    this.bridges.profile_bridge.setAccountCreationPending(accountId, pending, (resJson) => {
+      const res = JSON.parse(resJson);
+      if (!res.success && typeof showToast === 'function') showToast(`Lỗi: ${res.error}`);
+      if (this.selectedProfileId) this.selectProfile(this.selectedProfileId);
     });
   },
 
@@ -3308,6 +3321,17 @@ window.AOZApp = {
     if (serverInp) serverInp.value = targetAcc.server || '';
     if (coordXInp) coordXInp.value = targetAcc.coord_x || targetAcc.x || '';
     if (coordYInp) coordYInp.value = targetAcc.coord_y || targetAcc.y || '';
+
+    // "Chưa tạo" biến mất vĩnh viễn khi tài khoản đã có trong game.
+    const pendingInp = document.getElementById('modal-edit-account-pending');
+    const pendingRow = document.getElementById('modal-edit-account-pending-row');
+    const state = targetAcc.creation_state || '';
+    const canPend = state === 'PENDING' || (state === '' && targetAcc.creation_lockable === true);
+    if (pendingRow) pendingRow.style.display = canPend ? 'flex' : 'none';
+    if (pendingInp) {
+      pendingInp.checked = state === 'PENDING';
+      pendingInp.dataset.initial = canPend ? String(pendingInp.checked) : '';
+    }
 
     if (typeof openModal === 'function') openModal('modal-edit-account');
   },
@@ -3351,6 +3375,10 @@ window.AOZApp = {
       try {
         const res = (typeof resJson === 'string') ? JSON.parse(resJson) : resJson;
         if (res && res.success) {
+          const pendingInp = document.getElementById('modal-edit-account-pending');
+          if (pendingInp && pendingInp.dataset.initial && pendingInp.dataset.initial !== String(pendingInp.checked)) {
+            this.saveCreationPending(accountId, pendingInp.checked);
+          }
           if (typeof closeModal === 'function') closeModal('modal-edit-account');
           if (passInp) passInp.value = '';
           if (typeof showToast === 'function') showToast('Cập nhật tài khoản thành công!');

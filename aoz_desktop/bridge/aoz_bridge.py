@@ -189,6 +189,10 @@ TASK_TITLE_MAP: Dict[str, str] = {
     "main_city_scan": "Quét thành phố",
     "building_upgrade_task": "Nâng cấp công trình",
     "building_upgrade": "Nâng cấp công trình",
+    "city_expansion_task": "Khai phá thành phố",
+    "city_expansion": "Khai phá thành phố",
+    "city_development_task": "Xây dựng khu khai phá",
+    "city_development": "Xây dựng khu khai phá",
 }
 
 
@@ -1444,6 +1448,8 @@ class ProfileBridge(QObject):
                 "has_password": has_pw,
                 "credentialConfigured": has_pw,
                 "is_active": acc.is_active,
+                "creation_state": acc.creation_state,
+                "creation_lockable": not acc.resource_snapshot,
             })
         overrides = self.profile_service.storage.list_profile_overrides(profile_id=profile_id)
         prof_overrides = [o for o in overrides if o.profile_id == profile_id]
@@ -1704,6 +1710,16 @@ class ProfileBridge(QObject):
         except Exception as e:
             logger.error("addFarmAccount error: %s", e)
             return json.dumps({"success": False, "error": str(e)})
+
+    @Slot(str, bool, result=str)
+    def setAccountCreationPending(self, account_id: str, pending: bool) -> str:
+        """Tick/untick "Chưa tạo". Refused once the account exists in game."""
+        try:
+            acc = self.profile_service.set_account_creation_pending(str(account_id).strip(), bool(pending))
+            self.profilesChanged.emit()
+            return json.dumps({"success": True, "creation_state": acc.creation_state}, ensure_ascii=False)
+        except Exception as e:
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
 
     @Slot(str, str, str, str, str, str, str, result=str)
     def updateFarmAccount(
@@ -3413,6 +3429,7 @@ class TaskBridge(QObject):
                 "description_en": t.description_en,
                 "icon": t.icon,
                 "supports_dynamic_wake": t.supports_dynamic_wake,
+                "provides_dynamic_eta": t.provides_dynamic_eta,
                 "phone_supported": t.phone_supported,
                 "is_available": t.is_available,
                 "user_addable": getattr(t, "user_addable", True),

@@ -17,3 +17,6 @@ pywin32>=306; sys_platform == "win32"
 pywinauto>=0.6.8; sys_platform == "win32"
 recordclass>=0.22.0
 win11toast>=0.35.0; sys_platform == "win32"
+
+# Windows OCR used by screen_text.py (city_expansion_task).
+winrt-Windows.Media.Ocr; sys_platform == "win32"

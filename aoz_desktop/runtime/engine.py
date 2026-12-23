@@ -707,6 +707,59 @@ class ProfileRunner(QObject):
         self._resource_safe_point(target_account_id, automatic=True)
         return True
 
+    def _run_account_creation_if_needed(
+        self, profile: Profile, account_id: str, script_id: str, priority_index: int
+    ) -> Optional[bool]:
+        """None: nothing to create. True: account is ready. False: paused or blocked, do not run the script."""
+        storage = getattr(self.profile_service, "storage", None)
+        acc = storage.get_account(account_id) if storage else None
+        state = getattr(acc, "creation_state", "")
+        if state not in ("PENDING", "OPENING"):
+            return None
+        if self._device_adapter is None and self.device_adapter_factory:
+            self._device_adapter = self.device_adapter_factory(profile)
+
+        from account_creation_task import AccountCreationConfig, AccountCreationTask, OPENING
+
+        task = AccountCreationTask(
+            self._device_adapter,
+            AccountCreationConfig(
+                username=acc.username,
+                password=storage.get_account_password(account_id) or "",
+                city_name=acc.account_name,
+                resume=state == OPENING,
+                leave_unlinked=True,         # user decision 2026-12-23: new accounts start from the previous one
+            ),
+            on_state=lambda s: self.profile_service.advance_account_creation(account_id, s or "CREATED"),
+            on_progress=lambda step, msg: (
+                self._emit("log_emitted", "INFO", "CREATE", f"{step}: {msg}"),
+                task.cancel() if self._stop_event.is_set() else None,
+            ),
+        )
+        self._current_task_key = "account_creation"
+        self._emit("task_started", self.profile_id, account_id, "account_creation")
+        try:
+            task.run()
+        finally:
+            self._current_task_key = None
+        res = task.last_result()
+        self._emit("task_finished", self.profile_id, account_id, "account_creation", res.success)
+        self._current_account_id = None          # the game changed character: force a fresh identity check
+        self._verified_account_id = None
+
+        if res.result_type in ("CREATED", "ALREADY_CREATED"):
+            return True
+        if res.next_wake_at:
+            self._emit("log_emitted", "WARNING", "CREATE", f"Tạo tài khoản '{acc.account_name}' tạm dừng: {res.summary}")
+            self.scheduler.record_building_wake(
+                profile_id=self.profile_id, account_id=account_id, script_id=script_id,
+                priority_index=priority_index, next_wake_at=res.next_wake_at)
+            return False
+        if res.result_type != "CANCELLED":
+            self._mark_profile_blocked(
+                profile, f"Tạo tài khoản '{acc.account_name}' dừng: {res.summary}", error_code=res.error_code)
+        return False
+
     def _verify_in_game_account_identity(self, profile: Profile, expected_account_id: str) -> str:
         """Return MATCH, MISMATCH, or UNAVAILABLE from the Player Info dialog (timed)."""
         with timing.timed("identity_verify", profile=self.profile_id, account=expected_account_id) as t_extra:
@@ -873,6 +926,11 @@ class ProfileRunner(QObject):
         script = self.script_service.get_script(script_id)
         if not script or not self.script_service.is_script_assigned_enabled(profile.id, account_id, script_id):
             self.scheduler._task_offsets.pop((profile.id, account_id, script_id), None)
+            return
+
+        # 0. Account ticked "Chua tao": create it in game first (or resume its tutorial)
+        created = self._run_account_creation_if_needed(profile, account_id, script_id, priority_index)
+        if created is False:
             return
 
         # 1. Multi-Account Orchestration: Ensure target account is active
@@ -1474,7 +1532,7 @@ class ProfileRunner(QObject):
             if res.next_wake_at is not None and res.next_wake_at > time.time():
                 record_wake = (
                     self.scheduler.record_building_wake
-                    if task_key == "building_upgrade_task"
+                    if task_key in ("building_upgrade_task", "city_expansion_task", "city_development_task")
                     else self.scheduler.record_gather_wake
                 )
                 record_wake(

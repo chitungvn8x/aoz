@@ -291,6 +291,27 @@ class ProfileService:
         
         return self.storage.save_account(acc)
 
+    def set_account_creation_pending(self, account_id: str, pending: bool) -> FarmAccount:
+        """Tick/untick "Chua tao". Locked once the game account exists, so it can never be created twice."""
+        acc = self.storage.get_account(account_id)
+        if not acc:
+            raise ValueError("Không tìm thấy tài khoản.")
+        if acc.creation_state in ("OPENING", "CREATED"):
+            raise ValueError("Tài khoản này đã được tạo trong game, không thể đánh dấu 'Chưa tạo' lại.")
+        if pending and acc.resource_snapshot:
+            raise ValueError("Tài khoản này đã từng chạy trong game nên không thể đánh dấu 'Chưa tạo'.")
+        acc.creation_state = "PENDING" if pending else ""
+        return self.storage.save_account(acc)
+
+    def advance_account_creation(self, account_id: str, state: str) -> Optional[FarmAccount]:
+        """Runtime-only transition PENDING -> OPENING -> CREATED; never goes backwards."""
+        order = ("", "PENDING", "OPENING", "CREATED")
+        acc = self.storage.get_account(account_id)
+        if not acc or order.index(state) <= order.index(acc.creation_state):
+            return acc
+        acc.creation_state = state
+        return self.storage.save_account(acc)
+
     def delete_farm_account(self, account_id: str) -> bool:
         """Delete a farm account."""
         return self.storage.delete_account(account_id)

@@ -22,3 +22,6 @@ logs/
 
 # Local virtual environment
 .venv/
+
+# Ban ghi thao tac nguoi choi (tools/action_recorder.py)
+recordings/

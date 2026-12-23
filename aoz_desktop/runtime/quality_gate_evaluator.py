@@ -109,6 +109,8 @@ DEFAULT_TASK_ENTRY_REQUIREMENTS: Dict[str, List[str]] = {
     "bio_exploration_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
     "read_email_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
     "quest_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
+    "city_expansion_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
+    "city_development_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
 }
 
 

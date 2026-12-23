@@ -302,7 +302,8 @@ class AccountOverrideDialog(QDialog):
 
         has_auto = any(
             t.task_key in (
-                "gather_task", "GatherResources", "building_upgrade_task", "building_upgrade"
+                "gather_task", "GatherResources", "building_upgrade_task", "building_upgrade",
+                "city_expansion_task", "city_development_task",
             )
             for t in s.tasks
         )

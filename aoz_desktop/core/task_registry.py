@@ -31,6 +31,8 @@ class TaskMetadata(BaseModel):
     is_available: bool
     user_addable: bool = True
     is_gather_march: bool = False
+    # Returns next_wake_at, so a script holding it can use Auto Schedule.
+    provides_dynamic_eta: bool = False
     self_navigating_entry: bool = False
     has_user_parameters: bool = True
 
@@ -52,6 +54,8 @@ TASK_CLASS_MAPPING: Dict[str, tuple[str, str]] = {
     "read_email_task": ("read_email_task", "ReadEmailTask"),
     "switch_account_task": ("switch_account_task", "SwitchAccountTask"),
     "building_upgrade_task": ("building_upgrade_task", "BuildingUpgradeTask"),
+    "city_expansion_task": ("city_expansion_task", "CityExpansionTask"),
+    "city_development_task": ("city_development_task", "CityDevelopmentTask"),
 }
 
 # Registry mapping ADR-0005 task_key to (module_name, config_class_name)
@@ -67,6 +71,8 @@ ADR0005_CONFIG_MAPPING: Dict[str, tuple[str, str]] = {
     "army_task": ("army_task", "ArmyConfig"),
     "switch_account_task": ("switch_account_task", "SwitchAccountConfig"),
     "building_upgrade_task": ("building_upgrade_task", "BuildingUpgradeConfig"),
+    "city_expansion_task": ("city_expansion_task", "CityExpansionConfig"),
+    "city_development_task": ("city_development_task", "CityDevelopmentConfig"),
 }
 
 # The authoring catalog is intentionally fixed. Core services are registered
@@ -85,6 +91,8 @@ GAMEPLAY_TASK_KEYS: tuple[str, ...] = (
     "alliance_tech_task",
     "building_upgrade_task",
     "wounded_healing_task",
+    "city_expansion_task",
+    "city_development_task",
 )
 
 # Dynamic schema providers registered at runtime
@@ -766,6 +774,8 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
     ],
     "building_upgrade_task": ["target_building", "use_resources"],
     "building_upgrade": ["target_building", "use_resources"],
+    "city_expansion_task": [],
+    "city_development_task": [],
 }
 
 
@@ -1718,12 +1728,40 @@ TASK_METADATA_CATALOG: List[TaskMetadata] = [
         is_available=True,
         user_addable=True,
     ),
+    TaskMetadata(
+        key="city_expansion_task",
+        name_vi="Khai phá thành phố",
+        name_en="City Expansion",
+        category="DEVELOPMENT",
+        description_vi="Dành cho tài khoản mới: làm theo Kế hoạch giải cứu để chiếm ô đất và nâng Chủ thành cùng công trình phụ thuộc. Dùng vật phẩm tăng tốc nhưng không dùng lãng phí, không tiêu vàng. Hết tăng tốc phù hợp thì kết thúc và hẹn giờ quay lại khi công trình sắp xong.",
+        description_en="For new accounts: follows the Rescue Plan to clear plots and upgrade the Main Hall with its dependencies. Uses speed-up items without waste and never spends gold. Ends when no suitable speed-up is left; the next run continues.",
+        icon="wrench",
+        supports_dynamic_wake=True,
+        phone_supported=True,
+        is_available=True,
+        user_addable=True,
+        provides_dynamic_eta=True,
+    ),
+    TaskMetadata(
+        key="city_development_task",
+        name_vi="Xây dựng khu khai phá",
+        name_en="City Development",
+        category="DEVELOPMENT",
+        description_vi="Dành cho tài khoản mới: quét thành phố, tu sửa công trình hỏng (biểu tượng cờ lê), chiếm đất (biểu tượng súng), xây công trình mặc định trên ô trống rồi nâng cấp đến khi hết lượt miễn phí. Thiếu tài nguyên thì dùng rương trong túi, không tiêu vàng. Xong thì hẹn giờ quay lại theo đội xây dựng.",
+        description_en="For new accounts: scans the city, repairs ruins, clears occupied plots, builds the default building on empty plots and upgrades while it is free. Uses resource chests from the bag, never gold. Schedules the next run from the build team timer.",
+        icon="wrench",
+        supports_dynamic_wake=True,
+        phone_supported=True,
+        is_available=True,
+        user_addable=True,
+        provides_dynamic_eta=True,
+    ),
 ]
 
 
 def get_available_tasks() -> List[TaskMetadata]:
     """
-    Return the 13 user-addable gameplay tasks in their canonical UI order.
+    Return the 15 user-addable gameplay tasks in their canonical UI order.
 
     Runtime services such as account switching and daily-login recovery remain
     in ``TASK_METADATA_CATALOG`` for lookup, but are deliberately excluded here.
@@ -2015,6 +2053,8 @@ TASK_ALIASES: Dict[str, str] = {
     "commander_skill": "commander_skill_task",
     "BuildingUpgrade": "building_upgrade_task",
     "building_upgrade": "building_upgrade_task",
+    "city_expansion": "city_expansion_task",
+    "city_development": "city_development_task",
     "switch_account": "switch_account_task",
 }
 

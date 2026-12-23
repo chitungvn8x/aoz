@@ -1026,6 +1026,7 @@ class UnifiedTaskAdapter:
                     summary=getattr(lr, "summary", f"{self.canonical_key} finished"),
                     elapsed_seconds=elapsed,
                     error_code=getattr(lr, "error_code", None),
+                    next_wake_at=getattr(lr, "next_wake_at", None),
                 )
 
         success = bool(raw_res)

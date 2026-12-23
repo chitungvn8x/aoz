@@ -172,6 +172,10 @@ class FarmAccount(SerializableBaseModel):
     coord_x: Optional[str] = Field(default=None, description="World map coordinate X (e.g. '328')")
     coord_y: Optional[str] = Field(default=None, description="World map coordinate Y (e.g. '741')")
     assigned_script_id: Optional[str] = Field(default=None, description="Optional account-specific script override ID")
+    creation_state: Literal["", "PENDING", "OPENING", "CREATED"] = Field(
+        default="",
+        description="PENDING: not created in game yet; OPENING: registered, tutorial unfinished; CREATED: locked forever",
+    )
     resource_snapshot: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Account/profile-owned resource snapshot: city_resources, field_status, raw_ocr and freshness metadata; unavailable values remain None",
