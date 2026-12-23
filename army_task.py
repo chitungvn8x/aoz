@@ -1015,9 +1015,57 @@ class ArmyTask:
             except Exception as exc:
                 print(f"[ArmyTask] countdown detection unavailable: {exc}")
         for slot_id, box in zip(COLLECT_SLOT_IDS, SLOT_IDLE_REF_BOXES):
-            if slot_id not in result and self._has_countdown_evidence(screenshot, box):
+            if slot_id not in result and (
+                self._has_countdown_evidence(screenshot, box)
+                or self._has_phone_countdown(screenshot, box)
+            ):
                 result.append(slot_id)
         return result
+
+    @staticmethod
+    def _has_phone_countdown(screenshot, box) -> bool:
+        """Recognise a white ``07:21`` / ``01:07:21`` timer on tall phone screens.
+
+        On phones the timer sits up to 14 px above the anchored idle box and its
+        colon dots are too faint for the brightness mask, so running trainings
+        were reported UNKNOWN and the whole task failed (Farm_Phone_02,
+        2026-12-23). Evidence required: a short row of white glyphs of digit
+        height, with clear space on both sides and a colon inside it. The other
+        captions are coloured ("Thu nhan", "Dang nhan roi") or much wider
+        ("Chua xay dung").
+        """
+        if not _HAS_CV2 or screenshot is None or getattr(screenshot, "ndim", 0) != 3:
+            return False
+        h, w = screenshot.shape[:2]
+        if h == 652:
+            return False
+        (x1, y1), (x2, _) = adapt_box_pixel(box, w, h, anchor=AnchorType.CENTER)
+        roi = screenshot[max(0, y1 - 14):y1 + 14, x1:x2 + 2]
+        if roi.shape[0] < 20 or roi.shape[1] < 40:
+            return False
+        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY).astype(int)
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, (0, 0, 150), (179, 60, 255))
+        _, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+        glyphs = [tuple(int(v) for v in st[:4]) for st in stats[1:] if 7 <= st[3] <= 10 and st[2] <= 16]
+        for _, top, _, _ in glyphs:
+            row = [g for g in glyphs if abs(g[1] - top) <= 1]
+            left = min(g[0] for g in row)
+            right = max(g[0] + g[2] for g in row)
+            bottom = max(g[1] + g[3] for g in row)
+            if len(row) < 2 or not 20 <= right - left <= 46:
+                continue
+            line = mask[top:bottom]
+            if left < 6 or line[:, :left].any() or line[:, right:].any():
+                continue
+            for x in range(left + 6, right - 6):
+                column = gray[top:bottom, x]
+                upper, lower = int(column[2:5].max()), int(column[-3:].max())
+                faint = int(column[4:6].min())
+                if (min(upper, lower) >= 95 and int(column[0]) <= 75
+                        and faint <= min(upper, lower) - 25):
+                    return True
+        return False
 
     @staticmethod
     def _has_countdown_evidence(screenshot, box) -> bool:
@@ -1455,12 +1503,15 @@ class ArmyTask:
             return self._build_result(False, ArmyResultType.RESOURCE_REQUIRED_NOT_ALLOWED.value, error_code=ArmyErrorCode.ERR_RESOURCE_REQUIRED_NOT_ALLOWED.value)
         return self._build_result(True, ArmyResultType.SUCCESS.value)
 
+    COLLECTION_UNKNOWN_RESCANS = 2
+
     def run_collection(self, close_menu_on_exit: bool = True) -> ArmyTaskResult:
         """Troop Collection: per READY slot click collect_button -> IDLE until none LEFT."""
         if not self._open_army_menu():
             self._recover_to_main_city_best_effort()
             return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
         collected = 0
+        unknown_rescans = 0
         while True:
             if self._check_cancel():
                 return self._build_result(
@@ -1486,6 +1537,12 @@ class ArmyTask:
                                  if slot_state == ArmySlotState.UNKNOWN]
                 if unknown_slots:
                     print(f"[ArmyTask] Collection UNKNOWN slots: {unknown_slots}")
+                    # Right after a claim the reward toast hides the top row for
+                    # a moment (Farm_Phone_03, 2026-12-23): read again first.
+                    if unknown_rescans < self.COLLECTION_UNKNOWN_RESCANS:
+                        unknown_rescans += 1
+                        time.sleep(1.0)
+                        continue
                     self._recover_to_main_city_best_effort()
                     return self._build_result(
                         False,
@@ -1510,6 +1567,7 @@ class ArmyTask:
                 )
             collected += 1
             self.collected_count = collected
+            unknown_rescans = 0
         if close_menu_on_exit:
             self._close_army_menu()
         return self._build_result(True, ArmyResultType.SUCCESS.value)
