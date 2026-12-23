@@ -58,6 +58,7 @@ class Screen(str, Enum):
     CHEST = "CHEST"                      # "Su dung nhanh ruong vat tu"
     OFFER = "OFFER"
     CONQUER = "CONQUER"      # dieu kien cong chiem mot cong trinh hoang
+    PROTECTION = "PROTECTION"  # "Thanh pho thang toi Lv.9 se mat di bao ve"
     UNKNOWN = "UNKNOWN"
 
 
@@ -65,6 +66,7 @@ class CityExpansionResult(str, Enum):
     OUT_OF_SPEEDUPS = "OUT_OF_SPEEDUPS"
     INSUFFICIENT_RESOURCES = "INSUFFICIENT_RESOURCES"
     NO_RESCUE_PLAN = "NO_RESCUE_PLAN"
+    PROTECTION_LIMIT = "PROTECTION_LIMIT"
     COMPLETED = "COMPLETED"
     TIME_LIMIT = "TIME_LIMIT"
     CANCELLED = "CANCELLED"
@@ -78,6 +80,7 @@ _OK_RESULTS = {
     CityExpansionResult.OUT_OF_SPEEDUPS,
     CityExpansionResult.INSUFFICIENT_RESOURCES,
     CityExpansionResult.NO_RESCUE_PLAN,
+    CityExpansionResult.PROTECTION_LIMIT,
     CityExpansionResult.COMPLETED,
     CityExpansionResult.TIME_LIMIT,
 }
@@ -90,6 +93,7 @@ class CityExpansionConfig:
     settle_s: float = 1.6            # cho camera/bang dung yen sau khi bam
     poll_s: float = 1.0
     max_same_screen: int = 6         # bam mai ma van dung man hinh do -> coi la ket
+    accept_protection_loss: bool = True    # len Lv.9 la mat bao ve; nguoi dung dong y 2026-12-23
     dry_run: bool = False            # chi ghi log, khong bam
 
 
@@ -144,6 +148,18 @@ def find_build_team_icon(img: np.ndarray, threshold: float = 0.80) -> Optional[T
     return loc[0] + tw // 2, y0 + loc[1] + th // 2
 
 
+def build_team_is_idle(img: np.ndarray, icon: Optional[Tuple[int, int]]) -> bool:
+    """True chi khi so duoi bieu tuong doc ro la 0/x. Do tren 613 anh that: 0/1 >= .91, 1/1 <= .51."""
+    if icon is None:
+        return False
+    x, y = icon
+    area = img[y + 15:y + 30, max(0, x - 11):x + 1].min(axis=2)          # chu trang, nen co mau thi toi di
+    tpl = cv2.imread(os.path.join(_HERE, "patterns", "CityExpansion", "team_idle_digit.png"), cv2.IMREAD_GRAYSCALE)
+    if area.shape[0] < tpl.shape[0] or area.shape[1] < tpl.shape[1]:
+        return False
+    return float(cv2.matchTemplate(area, tpl, cv2.TM_CCOEFF_NORMED).max()) >= .80
+
+
 def classify(img: np.ndarray, text: ScreenText) -> Screen:
     """Thu tu quan trong: popup nam tren cung duoc xet truoc."""
     f = text.find
@@ -155,6 +171,8 @@ def classify(img: np.ndarray, text: ScreenText) -> Screen:
     if f("xac nhan", (.3, .50, .7, .62)) and (
             f("ngai chac chan muon dung chu", (0, .42, 1, .58), .7) or f("so voi thoi gian con lai", (0, .42, 1, .58), .7)):
         return Screen.WASTE_CONFIRM
+    if f("se mat di bao ve", (0, .44, 1, .54), .7):
+        return Screen.PROTECTION
     if f("su dung nhanh ruong vat tu", (0, .10, 1, .60), .7):
         return Screen.CHEST
     if f("chac chan bo qua chien dau", (0, .42, 1, .58), .7):
@@ -539,6 +557,9 @@ class CityExpansionTask:
 
     def _reset_flow(self) -> None:
         self._expect: Optional[str] = None   # PLOT | TARGET | MENU | BUILD
+        self._just_built = False
+        self._hall_building = False          # Chu thanh dang nang (task Xay dung can biet co gi moi khong)
+        self._hall_upgraded = 0
         self._target_try = 0
         self._skipped: Set[Tuple[int, bool]] = set()
         self._last_tile: Optional[SpeedupTile] = None
@@ -601,7 +622,8 @@ class CityExpansionTask:
             self._running = False
         ok = result in _OK_RESULTS
         self._last_result = CityExpansionTaskResult(
-            ok, result.value, summary, dict(self.stats), None if ok else f"ERR-CE-{result.value}",
+            ok, result.value, summary,
+            {**self.stats, "hall_upgraded": self._hall_upgraded, "hall_building": self._hall_building}, None if ok else f"ERR-CE-{result.value}",
             self._wake_at if ok else None)
         self._log("DONE", f"{result.value}: {summary} {self.stats}")
         return result
@@ -673,6 +695,7 @@ class CityExpansionTask:
             Screen.BUILD_NEW: lambda i, t: self._esc("khong xay moi o task nay"),
             Screen.CHEST: self._on_chest,
             Screen.OFFER: self._on_offer, Screen.CONQUER: self._on_conquer,
+            Screen.PROTECTION: self._on_protection,
         }
 
     def _signature(self, screen: Screen) -> Tuple:
@@ -713,6 +736,7 @@ class CityExpansionTask:
                 if tip:
                     self._guided += 1
                     previous, repeats = None, 0
+                    self._expect = None            # huong dan co the da doi tinh trang: xem lai doi xay dung
                     self._tap(tip, "Theo ban tay huong dan")
                     continue
                 if repeats >= self.config.max_same_screen:
@@ -782,6 +806,16 @@ class CityExpansionTask:
     def _on_skip_confirm(self, img, text) -> None:
         ok = text.find("xac nhan", (.5, .50, .9, .62), .7)
         self._tap(ok.center if ok else (.68 * text.width, .545 * text.height), "Xac nhan bo qua chien dau")
+
+    def _on_protection(self, img, text) -> None:
+        ok = text.find("xac nhan", (.3, .50, .7, .62), .7)
+        if ok and self._finish is None and getattr(self.config, "accept_protection_loss", False):
+            self._just_built = True
+            self._tap(ok.center, "Dong y mat bao ve de nang cap")
+            return
+        self._finish = _Stop(CityExpansionResult.PROTECTION_LIMIT,
+                             "Nang Chu thanh tiep se mat bao ve: can nguoi dung cho phep")
+        self._esc("khong tu y bo bao ve")
 
     def _on_clear_lost(self, img, text) -> None:
         ok = text.find("duoc", (.25, .54, .75, .80), .7)
@@ -898,10 +932,14 @@ class CityExpansionTask:
         if self._expect == "PANEL":
             self._expect = None
         if self._expect != "PLAN":
-            # Luon xem doi xay dung truoc: dang xay thi phai xong da.
-            self._expect = "TEAM"
-            self._tap(find_build_team_icon(img, .66), "Doi ngu xay dung")
-            return
+            # Dang xay (1/1) hoac doc khong ro thi mo bang de xong viec do truoc; 0/1 la ranh, khai pha tiep.
+            team = find_build_team_icon(img, .66)
+            if self._just_built or not build_team_is_idle(img, team):
+                self._just_built = False
+                self._expect = "TEAM"
+                self._tap(team, "Doi ngu xay dung")
+                return
+            self._expect = "PLAN"
         icon = find_rescue_icon(img)
         self._titan = False
         if icon is None:                       # chuong dau tien cua tai khoan moi
@@ -928,6 +966,7 @@ class CityExpansionTask:
         speed = text.find("tang toc", (.68, .36, 1, .48), .7)
         if speed and self._finish is None:
             self._expect = "BUILD"
+            self._hall_building |= bool(text.find("chu thanh lv", (.18, .32, .70, .41), .8))
             self._skipped.clear()
             self._used_at = None
             self._tap(speed.center, "Tang toc")
@@ -949,6 +988,8 @@ class CityExpansionTask:
         view = read_speedup(img, text)
         if view.free:
             self.stats["free_finishes"] += 1
+            self._hall_upgraded += self._hall_building
+            self._hall_building = False
             self._bad_reads = 0
             self._expect = "PLAN"
             self._tap(view.free, "Mien phi")
@@ -986,10 +1027,14 @@ class CityExpansionTask:
         self._tap(view.use, "Su dung")
 
     def _on_upgrade(self, img, text) -> None:
+        if self._finish is not None:
+            self._esc("dong bang nang cap")
+            return
         self._upgrade_streak += 1
         if self._upgrade_streak > 15:
             raise _Stop(CityExpansionResult.STUCK, "Bang nang cap khong thay doi sau nhieu lan bam")
         view = read_upgrade(img)
+        is_hall = bool(text.find("chu thanh", (.3, 0, .7, .12), .8))
         if view.forward:
             self._expect, self._target_try = "TARGET", 0
             self._tap(view.forward, "Chuyen tiep toi cong trinh phu thuoc")
@@ -997,12 +1042,15 @@ class CityExpansionTask:
             return
         if view.free:
             self.stats["upgrades"] += 1
+            self._hall_upgraded += is_hall
             self._expect = "PLAN"
             self._tap(view.free, "Mien phi (nang cap ngay)")
             return
         if view.upgrade:
             self.stats["upgrades"] += 1
             self._expect = None
+            self._hall_building = is_hall
+            self._just_built = True                # so tren bieu tuong co the chua kip doi sang 1/1
             self._tap(view.upgrade, "Nang cap")
             return
         self._finish = _Stop(CityExpansionResult.INSUFFICIENT_RESOURCES,

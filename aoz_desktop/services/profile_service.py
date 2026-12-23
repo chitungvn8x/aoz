@@ -312,6 +312,35 @@ class ProfileService:
         acc.creation_state = state
         return self.storage.save_account(acc)
 
+    def city_development_due(self, account_id: str) -> bool:
+        """False only when City Development finished and nothing new was opened since."""
+        acc = self.storage.get_account(account_id)
+        return bool((getattr(acc, "city_progress", None) or {}).get("development_due", True))
+
+    def record_city_progress(self, account_id: str, task_key: str, success: bool, result_type: str,
+                             payload: Dict[str, Any]) -> None:
+        """Remember whether City Expansion opened something City Development can work on."""
+        acc = self.storage.get_account(account_id)
+        if not acc:
+            return
+        state = {"development_due": True, "hall_building": False, **(acc.city_progress or {})}
+        if task_key == "city_development_task":
+            if success and result_type == "COMPLETED":
+                state["development_due"] = False
+        else:
+            count = lambda *keys: sum(int(payload.get(k) or 0) for k in keys)
+            plots = count("battles_won", "battles_skipped")
+            hall_done = count("hall_upgraded") > 0
+            # There is one build queue: anything new started, or an idle queue, means the earlier upgrade is over.
+            queue_moved = count("upgrades", "free_finishes") + plots > 0 or (success and result_type != "OUT_OF_SPEEDUPS")
+            if state["hall_building"] and queue_moved:
+                hall_done, state["hall_building"] = True, False
+            state["hall_building"] = state["hall_building"] or bool(payload.get("hall_building"))
+            state["development_due"] = state["development_due"] or plots > 0 or hall_done
+        if state != acc.city_progress:
+            acc.city_progress = state
+            self.storage.save_account(acc)
+
     def delete_farm_account(self, account_id: str) -> bool:
         """Delete a farm account."""
         return self.storage.delete_account(account_id)

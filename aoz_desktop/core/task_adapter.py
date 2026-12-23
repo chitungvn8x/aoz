@@ -1027,6 +1027,8 @@ class UnifiedTaskAdapter:
                     elapsed_seconds=elapsed,
                     error_code=getattr(lr, "error_code", None),
                     next_wake_at=getattr(lr, "next_wake_at", None),
+                    telemetry=(dict(getattr(lr, "payload", None) or {})
+                               if self.canonical_key in ("city_expansion_task", "city_development_task") else {}),
                 )
 
         success = bool(raw_res)

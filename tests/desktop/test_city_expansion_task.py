@@ -181,11 +181,53 @@ def test_waste_prompt_is_refused_and_item_not_tried_again():
     assert task.stats["speedups_used"] == 1
 
 
+def test_team_counter_reads_idle_only_for_zero():
+    for name, idle in (("plot_open", True), ("menu", True), ("beacon_only", True),
+                       ("city", False), ("plot_locked", False), ("dev_clear", False)):
+        img = frame(name)
+        assert ce.build_team_is_idle(img, ce.find_build_team_icon(img, .66)) is idle, name
+    img = frame("plot_open")                       # so bi che: khong doan, coi nhu chua ranh
+    x, y = ce.find_build_team_icon(img, .66)
+    img[y + 14:y + 32, x - 14:x + 14] = 60
+    assert not ce.build_team_is_idle(img, (x, y))
+    assert not ce.build_team_is_idle(img, None)
+
+
+def test_idle_team_goes_straight_to_the_plan_but_is_checked_after_an_upgrade():
+    states = {**SPEEDUP_STATES, **covered_states("panel"),
+              "panel": ("up_paid", [(301, 807, 25, "stale")], None),
+              "stale": ("covered_plot", [(30, 179, 12, "team")], None)}     # vua nang cap, so van hien 0/1
+    game, task, result = play(states, "c")
+    assert result == R.OUT_OF_SPEEDUPS, (task.last_result(), game.log)
+    assert game.log[0] == "c>plan" and "stale>team" in game.log
+
+
+def test_losing_protection_needs_the_users_permission():
+    assert ce.recognise(frame("protection_warning"))[1] == S.PROTECTION
+    states = {**SPEEDUP_STATES, **covered_states("panel"),
+              "panel": ("up_paid", [(301, 807, 25, "warn")], "c"),
+              "warn": ("protection_warning", [(200, 463, 30, "busy_city")], "panel")}
+    game, task, result = play(states, "c", accept_protection_loss=False)
+    assert result == R.PROTECTION_LIMIT and task.last_result().success, (task.last_result(), game.log)
+    assert game.log[-2:] == ["warn>ESC>panel", "panel>ESC>c"] and game.log.count("panel>warn") == 1
+    game, task, result = play(states, "c")
+    assert "warn>busy_city" in game.log and result == R.OUT_OF_SPEEDUPS, game.log
+
+
+def test_result_tells_whether_the_main_hall_was_upgraded():
+    game, task, result = play({**SPEEDUP_STATES}, "busy_city")         # bang doi xay ghi "Chu thanh Lv. 5"
+    assert task.last_result().payload["hall_building"] and not task.last_result().payload["hall_upgraded"]
+    states = {**SPEEDUP_STATES, "team": ("team_busy", [(317, 360, 20, "free")], "busy_city"),
+              "free": ("speed_free", [(326, 377, 15, "team_idle")], None), "team_idle": ("team_idle", [], "end"),
+              "end": ("city", [], None)}
+    game, task, result = play(states, "busy_city")
+    assert task.last_result().payload["hall_upgraded"] == 1 and not task.last_result().payload["hall_building"]
+
+
 def covered_states(target):
     """Nut Nang cap nam duoi bang Ke hoach giai cuu: bam trung bang (y > 480) se mo lai ke hoach."""
     return {
-        "c": ("covered_plot", [(30, 179, 12, "t")], None), "t": ("team_idle", [], "c2"),
-        "c2": ("covered_plot", [(30, 503, 14, "plan")], None), "plan": ("covered_plan", [(200, 646, 30, "plot")], None),
+        "c": ("covered_plot", [(30, 179, 12, "BAD"), (30, 503, 14, "plan")], None), "plan": ("covered_plan", [(200, 646, 30, "plot")], None),
         "plot": ("covered_plot", [(188, 447, 20, "menu"), (30, 179, 12, "t"), (30, 503, 14, "plan")], None),
         "menu": ("covered_menu", [(132, 466, 14, target)], None),
     }

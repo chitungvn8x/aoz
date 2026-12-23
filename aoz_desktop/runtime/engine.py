@@ -1193,6 +1193,22 @@ class ProfileRunner(QObject):
             t_extra["result"] = self._task_status
             return result
 
+    def _development_has_nothing_new(self, account_id: str, script_id: str, profile) -> bool:
+        """City Development placed after City Expansion only runs when the expansion opened something."""
+        script = self.script_service.get_script(script_id)
+        normalize = self.script_service.registry.normalize_key
+        keys = [normalize(t.task_key) for t in (script.tasks if script else [])]
+        if "city_development_task" not in keys:
+            return False
+        before = keys[:keys.index("city_development_task")]
+        if "city_expansion_task" not in before:
+            return False
+        state = self.script_service.resolve_effective_task_state(
+            account_id=account_id, script_id=script_id,
+            task_key=script.tasks[before.index("city_expansion_task")].task_key,
+            profile_id=profile.id if profile else None)
+        return state.get("enabled", True) and not self.profile_service.city_development_due(account_id)
+
     def _execute_single_task_with_recovery_impl(
         self,
         profile: Profile,
@@ -1205,6 +1221,16 @@ class ProfileRunner(QObject):
         self._current_task_key = task_key
         from aoz_desktop.bridge.aoz_bridge import TASK_TITLE_MAP
         self._current_task_name = TASK_TITLE_MAP.get(task_key, task_key)
+        city_key = self.script_service.registry.normalize_key(task_key)
+        if city_key == "city_development_task" and self._development_has_nothing_new(account_id, script_id, profile):
+            reason = "Bỏ qua: Chủ thành chưa lên cấp và chưa có khu đất mới từ lần xây dựng trước"
+            self._task_status = "SKIPPED"
+            self._emit("log_emitted", "INFO", "TASK", f"Task '{task_key}' skipped: {reason}")
+            self.task_history.append({
+                "task_key": task_key, "task_name": self._current_task_name, "status": "SKIPPED", "error": None,
+                "reason": reason, "elapsed_s": 0.0, "timestamp": time.time(),
+            })
+            return True
         try:
             effective_cfg = self.script_service.get_effective_task_config(
                 account_id=account_id,
@@ -1510,6 +1536,10 @@ class ProfileRunner(QObject):
             # - either res.success is True
             # - OR Attempt 2 failed and safe_ok is True (Safe-Skip succeeded -> continue next enabled task)
             self._task_status = "SKIPPED" if skipped else ("SUCCESS" if res.success else "FAILED")
+            if city_key in ("city_expansion_task", "city_development_task") and not skipped:
+                self.profile_service.record_city_progress(
+                    account_id, city_key, bool(res.success), str(getattr(res, "result_type", "") or ""),
+                    dict(getattr(res, "telemetry", None) or {}))
             if not res.success:
                 self._last_task_error = getattr(res, "summary", "") or getattr(res, "error_code", "") or getattr(res, "result_type", "")
 

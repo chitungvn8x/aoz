@@ -176,6 +176,10 @@ class FarmAccount(SerializableBaseModel):
         default="",
         description="PENDING: not created in game yet; OPENING: registered, tutorial unfinished; CREATED: locked forever",
     )
+    city_progress: Optional[Dict[str, bool]] = Field(
+        default=None,
+        description="development_due: new land or Main Hall level since City Development last finished; hall_building: upgrade still running",
+    )
     resource_snapshot: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Account/profile-owned resource snapshot: city_resources, field_status, raw_ocr and freshness metadata; unavailable values remain None",
