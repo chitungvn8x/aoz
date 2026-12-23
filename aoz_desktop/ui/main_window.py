@@ -18,6 +18,7 @@ from aoz_desktop.core.localization import tr
 from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.core.task_registry import TaskRegistry
 from aoz_desktop.services.profile_service import ProfileService
+from aoz_desktop.services.default_scripts import seed_default_scripts
 from aoz_desktop.services.script_service import ScriptService
 from aoz_desktop.runtime.engine import ExecutionEngine
 from aoz_desktop.ui.theme import DARK_THEME_QSS
@@ -58,6 +59,7 @@ class MainWindow(QMainWindow):
 
         # Seed initial demo profiles if database is completely empty
         self.ensure_initial_seeds()
+        seed_default_scripts(self.script_service)
 
         self.setup_ui()
         self.setup_system_tray()

@@ -37,7 +37,10 @@ window.ScheduleEditor = {
       const intervalInput = document.getElementById(`${prefix}-interval-input`);
       const jitterInput = document.getElementById(`${prefix}-jitter-input`);
       if (intervalInput) config.interval_minutes = parseInt(intervalInput.value, 10) || 30;
-      if (jitterInput) config.jitter_minutes = parseInt(jitterInput.value, 10) || 5;
+      if (jitterInput) {
+        const jitter = parseInt(jitterInput.value, 10);
+        config.jitter_minutes = Number.isNaN(jitter) ? 5 : jitter; // 0 is a valid choice
+      }
     } else if (mode === 'GATHER') {
       const bufInput = document.getElementById(`${prefix}-gather-buffer-input`);
       const maxWaitInput = document.getElementById(`${prefix}-gather-maxwait-input`);

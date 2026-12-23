@@ -53,6 +53,7 @@ from aoz_desktop.bridge.aoz_bridge import (
 )
 from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.services.profile_service import ProfileService
+from aoz_desktop.services.default_scripts import seed_default_scripts
 from aoz_desktop.services.script_service import ScriptService
 from aoz_desktop.core.task_registry import TaskRegistry
 from aoz_desktop.runtime.engine import ExecutionEngine
@@ -74,6 +75,7 @@ class AOZWebEngineView(QWebEngineView):
         self.registry = TaskRegistry()
         self.profile_service = ProfileService(self.storage)
         self.script_service = ScriptService(self.storage, registry=self.registry)
+        seed_default_scripts(self.script_service)
         self.scheduler = PriorityScheduler()
         self.engine = ExecutionEngine(
             profile_service=self.profile_service,

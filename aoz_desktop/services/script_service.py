@@ -14,6 +14,7 @@ from aoz_desktop.core.models import (
 )
 from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.core.task_registry import TaskRegistry
+from aoz_desktop.services.default_scripts import DEFAULT_SCRIPT_IDS
 
 
 MONSTER_TASK = "monster_task"
@@ -230,6 +231,13 @@ class ScriptService:
             return False
 
         override = self.get_account_override(account_id, script_id)
+        # A profile without assignments runs every saved script; the shipped
+        # starter scripts are the exception and wait for an explicit assignment.
+        if script_id in DEFAULT_SCRIPT_IDS and assignment is None and override is None:
+            assigned_ids = str(getattr(account, "assigned_script_id", None) or "").split(",")
+            if script_id not in {s.strip() for s in assigned_ids}:
+                return False
+
         if override is not None and getattr(override, "enabled", None) is not None:
             if not override.enabled:
                 return False
