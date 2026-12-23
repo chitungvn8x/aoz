@@ -950,6 +950,19 @@ class QuestTask:
 
         return False
 
+    def _where_am_i(self, screenshot: cv2.Mat) -> Tuple[bool, bool]:
+        """(in main city, on world map). On new accounts a guide ring sweeps over the
+        landmark icon now and then, so one failed look is not enough to give up."""
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.7)
+                screenshot = self._capture_screenshot()
+            is_city = self._detect_main_city(self._full_frame(screenshot))
+            is_map = self._detect_world_map(self._full_frame(screenshot))
+            if is_city or is_map:
+                return is_city, is_map
+        return False, False
+
     def _open_quest(self) -> bool:
         screenshot = self._capture_screenshot()
 
@@ -968,8 +981,7 @@ class QuestTask:
             daily_detected, _ = self.detector.detect_quest_daily(daily_screen)
             return daily_detected
 
-        is_city = self._detect_main_city(self._full_frame(screenshot))
-        is_map = self._detect_world_map(self._full_frame(screenshot))
+        is_city, is_map = self._where_am_i(screenshot)
 
         if not (is_city or is_map):
             print("[QuestTask] Not in MAIN_CITY or WORLD_MAP, cannot open Quest")
@@ -1501,8 +1513,7 @@ class QuestTask:
         print("[QuestTask] Starting Quest task (Slices 1-3)")
 
         screenshot = self._capture_screenshot()
-        is_main_city = self._detect_main_city(self._full_frame(screenshot))
-        is_world_map = self._detect_world_map(self._full_frame(screenshot))
+        is_main_city, is_world_map = self._where_am_i(screenshot)
 
         if not (is_main_city or is_world_map):
             print("[QuestTask] Entry state is neither MAIN_CITY nor WORLD_MAP")

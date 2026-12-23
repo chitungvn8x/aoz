@@ -58,6 +58,7 @@ class Screen(str, Enum):
     CHEST = "CHEST"                      # "Su dung nhanh ruong vat tu"
     OFFER = "OFFER"
     CONQUER = "CONQUER"      # dieu kien cong chiem mot cong trinh hoang
+    FEATURE = "FEATURE"      # "Da mo tinh nang moi", nut Tiep tuc
     PROTECTION = "PROTECTION"  # "Thanh pho thang toi Lv.9 se mat di bao ve"
     UNKNOWN = "UNKNOWN"
 
@@ -160,6 +161,13 @@ def build_team_is_idle(img: np.ndarray, icon: Optional[Tuple[int, int]]) -> bool
     return float(cv2.matchTemplate(area, tpl, cv2.TM_CCOEFF_NORMED).max()) >= .80
 
 
+def _lit(img: np.ndarray, region: Tuple[float, float, float, float]) -> bool:
+    """Vung nay co chu trang sang (khong bi bang khac lam toi)."""
+    h, w = img.shape[:2]
+    part = img[int(region[1] * h):int(region[3] * h), int(region[0] * w):int(region[2] * w)].min(axis=2)
+    return float(np.percentile(part, 98)) >= 170
+
+
 def classify(img: np.ndarray, text: ScreenText) -> Screen:
     """Thu tu quan trong: popup nam tren cung duoc xet truoc."""
     f = text.find
@@ -173,6 +181,8 @@ def classify(img: np.ndarray, text: ScreenText) -> Screen:
         return Screen.WASTE_CONFIRM
     if f("se mat di bao ve", (0, .44, 1, .54), .7):
         return Screen.PROTECTION
+    if f("da mo tinh nang moi", (.1, .22, .9, .33), .7):
+        return Screen.FEATURE
     if f("su dung nhanh ruong vat tu", (0, .10, 1, .60), .7):
         return Screen.CHEST
     if f("chac chan bo qua chien dau", (0, .42, 1, .58), .7):
@@ -200,6 +210,10 @@ def classify(img: np.ndarray, text: ScreenText) -> Screen:
         return Screen.BATTLE_WON
     if f("si quan len tran", (.2, 0, .8, .10), .7) and f("khieu chien", (.2, .85, .8, 1), .7):
         return Screen.FORMATION
+    # Bang nang cap co the ghi "Bo sung nhien lieu", gan giong "Su dung". Chu trang tren nut Nang cap con sang
+    # nghia la khong co bang nao de len no.
+    if f("nang cap", (.55, .92, 1, 1), .7) and f("lap tuc hoan", (0, .88, .5, .96), .62) and _lit(img, (.65, .945, .87, .985)):
+        return Screen.UPGRADE
     if f("su dung", (.3, .55, .7, .80)) and (
             f("thoi gian tang toc", (0, .50, 1, .72), .62) or f("dao cu tang toc", (0, .68, 1, .82), .62)
             or f("mien phi", (.5, .55, 1, .66), .7)):
@@ -213,6 +227,10 @@ def classify(img: np.ndarray, text: ScreenText) -> Screen:
         return Screen.UPGRADE
     if f("kien tao", (.55, .92, 1, 1), .7) and f("lap tuc hoan", (0, .88, .5, .96), .62):
         return Screen.BUILD_NEW
+    # Vong sang huong dan co the che chu "Nang cap": nhan bang dong the thang va "Lv.4 > Lv.5".
+    if f("sau khi kich hoat the thang", (0, .85, .9, .92), .6) and f("lap tuc hoan", (0, .90, .5, .96), .62) \
+            and len(text.find_all("lv", (.3, .38, .7, .43), .5)) >= 1:
+        return Screen.UPGRADE
     if f("ke hoach giai cuu", (.2, 0, .8, .10), .66):
         return Screen.RESCUE_PLAN
     if find_build_team_icon(img) is not None:
@@ -449,7 +467,7 @@ def _tile_label(text: str):
 
 def read_speedup(img: np.ndarray, text: ScreenText) -> SpeedupView:
     h, w = img.shape[:2]
-    use = text.find("su dung", (.3, .55, .7, .80))
+    use = next(iter(text.find_all("su dung", (.3, .55, .7, .80))), None)    # dong "Su dung 47:17 dao cu" nam duoi nut
     if use is None:
         return SpeedupView(None, None, [], None)
     uy = use.center[1] / h
@@ -572,6 +590,9 @@ class CityExpansionTask:
         self._beacon_tries = 0
         self._plan_opens = 0
         self._plan_progress: Tuple = ()
+        self._view_resets = 0                # so lan dua camera ve moc / bam dong khoa ma chua tien trien
+        self._label_taps = 0
+        self._after_progress: Tuple = ()
         self._finish: Optional[_Stop] = None
         self._battle_since: Optional[float] = None
         self._used_at: Optional[int] = None       # thoi gian con lai ngay truoc lan dung gan nhat
@@ -673,7 +694,14 @@ class CityExpansionTask:
         if found is None:
             return None
         x, y = found[:2]
-        if x < .48 and .555 < y < .63:      # nut nam duoi bang Ke hoach giai cuu: bam phan con ho phia tren bang
+        h, w = img.shape[:2]
+        banner = read_text(img, (.10, .40, .50, .72), 3).find("ke hoach giai cuu", threshold=.7) if x < .48 else None
+        if banner:                          # bang len xuong tuy so icon ben trai: bam phan nut khong bi bang che
+            top, bottom = banner.center[1] - 16, banner.center[1] + 26
+            above, below = top - (y * h - 20), (y * h + 24) - bottom
+            if top < y * h + 24 and bottom > y * h - 20 and max(above, below) > 0:
+                y = (top - above / 2 if above >= below else bottom + below / 2) / h
+        elif x < .48 and .555 < y < .63:
             y = max(.552, y - .022)
         return round(x * img.shape[1]), round(y * img.shape[0])
 
@@ -695,7 +723,7 @@ class CityExpansionTask:
             Screen.BUILD_NEW: lambda i, t: self._esc("khong xay moi o task nay"),
             Screen.CHEST: self._on_chest,
             Screen.OFFER: self._on_offer, Screen.CONQUER: self._on_conquer,
-            Screen.PROTECTION: self._on_protection,
+            Screen.PROTECTION: self._on_protection, Screen.FEATURE: self._on_feature,
         }
 
     def _signature(self, screen: Screen) -> Tuple:
@@ -816,6 +844,10 @@ class CityExpansionTask:
         self._finish = _Stop(CityExpansionResult.PROTECTION_LIMIT,
                              "Nang Chu thanh tiep se mat bao ve: can nguoi dung cho phep")
         self._esc("khong tu y bo bao ve")
+
+    def _on_feature(self, img, text) -> None:
+        go = text.find("tiep tuc", (.3, .65, .7, .76), .7)
+        self._tap(go.center if go else (.5 * text.width, .703 * text.height), "Tiep tuc (da mo tinh nang moi)")
 
     def _on_clear_lost(self, img, text) -> None:
         ok = text.find("duoc", (.25, .54, .75, .80), .7)
@@ -954,13 +986,59 @@ class CityExpansionTask:
                 self._log("PLAN", "Khong co bang giai cuu, di theo cot sang do")
                 return
             self._no_plan += 1
-            if self._no_plan >= 4:
-                raise _Stop(CityExpansionResult.NO_RESCUE_PLAN, "Khong con Ke hoach giai cuu tren man hinh")
+            if self._no_plan >= 3:
+                self._continue_after_plan(img)
+                return
             self._wait(self.config.poll_s)
             return
         self._no_plan = 0
         self._by_beacon = False
         self._tap(icon, "Ke hoach giai cuu")
+
+    def _continue_after_plan(self, img) -> None:
+        """Het ke hoach giai cuu: o dat ke tiep doi Chu thanh cap cao hon, nen nang Chu thanh.
+
+        Bam dong 'Cap chu thanh dat Lv.X' thi camera ve Chu thanh. Khong thay dong do (vua chay lai, camera
+        dang o cho khac) thi ra ban do the gioi roi vao lai: game luon dua camera ve o dat ke tiep.
+        """
+        progress = tuple(self.stats.values())
+        if progress != self._after_progress:
+            self._after_progress, self._view_resets, self._label_taps = progress, 0, 0
+        label = find_lock_label(img)
+        if label and self._label_taps < 3:
+            self._label_taps += 1
+            self._expect, self._target_try = "TARGET", 0
+            self._tap(label, "O dat bi khoa: di nang Chu thanh")
+            self._wait(self.config.settle_s)
+            return
+        if self._view_resets < 2:
+            self._view_resets += 1
+            self._reset_view(img)
+            return
+        if label:
+            raise _Stop(CityExpansionResult.STUCK, "Bam o dat bi khoa nhung khong mo duoc bang nang Chu thanh")
+        raise _Stop(CityExpansionResult.NO_RESCUE_PLAN,
+                    "Het Ke hoach giai cuu va khong con o dat nao doi nang Chu thanh")
+
+    def _reset_view(self, img) -> None:
+        """Ra ban do the gioi roi vao lai thanh pho de camera ve moc chuan."""
+        h, w = img.shape[:2]
+        spot = (.075 * w, .947 * h)                # nut doi thanh pho / the gioi, cung mot cho o ca hai man hinh
+        for why, want_city in (("Ra ban do the gioi (dua camera ve moc)", False), ("Vao lai thanh pho", True)):
+            for _ in range(2):
+                self._tap(spot, why)
+                for _ in range(8):
+                    self._wait(self.config.poll_s)
+                    now = self.adapter.capture()
+                    if now is not None and (find_build_team_icon(now, .66) is not None) == want_city:
+                        break
+                else:
+                    continue
+                break
+            else:
+                self._log("VIEW", "Khong doi duoc man hinh thanh pho / the gioi")
+                return
+            self._wait(self.config.settle_s)       # cho hieu ung chuyen canh xong
 
     def _on_team(self, img, text) -> None:
         speed = text.find("tang toc", (.68, .36, 1, .48), .7)

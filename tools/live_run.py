@@ -62,6 +62,7 @@ def main():
     p.add_argument("serial"), p.add_argument("task_key")
     p.add_argument("--max-s", type=float, default=540)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--config", default="{}", help="JSON ghi de cau hinh mac dinh")
     p.add_argument("--username", default=""), p.add_argument("--city-name", default="")
     p.add_argument("--resume", action="store_true"), p.add_argument("--leave-unlinked", action="store_true")
     a = p.parse_args()
@@ -87,10 +88,26 @@ def main():
     first = adapter.capture()
     screen = recognise(first)[1]
     print("OUT", out, first.shape, "man hinh dau:", screen.value)
-    if screen not in (Screen.CITY, Screen.DIALOG, Screen.EVENT, Screen.CONQUER):
+    if screen not in (Screen.CITY, Screen.DIALOG, Screen.EVENT, Screen.CONQUER, Screen.FEATURE, Screen.BATTLE_LOST, Screen.BATTLE_WON, Screen.OFFER) and a.task_key != "monster_task":
         sys.exit("Khong o Thanh pho chinh -> khong chay")
+    if a.task_key in ("read_email_task", "quest_task", "monster_task"):       # qua dung lop ma App dung, cau hinh mac dinh
+        from aoz_desktop.core.task_adapter import UnifiedTaskAdapter
+        from aoz_desktop.core.task_registry import TaskRegistry
+        config = {**(TaskRegistry().get_default_config(a.task_key) or {}), **json.loads(a.config)}
+        result = UnifiedTaskAdapter(a.task_key, adapter).execute(config)
+        time.sleep(1)
+        cv2.imwrite(os.path.join(out, "end.png"), adapter.capture())
+        return print(result)
     if a.task_key == "city_expansion_task":
         task = CityExpansionTask(adapter, CityExpansionConfig(max_runtime_s=a.max_s, dry_run=a.dry_run))
+    elif a.task_key in ("revival_plan_task", "seven_day_plan_task"):
+        import importlib
+        from aoz_desktop.core.task_registry import ADR0005_CONFIG_MAPPING, TASK_CLASS_MAPPING
+        config = getattr(importlib.import_module(ADR0005_CONFIG_MAPPING[a.task_key][0]), ADR0005_CONFIG_MAPPING[a.task_key][1])()
+        for name, value in (("max_runtime_s", a.max_s), ("dry_run", a.dry_run)):
+            if hasattr(config, name):
+                setattr(config, name, value)
+        task = getattr(importlib.import_module(TASK_CLASS_MAPPING[a.task_key][0]), TASK_CLASS_MAPPING[a.task_key][1])(adapter, config)
     else:
         from city_development_task import CityDevelopmentConfig, CityDevelopmentTask
         task = CityDevelopmentTask(adapter, CityDevelopmentConfig(max_runtime_s=a.max_s, dry_run=a.dry_run))

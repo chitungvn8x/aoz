@@ -996,6 +996,8 @@ class ProfileRunner(QObject):
             self._run_while_waiting = None
             self._gather_follows = has_monster_and_gather(script.tasks, self.script_service.registry.normalize_key)
             done_early = set()  # steps already run while monster fleets were out
+            expansion_step, last_reward_step = self._speedup_reward_steps(profile, account_id, script_id, script.tasks)
+            out_of_speedups = got_rewards = False
             for step_idx, t_item in enumerate(script.tasks, 1):
                 if step_idx <= offset:
                     continue
@@ -1055,6 +1057,23 @@ class ProfileRunner(QObject):
 
                 if self._stop_event.is_set() or profile.status == "BLOCKED":
                     break
+                if step_idx == expansion_step:
+                    last = self.task_history[-1] if self.task_history else {}
+                    out_of_speedups = last.get("result_type") == "OUT_OF_SPEEDUPS"
+                elif expansion_step and self._is_speedup_reward_task(task_key):
+                    got_rewards = got_rewards or bool(task_success)
+                if step_idx == last_reward_step and out_of_speedups and got_rewards:
+                    # Mail and quests may have brought speed-ups: use them now, once per cycle.
+                    out_of_speedups = False
+                    self._emit("log_emitted", "INFO", "SCRIPT", "Rewards collected: running City Expansion once more.")
+                    self._current_step_text = f"Task {expansion_step}/{self._total_steps} (sau khi nhận thưởng)"
+                    self._task_status = "RUNNING"
+                    self._task_started_ts = time.time()
+                    self._last_task_error = None
+                    self._execute_single_task_with_recovery(
+                        profile, account_id, script_id, priority_index, script.tasks[expansion_step - 1].task_key)
+                    if self._stop_event.is_set() or profile.status == "BLOCKED":
+                        break
                 self.scheduler._task_offsets[cycle_key] = step_idx
 
             if profile.status == "BLOCKED":
@@ -1094,7 +1113,7 @@ class ProfileRunner(QObject):
                 schedule_mode=eff_sched.get("schedule_mode", script.schedule_mode),
                 auto_schedule_enabled=auto_sched_enabled,
                 schedule_config=eff_sched.get("schedule_config"),
-                ignore_building_wake=(cycle_count >= 1),
+                ignore_building_wake=(cycle_count >= 1 and not expansion_step),
             )
             self._script_cycle_counts[cycle_key] = cycle_count + 1
             self._emit("log_emitted", "INFO", "SCRIPT", f"Script '{script.name}' cycle finished for account '{account_id}'.")
@@ -1192,6 +1211,30 @@ class ProfileRunner(QObject):
             )
             t_extra["result"] = self._task_status
             return result
+
+    # Tasks whose rewards include speed-ups; they feed City Expansion.
+    SPEEDUP_REWARD_TASKS = frozenset({"read_email_task", "quest_task", "revival_plan_task", "seven_day_plan_task"})
+
+    def _is_speedup_reward_task(self, task_key: str) -> bool:
+        return self.script_service.registry.normalize_key(task_key) in self.SPEEDUP_REWARD_TASKS
+
+    def _speedup_reward_steps(self, profile, account_id: str, script_id: str, tasks) -> tuple:
+        """(step of City Expansion, last reward step after it); 0 when missing or disabled."""
+        expansion = last_reward = 0
+        for step, item in enumerate(tasks, 1):
+            is_expansion = self.script_service.registry.normalize_key(item.task_key) == "city_expansion_task"
+            if not (is_expansion and not expansion) and not (expansion and self._is_speedup_reward_task(item.task_key)):
+                continue
+            state = self.script_service.resolve_effective_task_state(
+                account_id=account_id, script_id=script_id, task_key=item.task_key,
+                profile_id=profile.id if profile else None)
+            if not state.get("enabled", True):
+                continue
+            if is_expansion:
+                expansion = step
+            else:
+                last_reward = step
+        return expansion, last_reward
 
     def _development_has_nothing_new(self, account_id: str, script_id: str, profile) -> bool:
         """City Development placed after City Expansion only runs when the expansion opened something."""

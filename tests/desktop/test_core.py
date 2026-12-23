@@ -203,9 +203,10 @@ class TestTaskRegistry(unittest.TestCase):
             "read_email_task", "officer_recruit_task", "bio_exploration_task",
             "alliance_tech_task", "building_upgrade_task", "wounded_healing_task",
             "city_expansion_task", "city_development_task",
+            "revival_plan_task", "seven_day_plan_task",
         ]
         self.assertEqual([t.key for t in tasks], expected_keys)
-        self.assertEqual(len(tasks), 15)
+        self.assertEqual(len(tasks), 17)
         self.assertTrue(all(t.is_available and t.user_addable for t in tasks))
 
         registry = TaskRegistry()

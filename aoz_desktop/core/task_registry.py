@@ -56,6 +56,8 @@ TASK_CLASS_MAPPING: Dict[str, tuple[str, str]] = {
     "building_upgrade_task": ("building_upgrade_task", "BuildingUpgradeTask"),
     "city_expansion_task": ("city_expansion_task", "CityExpansionTask"),
     "city_development_task": ("city_development_task", "CityDevelopmentTask"),
+    "revival_plan_task": ("revival_plan_task", "RevivalPlanTask"),
+    "seven_day_plan_task": ("seven_day_plan_task", "SevenDayPlanTask"),
 }
 
 # Registry mapping ADR-0005 task_key to (module_name, config_class_name)
@@ -73,6 +75,8 @@ ADR0005_CONFIG_MAPPING: Dict[str, tuple[str, str]] = {
     "building_upgrade_task": ("building_upgrade_task", "BuildingUpgradeConfig"),
     "city_expansion_task": ("city_expansion_task", "CityExpansionConfig"),
     "city_development_task": ("city_development_task", "CityDevelopmentConfig"),
+    "revival_plan_task": ("revival_plan_task", "RevivalPlanConfig"),
+    "seven_day_plan_task": ("seven_day_plan_task", "SevenDayPlanConfig"),
 }
 
 # The authoring catalog is intentionally fixed. Core services are registered
@@ -93,6 +97,8 @@ GAMEPLAY_TASK_KEYS: tuple[str, ...] = (
     "wounded_healing_task",
     "city_expansion_task",
     "city_development_task",
+    "revival_plan_task",
+    "seven_day_plan_task",
 )
 
 # Dynamic schema providers registered at runtime
@@ -776,6 +782,8 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
     "building_upgrade": ["target_building", "use_resources"],
     "city_expansion_task": [],
     "city_development_task": [],
+    "revival_plan_task": [],
+    "seven_day_plan_task": [],
 }
 
 
@@ -1756,12 +1764,38 @@ TASK_METADATA_CATALOG: List[TaskMetadata] = [
         user_addable=True,
         provides_dynamic_eta=True,
     ),
+    TaskMetadata(
+        key="revival_plan_task",
+        name_vi="Kế hoạch phục hưng tận thế",
+        name_en="Revival Plan",
+        category="DAILY_EVENTS",
+        description_vi="Dành cho tài khoản mới: làm các nhiệm vụ trong bảng màu xanh (chiêu mộ, nâng cấp, bổ nhiệm sĩ quan, chiêu mộ lính, nghiên cứu, nâng cấp miễn phí) rồi nhận thưởng từng chương. Khi Sự kiện Hot có huy hiệu đỏ thì vào Con Đường Phục Hưng nhận thưởng cấp Chủ thành. Không tiêu vàng.",
+        description_en="For new accounts: completes the quests of the blue tablet and claims each chapter, then claims the Main Hall level rewards in the Hot Event when it shows a red badge. Never spends gold.",
+        icon="gift",
+        supports_dynamic_wake=False,
+        phone_supported=True,
+        is_available=True,
+        user_addable=True,
+    ),
+    TaskMetadata(
+        key="seven_day_plan_task",
+        name_vi="Kế hoạch 7 ngày",
+        name_en="Seven-Day Plan",
+        category="DAILY_EVENTS",
+        description_vi="Dành cho tài khoản mới, chỉ có trong 7 ngày đầu: khi biểu tượng 7 ngày có hộp quà đỏ thì vào nhận mọi phần quà đã đủ điều kiện. Hết 7 ngày thì tự bỏ qua.",
+        description_en="For new accounts during their first seven days: claims every finished reward when the event icon shows a red gift. Does nothing once the event is over.",
+        icon="gift",
+        supports_dynamic_wake=False,
+        phone_supported=True,
+        is_available=True,
+        user_addable=True,
+    ),
 ]
 
 
 def get_available_tasks() -> List[TaskMetadata]:
     """
-    Return the 15 user-addable gameplay tasks in their canonical UI order.
+    Return the 17 user-addable gameplay tasks in their canonical UI order.
 
     Runtime services such as account switching and daily-login recovery remain
     in ``TASK_METADATA_CATALOG`` for lookup, but are deliberately excluded here.
@@ -2055,6 +2089,8 @@ TASK_ALIASES: Dict[str, str] = {
     "building_upgrade": "building_upgrade_task",
     "city_expansion": "city_expansion_task",
     "city_development": "city_development_task",
+    "revival_plan": "revival_plan_task",
+    "seven_day_plan": "seven_day_plan_task",
     "switch_account": "switch_account_task",
 }
 

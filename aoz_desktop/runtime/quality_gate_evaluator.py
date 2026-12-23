@@ -111,6 +111,8 @@ DEFAULT_TASK_ENTRY_REQUIREMENTS: Dict[str, List[str]] = {
     "quest_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
     "city_expansion_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
     "city_development_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
+    "revival_plan_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
+    "seven_day_plan_task": ["MAIN_CITY", "EntryState.MAIN_CITY"],
 }
 
 

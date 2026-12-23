@@ -27,7 +27,7 @@ def frame(name):
     ("offer", S.OFFER), ("conquer_need", S.CONQUER), ("plot_centered", S.CITY), ("city", S.CITY), ("plot_locked", S.CITY), ("plot_open", S.CITY), ("menu", S.CITY), ("rescue", S.RESCUE_PLAN),
     ("speed_3h34", S.SPEEDUP), ("speed_34m", S.SPEEDUP), ("speed_24m", S.SPEEDUP), ("speed_9m", S.SPEEDUP),
     ("speed_free", S.SPEEDUP), ("waste", S.WASTE_CONFIRM), ("team_busy", S.BUILD_TEAM), ("team_idle", S.BUILD_TEAM),
-    ("up_forward", S.UPGRADE), ("up_free", S.UPGRADE), ("up_paid", S.UPGRADE), ("formation", S.FORMATION),
+    ("up_forward", S.UPGRADE), ("up_free", S.UPGRADE), ("up_paid", S.UPGRADE), ("up_science", S.UPGRADE), ("up_ring", S.UPGRADE), ("feature", S.FEATURE), ("formation", S.FORMATION),
     ("lost_retry", S.BATTLE_LOST), ("lost_skip", S.BATTLE_LOST), ("reward", S.REWARD), ("dialog", S.DIALOG),
     ("privacy", S.PRIVACY),
 ])
@@ -297,3 +297,36 @@ def test_forced_guide_is_followed_when_nothing_else_reacts():
     assert ce.find_guide_hand(frame("plot_open")) is None
     game, task, result = play({**SPEEDUP_STATES, "locked": ("guide_hand", [(131, 451, 20, "busy_city")], None)}, "locked")
     assert "locked>busy_city" in game.log and result == R.OUT_OF_SPEEDUPS, game.log
+
+
+def test_after_the_plan_the_main_hall_is_upgraded_for_the_next_plot():
+    """Resume khi camera o xa: ra ban do the gioi, vao lai, bam o dat bi khoa roi nang Chu thanh."""
+    toggle = (30, 799, 12)
+    states = dict(SPEEDUP_STATES)
+    states.update({
+        "away": ("after_away", [(*toggle, "world")], None),
+        "world": ("after_world", [(*toggle, "base")], None),
+        "base": ("after_base", [(209, 406, 25, "hall")], None),
+        "hall": ("after_away", [(200, 405, 25, "hall_menu")], None),
+        "hall_menu": ("menu", [(199, 497, 15, "panel")], None),
+        "panel": ("up_paid", [(301, 807, 25, "busy_city")], None),
+    })
+    game, task, result = play(states, "away")
+    assert result == R.OUT_OF_SPEEDUPS, (task.last_result(), game.log)
+    assert game.log[:6] == ["away>world", "world>base", "base>hall", "hall>hall_menu", "hall_menu>panel",
+                            "panel>busy_city"]
+
+
+def test_without_plan_or_locked_plot_it_stops_after_two_camera_resets():
+    toggle = (30, 799, 12)
+    game, task, result = play({"away": ("after_away", [(*toggle, "world")], None),
+                               "world": ("after_world", [(*toggle, "away")], None)}, "away")
+    assert result == R.NO_RESCUE_PLAN and task.last_result().success
+    assert game.log == ["away>world", "world>away"] * 2
+
+
+def test_locked_plot_that_never_opens_the_hall_is_reported_as_stuck():
+    toggle = (30, 799, 12)
+    game, task, result = play({"base": ("after_base", [(209, 406, 40, "base"), (*toggle, "world")], None),
+                               "world": ("after_world", [(*toggle, "base")], None)}, "base")
+    assert result == R.STUCK, game.log

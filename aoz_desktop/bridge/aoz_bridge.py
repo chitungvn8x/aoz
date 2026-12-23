@@ -192,6 +192,8 @@ TASK_TITLE_MAP: Dict[str, str] = {
     "city_expansion_task": "Khai phá thành phố",
     "city_expansion": "Khai phá thành phố",
     "city_development_task": "Xây dựng khu khai phá",
+    "revival_plan_task": "Kế hoạch phục hưng tận thế",
+    "seven_day_plan_task": "Kế hoạch 7 ngày",
     "city_development": "Xây dựng khu khai phá",
 }
 

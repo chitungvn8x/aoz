@@ -117,3 +117,66 @@ def test_adapter_hands_the_payload_to_the_engine():
     with patch.object(ce.CityExpansionTask, "run", return_value=ce.CityExpansionResult.OUT_OF_SPEEDUPS), \
             patch.object(ce.CityExpansionTask, "last_result", return_value=done):
         assert UnifiedTaskAdapter(EXPAND, MagicMock()).execute({}).telemetry == {"battles_skipped": 2}
+
+
+def run_cycle(env, tasks, expansion_result="OUT_OF_SPEEDUPS", failing=(), cycles=1):
+    """Chay ca script qua vong lap that cua engine, chi thay phan thuc hien tung task."""
+    _, profiles, scripts, profile, account = env
+    script = scripts.create_script("S")
+    for key, enabled in tasks:
+        scripts.append_task_to_script(script.id, key)
+        script.tasks[-1].enabled = enabled
+    scheduler = PriorityScheduler()
+    runner = ProfileRunner(profile_id=profile.id, profile_service=profiles, script_service=scripts,
+                           scheduler=scheduler, device_adapter_factory=lambda _: MagicMock())
+    ran, ignored = [], []
+
+    def execute(_profile, _account, _script, _priority, key):
+        ran.append(key)
+        ok = key not in failing
+        runner.task_history.append({"task_key": key, "status": "SUCCESS" if ok else "FAILED",
+                                    "result_type": expansion_result if key == EXPAND else "COMPLETED"})
+        return ok
+
+    with patch.object(runner, "_run_account_creation_if_needed", return_value=None), \
+            patch.object(runner, "_switch_to_account_if_needed", return_value=True), \
+            patch.object(runner, "_execute_single_task_with_recovery", side_effect=execute), \
+            patch.object(scheduler, "requeue_after_completion",
+                         side_effect=lambda **kw: ignored.append(kw["ignore_building_wake"])):
+        for _ in range(cycles):
+            runner._execute_script_pipeline(profile, account.id, script.id, 0)
+    return ran, ignored
+
+
+MAIL, QUEST = "read_email_task", "quest_task"
+NEW_ACCOUNT = [(EXPAND, True), (MAIL, True), (QUEST, True), (DEVELOP, True)]
+
+
+def test_expansion_runs_once_more_after_the_rewards(env):
+    assert run_cycle(env, NEW_ACCOUNT)[0] == [EXPAND, MAIL, QUEST, EXPAND, DEVELOP]
+    assert run_cycle(env, NEW_ACCOUNT, failing={QUEST})[0] == [EXPAND, MAIL, QUEST, EXPAND, DEVELOP]
+
+
+@pytest.mark.parametrize("tasks,options", [
+    (NEW_ACCOUNT, {"expansion_result": "COMPLETED"}),            # khong thieu tang toc
+    (NEW_ACCOUNT, {"failing": {MAIL, QUEST}}),                   # khong nhan duoc gi
+    ([(MAIL, True), (QUEST, True), (EXPAND, True)], {}),         # thuong nam truoc khai pha
+    ([(EXPAND, True), (DEVELOP, True)], {})])
+def test_expansion_is_not_repeated_without_a_reason(env, tasks, options):
+    assert run_cycle(env, tasks, **options)[0] == [k for k, _ in tasks]
+
+
+def test_disabled_steps_do_not_count(env):
+    assert run_cycle(env, [(EXPAND, True), (MAIL, True), (QUEST, False)])[0] == [EXPAND, MAIL, EXPAND]
+    assert run_cycle(env, [(EXPAND, False), (MAIL, True)])[0] == [MAIL]
+
+
+def test_construction_time_is_kept_from_the_second_cycle_only_with_expansion(env):
+    assert run_cycle(env, NEW_ACCOUNT, cycles=3)[1] == [False, False, False]
+    assert run_cycle(env, [(MAIL, True)], cycles=3)[1] == [False, True, True]
+
+
+def test_repeating_expansion_does_not_forget_new_land(env):
+    developed(env)
+    assert record(env, battles_won=1)
+    assert record(env)                                           # lan chay lai khong mo them gi
