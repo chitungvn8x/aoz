@@ -36,7 +36,7 @@ from formation_ratio import (
 )
 
 # Dedicated fleet tracking module
-from fleet_tracker import FleetTracker, read_march_rows
+from fleet_tracker import FleetTracker, close_broadcast, count_when_visible, read_march_rows
 from gather_share import is_gather_row
 from monster_claims import (
     CLAIM_MAX_LEVELS_LOWER, CLAIM_SEARCH_RETRIES, MIN_FRAME_HEIGHT, MONSTER_CLAIMS, read_map_coords, same_monster,
@@ -2437,10 +2437,15 @@ class MonsterTask:
             current = tracker.count_active_fleets(sc) if state == MonsterGameState.WORLD_MAP_READY else None
             if current is not None and current == previous:
                 return current
+            if current is None and state == MonsterGameState.WORLD_MAP_READY:
+                close_broadcast(self.adapter, sc)
             previous = current
             if attempt + 1 < attempts:
                 time.sleep(interval)
         return None
+
+    def _not_cancelled(self, _frame=None) -> bool:
+        return not (getattr(self, "check_cancelled", None) and self.check_cancelled())
 
     # Called with the seconds until a fleet is home; runs other tasks of the
     # script. True = did something, False = nothing left, None = stop.
@@ -2599,6 +2604,11 @@ class MonsterTask:
                                   f"last active={active}/{fleet_count}, dispatched={dispatch_count}).")
                             return _result(MonsterResult.TIMEOUT)
 
+                        if active is None and verify_state == MonsterGameState.WORLD_MAP_READY \
+                                and close_broadcast(self.adapter, sc_verify):
+                            time.sleep(1.0)
+                            continue
+
                         if active is None:
                             print("[MonsterLoop] Fleet state UNKNOWN; fail-closed while waiting for WORLD_MAP_READY.")
                             time.sleep(min(poll_interval, remaining))
@@ -2696,8 +2706,11 @@ class MonsterTask:
                         return _result(result)
 
                     print(f"[MonsterLoop] {result.value}: Checking active fleets...")
-                    sc = self._capture_screenshot()
-                    active = tracker.count_active_fleets(sc)
+                    active, _ = count_when_visible(tracker, self._capture_screenshot, check=self._not_cancelled,
+                                                   adapter=self.adapter)
+                    if active is None:
+                        print("[MonsterLoop] March list stayed covered; ending loop.")
+                        return _result(result)
                     if active > 0:
                         print(f"[MonsterLoop] Waiting for at least 1 of {active} active fleets to return ({poll_interval}s polling)...")
                         timeout_val = getattr(self.config, 'march_timeout', 600.0)
@@ -2714,9 +2727,9 @@ class MonsterTask:
                             continue
                         else:
                             time.sleep(2.0)
-                            sc_recheck = self._capture_screenshot()
-                            active_recheck = tracker.count_active_fleets(sc_recheck)
-                            if active_recheck < active:
+                            active_recheck, _ = count_when_visible(tracker, self._capture_screenshot, check=self._not_cancelled,
+                                                                   adapter=self.adapter)
+                            if active_recheck is not None and active_recheck < active:
                                 print(f"[MonsterLoop] Settle re-check confirmed fleet returned! Active fleets now {active_recheck}.")
                                 continue
                             print("[MonsterLoop] Timeout waiting for fleet return.")

@@ -25,6 +25,43 @@ import numpy as np
 
 MAX_MARCH_ROWS = 10
 
+# "Truyền thanh hệ thống" (system broadcast) scrolls over every phone at once,
+# up to a minute. On the Note10+ it lies on top of the march list (y 105..167),
+# on the S10+ just above it. Its ✕ box is always at the same x.
+BROADCAST_X_ROI = (112, 175, 312, 350)  # y0, y1, x0, x1 where it covers the list
+BROADCAST_X_MIN_SCORE = 0.50
+LIST_HIDDEN_WAIT_S = 120.0
+
+
+def close_broadcast(adapter, screenshot) -> bool:
+    """Tap the ✕ of a system broadcast that covers the march list. True when tapped."""
+    pos = FleetTracker.find_broadcast_close(screenshot)
+    if pos is None:
+        return False
+    print(f"[FleetTracker] Closing the system broadcast over the march list at {pos}.")
+    adapter.click(*pos)
+    return True
+
+
+def count_when_visible(tracker, capture, first=None, check=None, timeout: float = LIST_HIDDEN_WAIT_S, adapter=None):
+    """Count the marches; a system broadcast that covers the list is closed first.
+
+    Returns (count, frame); count is None when the list stayed covered, when no
+    frame came or when ``check(frame)`` says this is no longer the World Map.
+    """
+    frame = first if first is not None else capture()
+    deadline = time.monotonic() + timeout
+    while frame is not None and (check is None or check(frame)):
+        count = tracker.count_active_fleets(frame)
+        if count is not None:
+            return count, frame
+        if time.monotonic() >= deadline:
+            break
+        closed = adapter is not None and close_broadcast(adapter, frame)
+        time.sleep(1.0 if closed else 2.0)
+        frame = capture()
+    return None, frame
+
 
 def _strip_top_inset(screenshot: np.ndarray) -> np.ndarray:
     """Drop the black letterbox band at the top (e.g. S10+ camera cutout).
@@ -510,8 +547,38 @@ class FleetTracker:
             return None
         return None
 
-    def count_active_fleets(self, screenshot: np.ndarray) -> int:
-        """Count total active marching fleets (visible bars + dropdown more)."""
+    _broadcast_x = None
+
+    @classmethod
+    def find_broadcast_close(cls, screenshot: np.ndarray) -> Optional[Tuple[int, int]]:
+        """Centre of the ✕ of a system broadcast lying over the march list, else None."""
+        if screenshot is None or not isinstance(screenshot, np.ndarray) or screenshot.ndim != 3:
+            return None
+        if cls._broadcast_x is None:
+            base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns", "Monster")
+            loaded = [cv2.imread(os.path.join(base, f"broadcast_close_x_{n}.png"), 0) for n in ("note", "s10")]
+            cls._broadcast_x = [t for t in loaded if t is not None]
+        y0, y1, x0, x1 = BROADCAST_X_ROI
+        roi = _strip_top_inset(screenshot)[y0:y1, x0:x1]
+        if roi.shape[:2] != (y1 - y0, x1 - x0):
+            return None
+        roi = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        best, pos = BROADCAST_X_MIN_SCORE, None
+        for t in cls._broadcast_x:
+            _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED))
+            if score >= best:
+                best = score
+                pos = (x0 + x + t.shape[1] // 2, y0 + y + t.shape[0] // 2 + _top_inset(screenshot))
+        return pos
+
+    def count_active_fleets(self, screenshot: np.ndarray) -> Optional[int]:
+        """Count total active marching fleets (visible bars + dropdown more).
+
+        None = unknown: a system broadcast covers the list (it used to read as 0).
+        """
+        if self.find_broadcast_close(screenshot) is not None:
+            print("[FleetTracker] System broadcast covers the march list; fleet count unknown.")
+            return None
         visible = self.detect_visible_bars(screenshot)
         if visible < 2:
             return visible
@@ -549,13 +616,15 @@ class FleetTracker:
         start_time = time.time()
         current_count = initial_count
         consecutive_returned = 0
+        closed = False  # broadcast just closed: look again soon
         while True:
             if cancel_check is not None and cancel_check():
                 print("[FleetTracker] Cancellation requested during wait_for_fleet_return. Aborting wait.")
                 return False, current_count
 
             # A drop in the count is confirmed quickly, not a full interval later.
-            sleep_fn(min(1.0, poll_interval) if consecutive_returned else poll_interval)
+            sleep_fn(min(1.0, poll_interval) if consecutive_returned or closed else poll_interval)
+            closed = False
 
             if cancel_check is not None and cancel_check():
                 print("[FleetTracker] Cancellation requested during wait_for_fleet_return. Aborting wait.")
@@ -574,10 +643,12 @@ class FleetTracker:
 
                 if sc is not None:
                     world_map_ready = world_map_check(sc) if world_map_check is not None else True
-                    if not world_map_ready:
+                    seen = self.count_active_fleets(sc) if world_map_ready else None
+                    if seen is None:
                         consecutive_returned = 0
+                        closed = world_map_ready and close_broadcast(adapter, sc)
                     else:
-                        current_count = self.count_active_fleets(sc)
+                        current_count = seen
                         elapsed = time.time() - start_time
                         rem = max(0.0, timeout - elapsed)
                         print(f"[FleetTracker] 5.0s World Map scan: active={current_count}/{initial_count} (standing still at WORLD_MAP_READY, elapsed: {elapsed:.1f}s, rem: {rem:.1f}s)")
@@ -647,11 +718,14 @@ class FleetTracker:
                     sc = cv2.cvtColor(sc, cv2.COLOR_RGB2BGR)
 
                 if sc is not None:
-                    current_count = self.count_active_fleets(sc)
+                    seen = self.count_active_fleets(sc)
+                    if seen is None:
+                        close_broadcast(adapter, sc)
+                    current_count = seen if seen is not None else current_count
                     elapsed = time.time() - start_time
                     rem = max(0.0, timeout - elapsed)
                     print(f"[FleetTracker] 5.0s World Map cleanup scan: active={current_count} (standing still at WORLD_MAP_READY, elapsed: {elapsed:.1f}s, rem: {rem:.1f}s)")
-                    if current_count == 0:
+                    if seen == 0:
                         consecutive_zero += 1
                         if consecutive_zero >= 2:
                             print(f"[FleetTracker] Confirmed all fleets returned (F_out == 0).")

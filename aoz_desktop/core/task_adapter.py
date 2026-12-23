@@ -341,7 +341,7 @@ class UnifiedTaskAdapter:
     def _run_gather_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run GatherTask with unified fleet limit, proactive FleetTracker check, and dynamic wake extraction."""
         from gather_task import GatherTask, GatherConfig, GatherResult, GameState
-        from fleet_tracker import FleetTracker
+        from fleet_tracker import FleetTracker, count_when_visible
         from gather_scheduler import parse_time_to_seconds, read_march_queue_gather_time
 
         GATHER_RESOURCE_MAP = {
@@ -413,7 +413,12 @@ class UnifiedTaskAdapter:
                     sc_probe = self.device_adapter.capture_game_area()
                     probe_state = self._task_instance._detect_state(sc_probe)
             if probe_state == GameState.WORLD_MAP_READY:
-                active_fleets = int(tracker.count_active_fleets(sc_probe))
+                counted, sc_probe = count_when_visible(
+                    tracker, self.device_adapter.capture_game_area, first=sc_probe,
+                    check=lambda sc: not self._stop_event.is_set() and not self._cancel_event.is_set()
+                    and self._task_instance._detect_state(sc) == GameState.WORLD_MAP_READY,
+                    adapter=self.device_adapter)
+                active_fleets = int(counted) if counted is not None else None
         except Exception as e:
             logger.warning("[GatherAdapter] Fleet probe failed closed: %s", e)
 
@@ -498,7 +503,14 @@ class UnifiedTaskAdapter:
                 if sc_map is not None and getattr(sc_map, "size", 0) > 0:
                     st_map = self._task_instance._detect_state(sc_map)
                     if st_map == GameState.WORLD_MAP_READY:
-                        live_active = tracker_runtime.count_active_fleets(sc_map)
+                        live_active, _ = count_when_visible(
+                            tracker_runtime, self._task_instance._capture_screenshot, first=sc_map,
+                            check=lambda sc: not self._stop_event.is_set() and not self._cancel_event.is_set()
+                            and self._task_instance._detect_state(sc) == GameState.WORLD_MAP_READY,
+                            adapter=self.device_adapter)
+                        if live_active is None:
+                            logger.warning("[GatherAdapter] March list stayed covered; no fleet is sent.")
+                            return False, GatherResult.UNKNOWN_STATE
                         logger.info(
                             "[GatherAdapter] Real-time active fleets on WORLD_MAP_READY: %d/%d",
                             live_active, fleet_count
