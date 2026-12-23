@@ -533,6 +533,8 @@ class EntryRecovery:
                 continue
             if self.handle_account_registration_modal(screen):
                 continue
+            if final_state == EntryState.UNKNOWN and self.handle_character_dialog(screen):
+                continue
             if self.handle_login_reward_or_modal(screen, allow_esc=True):
                 continue
 
@@ -1403,6 +1405,51 @@ class EntryRecovery:
         res = cv2.matchTemplate(roi, pat, cv2.TM_SQDIFF_NORMED)
         return float(cv2.minMaxLoc(res)[0]) <= 0.12
 
+    # (template, offset of the pointing fingertip from the match corner)
+    GUIDE_HAND_TEMPLATES = (
+        (os.path.join("Shared", "guide_hand_large.png"), (-13, -4)),
+        (os.path.join("CityExpansion", "guide_hand.png"), (-14, 2)),
+    )
+
+    def find_guide_hand(self, screenshot: Optional[np.ndarray], threshold: float = 0.85) -> Optional[Tuple[int, int]]:
+        """Fingertip of the game's guide hand (brown glove), or None."""
+        if screenshot is None or screenshot.size == 0 or screenshot.dtype != np.uint8:
+            return None
+        for relative_path, (dx, dy) in self.GUIDE_HAND_TEMPLATES:
+            template = cv2.imread(os.path.join(self.pattern_dir, relative_path))
+            if (template is None or screenshot.ndim != template.ndim
+                    or screenshot.shape[0] < template.shape[0] or screenshot.shape[1] < template.shape[1]):
+                continue
+            _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(screenshot, template, cv2.TM_CCOEFF_NORMED))
+            if score >= threshold:
+                return max(0, loc[0] + dx), max(0, loc[1] + dy)
+        return None
+
+    def find_dialog_skip(self, screenshot: Optional[np.ndarray], threshold: float = 0.80) -> Optional[Tuple[int, int]]:
+        """Centre of 'Bo qua' on a character dialog (top right corner), or None."""
+        if screenshot is None or screenshot.size == 0 or screenshot.dtype != np.uint8 or screenshot.ndim != 3:
+            return None
+        template = cv2.imread(os.path.join(self.pattern_dir, "Shared", "btn_dialog_skip.png"))
+        h, w = screenshot.shape[:2]
+        x0 = int(w * 0.70)
+        area = screenshot[:int(h * 0.16), x0:]
+        if template is None or area.shape[0] < template.shape[0] or area.shape[1] < template.shape[1]:
+            return None
+        _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED))
+        if score < threshold:
+            return None
+        return x0 + loc[0] + template.shape[1] // 2, loc[1] + template.shape[0] // 2
+
+    def handle_character_dialog(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Skip a character dialog; the page behind it is left to the caller."""
+        button = self.find_dialog_skip(screenshot)
+        if button is None:
+            return False
+        print(f"[EntryRecovery] Character dialog detected -> tapping 'Bo qua' at {button}")
+        self.click(*button)
+        self.sleep_fn(1.5)
+        return True
+
     def toggle_entry_state(
         self,
         current_state: EntryState,
@@ -1442,6 +1489,20 @@ class EntryRecovery:
             st, _ = self.detect_state(sc)
             if st == target_state:
                 return True
+            # While the game shows its guide hand it ignores every other button,
+            # so the toggle can never work until the hand is followed
+            # (Farm_Phone_05 and 03, 2026-12-23: both ended BLOCKED in the city).
+            tip = self.find_guide_hand(sc) if st == current_state == EntryState.MAIN_CITY else None
+            if tip is not None:
+                print(f"[EntryRecovery] City is locked by the guide hand -> tapping where it points {tip}")
+                self.click(*tip)
+                # The page it opens (e.g. "Thu luyen binh minh") starts with a
+                # character dialog that has to be skipped before ESC works.
+                for _ in range(6):
+                    self.sleep_fn(1.0)
+                    if self.handle_character_dialog(self.capture_screenshot()):
+                        break
+                return False  # the caller re-reads the screen and closes what opened
             self.sleep_fn(poll_interval)
 
         return False
