@@ -315,3 +315,32 @@ def test_engine_routes_by_state(service, monkeypatch, state, result_type, wake, 
     assert me._mark_profile_blocked.called is (result_type == "UNLINKED_CHARACTER")
     if result_type == "CREATED":
         assert service.storage.get_account(acc.id).creation_state == "CREATED"
+
+
+@pytest.mark.parametrize("sent, expected", [(True, R.CREATED), (False, R.RENAME_NOT_FREE)])
+def test_paid_dialog_after_the_free_rename_means_it_already_worked(monkeypatch, sent, expected):
+    """Thong bao he thong che dong ten: cho no tat, roi bang gia vang chung to the mien phi da dung. Khong bam vang."""
+    reset = ac.AccountCreationTask._reset_flow
+
+    def after_free_rename(self):
+        reset(self)
+        self._renaming = self._registered = True
+        self._rename_sent = sent
+
+    monkeypatch.setattr(ac.AccountCreationTask, "_reset_flow", after_free_rename)
+    game, task, result, seen = play({
+        "info": ("info", [(356, 113, 15, "rename")], "city"),
+        "rename": ("rename_paid", [(200, 545, 60, "BAD")], "info"),
+        "city": ("city", [], None)}, "info", resume=True)
+    assert result == expected, (task.last_result(), game.log)
+    assert not any("BAD" in x for x in game.log)
+    assert seen == ([ac.READY] if sent else [])
+
+
+def test_city_name_is_found_when_only_one_scale_reads_it(monkeypatch):
+    lines = {4: ["Test City", "ID 123"]}
+    monkeypatch.setattr(ac, "read_text", lambda img, region, scale: SimpleNamespace(
+        line_texts=lambda: [(t, None) for t in lines.get(scale, [])]))
+    img = np.zeros((844, 400, 3), np.uint8)
+    assert ac.shows_city_name(img, "TestCity")
+    assert not ac.shows_city_name(img, "TestCit") and not ac.shows_city_name(img, "")

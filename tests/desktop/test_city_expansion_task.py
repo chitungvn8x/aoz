@@ -330,3 +330,37 @@ def test_locked_plot_that_never_opens_the_hall_is_reported_as_stuck():
     game, task, result = play({"base": ("after_base", [(209, 406, 40, "base"), (*toggle, "world")], None),
                                "world": ("after_world", [(*toggle, "base")], None)}, "base")
     assert result == R.STUCK, game.log
+
+
+DEPENDENCY = {
+    "rescue": ("rescue", [(203, 647, 30, "locked")], None),
+    "locked": ("plot_locked", [(183, 447, 25, "hall")], None),
+    "hall": ("city", [(199, 405, 25, "hall_menu")], None),
+    "hall_menu": ("menu", [(199, 497, 15, "panel")], None),
+    "panel": ("up_needs_training", [(358, 580, 20, "plot")], None),
+    "plot": ("city", [(200, 405, 25, "build")], None),
+    "built": ("city", [(30, 505, 14, "BAD"), (30, 179, 12, "BAD")], None),
+}
+
+
+def test_missing_dependency_is_built_for_free():
+    """Papaya 24/12: Chu thanh doi Bai tap luyen, Chuyen tiep dan toi o dat trong."""
+    game = FakeGame({**DEPENDENCY, "build": ("build_training", [(89, 812, 60, "built")], None)}, "rescue")
+    task = ce.CityExpansionTask(game, sleep_fn=lambda s: task.cancel() if game.now == "built" else None)
+    task.run()
+    assert "build>built" in game.log and task.stats["built"] == 1, game.log
+    assert not [e for e in game.log if "miss" in e or "BAD" in e], game.log
+
+
+def test_another_building_type_is_not_built():
+    game, task, result = play({**DEPENDENCY, "build": ("dev_build", [(89, 812, 60, "BAD"), (315, 812, 60, "BAD")],
+                                                       "plot")}, "rescue")
+    assert result == R.STUCK and "Can xay" in task.last_result().summary, (task.last_result(), game.log)
+    assert task.stats["built"] == 0 and not [e for e in game.log if "BAD" in e]
+
+
+def test_dependency_name_and_title_are_compared_loosely():
+    img = frame("up_needs_training")
+    names = ce.read_dependency_names(img, ce.read_upgrade(img).forward)
+    assert any(ce.same_building(ce.read_panel_title(frame("build_training")), n) for n in names), names
+    assert not any(ce.same_building(ce.read_panel_title(frame("dev_build")), n) for n in names), names

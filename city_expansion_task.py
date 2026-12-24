@@ -15,6 +15,7 @@ An toan: khong bao gio bam nut tieu vang hay goi nap. Nut vang nam cung vi tri v
 """
 from __future__ import annotations
 
+import difflib
 import logging
 import os
 import re
@@ -261,9 +262,17 @@ def recognise(img: np.ndarray) -> Tuple[ScreenText, Screen]:
 
 
 def find_banner_button(img: np.ndarray) -> Optional[Tuple[int, int]]:
-    """Nut "Tim hieu" ben phai cua quang cao su kien. Nen la video nen khong the cho no dung yen."""
-    hit = read_text(img, (.55, .62, 1, .86), 2).find("tim hieu", threshold=.75)
-    return hit.center if hit else None
+    """Nut "Tim hieu" cua quang cao su kien (ben phai hoac o giua). Nen dong nen khong the cho no dung yen."""
+    for scale in (2, 3, 4):
+        hit = read_text(img, (.25, .62, 1, .92), scale).find("tim hieu", threshold=.75)
+        if hit:
+            return hit.center
+    # Kieu cong su kien: bon nut o duoi, moi nut mot muc. ESC cung dong duoc; can it nhat hai ten khop.
+    menu = read_text(img, (.02, .69, .98, .87), 3)
+    hits = [menu.find(name, threshold=.72)
+            for name in ("chuan bi quan nhu", "khieu chien tuyen", "dai gioi han", "dai huu han")]
+    hits = [h for h in hits if h]
+    return hits[0].center if len(hits) >= 2 else None
 
 
 def find_rescue_icon(img: np.ndarray) -> Optional[Tuple[int, int]]:
@@ -389,6 +398,31 @@ class UpgradeView:
     forward: Optional[Tuple[int, int]]
     free: Optional[Tuple[int, int]]
     upgrade: Optional[Tuple[int, int]]
+
+
+def read_dependency_names(img: np.ndarray, forward: Tuple[int, int]) -> List[str]:
+    """Cac cach doc ten cong trinh phu thuoc (chu do ben trai nut Chuyen tiep). Chu do tren nen toi rat
+    kho doc nen thu them kenh mau sang nhat va nhieu co; noi dung ghep chung duoc so voi tieu de bang xay."""
+    y = forward[1] / img.shape[0]
+    bright = cv2.merge([img.max(axis=2)] * 3)
+    names = set()
+    for source in (img, bright):
+        for scale, half in ((3, .018), (4, .018), (5, .018), (5, .024)):
+            for t, _ in read_text(source, (.09, y - half, .46, y + half), scale).line_texts():
+                name = re.sub(r"[^a-z0-9]", "", fold(t))
+                if len(name) >= 5:
+                    names.add(name)
+    return sorted(names)
+
+
+def read_panel_title(img: np.ndarray) -> str:
+    lines = [fold(t).strip() for s in (3, 4) for t, _ in read_text(img, (.25, .05, .75, .09), s).line_texts()]
+    return max(lines, key=len, default="")
+
+
+def same_building(a: str, b: str) -> bool:
+    a, b = (re.sub(r"[^a-z0-9]", "", x) for x in (a, b))
+    return min(len(a), len(b)) >= 4 and difflib.SequenceMatcher(None, a, b).ratio() >= .72
 
 
 def read_upgrade(img: np.ndarray) -> UpgradeView:
@@ -579,7 +613,8 @@ class CityExpansionTask:
         self._last_result: Optional[CityExpansionTaskResult] = None
         self._started = 0.0
         self.stats: Dict[str, int] = {k: 0 for k in (
-            "battles_started", "battles_skipped", "battles_won", "upgrades", "free_finishes", "speedups_used")}
+            "battles_started", "battles_skipped", "battles_won", "upgrades", "free_finishes", "speedups_used",
+            "built")}
         self._reset_flow()
 
     def _reset_flow(self) -> None:
@@ -590,6 +625,8 @@ class CityExpansionTask:
         self._target_try = 0
         self._skipped: Set[Tuple[int, bool]] = set()
         self._last_tile: Optional[SpeedupTile] = None
+        self._needed: Optional[List[str]] = None  # ten cong trinh phu thuoc dang di toi
+        self._wrong_builds = 0
         self._bad_reads = 0
         self._formation_tries = 0
         self._no_plan = 0
@@ -729,7 +766,7 @@ class CityExpansionTask:
             Screen.CLEAR_CONFIRM: lambda i, t: self._esc("khong chiem dat o task nay"),
             Screen.SKIP_CONFIRM: self._on_skip_confirm, Screen.CLEAR_WON: self._on_clear_won,
             Screen.CLEAR_LOST: self._on_clear_lost,
-            Screen.BUILD_NEW: lambda i, t: self._esc("khong xay moi o task nay"),
+            Screen.BUILD_NEW: self._on_build_new,
             Screen.CHEST: self._on_chest,
             Screen.OFFER: self._on_offer, Screen.CONQUER: self._on_conquer,
             Screen.BANNER: lambda i, t: self._esc("dong quang cao su kien"),
@@ -1116,6 +1153,36 @@ class CityExpansionTask:
         self.stats["speedups_used"] += 1
         self._tap(view.use, "Su dung")
 
+    def _on_build_new(self, img, text) -> None:
+        """Chuyen tiep dan toi o dat trong: cong trinh phu thuoc chua co thi xay, dung loai dang can moi xay."""
+        title = read_panel_title(img)
+        wanted = self._needed is not None and any(same_building(title, n) for n in self._needed)
+        if self._needed == [] and not self.stats["built"]:
+            wanted = True                          # khong doc duoc ten: tin bang game tu mo, nhung chi mot lan
+        if self._finish is not None or not wanted:
+            if self._needed is not None and self._finish is None:
+                self._wrong_builds += 1
+                if self._wrong_builds >= 3:
+                    self._finish = _Stop(CityExpansionResult.STUCK,
+                                         f"Can xay {self._needed} nhung bang xay moi hien '{title}'")
+            self._esc("khong phai cong trinh dang can")
+            return
+        free = _plain_button(img, "mien phi", (.05, .93, .48, .99))
+        build = (round(.7875 * img.shape[1]), round(.963 * img.shape[0]))      # nut Kien tao: ton tai nguyen + thoi gian
+        if free and _button_enabled(img, free):
+            self._tap(free, "Mien phi (xay moi cong trinh phu thuoc)")
+        elif _button_enabled(img, build):
+            self._just_built = True
+            self._tap(build, "Kien tao (xay moi cong trinh phu thuoc)")
+        else:
+            self._finish = _Stop(CityExpansionResult.INSUFFICIENT_RESOURCES,
+                                 f"Chua du dieu kien xay moi '{title}'")
+            self._esc("chua du dieu kien xay moi")
+            return
+        self.stats["built"] += 1
+        self._expect, self._needed = None, None
+        self._wait(self.config.settle_s)
+
     def _on_upgrade(self, img, text) -> None:
         if self._finish is not None:
             self._esc("dong bang nang cap")
@@ -1127,6 +1194,7 @@ class CityExpansionTask:
         is_hall = bool(text.find("chu thanh", (.3, 0, .7, .12), .8))
         if view.forward:
             self._expect, self._target_try = "TARGET", 0
+            self._needed = read_dependency_names(img, view.forward)
             self._tap(view.forward, "Chuyen tiep toi cong trinh phu thuoc")
             self._wait(self.config.settle_s)       # cho camera chay toi noi
             return

@@ -59,10 +59,13 @@ def test_other_screens_are_not_taken_for_an_offer(name):
 
 
 # -- quang cao su kien nen video, khong co dau X ------------------------------
+ADVERTS = ["event_banner_video.jpg", "event_banner_center.jpg", "event_banner_menu.jpg"]
+
+
 class AdvertPhone(Phone):
-    def __init__(self):
+    def __init__(self, name):
         super().__init__()
-        self.screen = image("event_banner_video.jpg")
+        self.screen = image(name)
 
     def android_keyevent(self, code):
         self.taps.append(("key", code))
@@ -70,8 +73,9 @@ class AdvertPhone(Phone):
 
 
 @pytest.mark.parametrize("way", ["safe_return_to_target", "ensure_entry_state", "dismiss_all_popups"])
-def test_event_advert_is_closed_with_one_esc(way):
-    phone = AdvertPhone()
+@pytest.mark.parametrize("name", ADVERTS)
+def test_event_advert_is_closed_with_one_esc(way, name):
+    phone = AdvertPhone(name)
     rec = recovery(phone)
     if way == "dismiss_all_popups":
         result = rec.dismiss_all_popups()
@@ -83,7 +87,7 @@ def test_event_advert_is_closed_with_one_esc(way):
 def test_expansion_reads_the_advert_and_nothing_else_as_a_banner():
     import glob
     import city_expansion_task as expansion
-    assert expansion.recognise(image("event_banner_video.jpg"))[1] == expansion.Screen.BANNER
+    assert all(expansion.recognise(image(name))[1] == expansion.Screen.BANNER for name in ADVERTS)
     assert expansion.Screen.BANNER in expansion.CityExpansionTask.__dict__["_handlers"](
         expansion.CityExpansionTask.__new__(expansion.CityExpansionTask))
     others = [p for p in glob.glob(os.path.join(FIX, "**", "*.*"), recursive=True)

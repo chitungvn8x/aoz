@@ -187,3 +187,31 @@ def test_adapter_passes_wake_time():
     from aoz_desktop.core.task_adapter import UnifiedTaskAdapter
     res = UnifiedTaskAdapter("city_development_task", FakeCity(REPAIR, "clean")).execute({"settle_s": 0.0, "poll_s": 0.0})
     assert res.success and res.next_wake_at > time.time()
+
+
+@pytest.mark.parametrize("map_moves", [True, False])
+def test_upgrade_button_under_the_rescue_banner_does_not_loop(monkeypatch, map_moves):
+    """Papaya 24/12: nut Nang cap nam duoi bang Ke hoach giai cuu nen bam 20 phut chi mo bang do."""
+    game = FakeCity({"menu": ("dev_menu_under_banner", [(132, 515, 45, "plan"), (30, 179, 14, "team")], None),
+                     "plan": ("rescue", [], "menu"), "team": ("team_busy", [], "menu")}, "menu")
+    task = cd.CityDevelopmentTask(game, sleep_fn=lambda s: None)
+    pans, reset = [], cd.CityDevelopmentTask._reset_flow
+
+    def on_blocked_building(self):
+        reset(self)
+        self._target = cd.Target(cd.TargetKind.REPAIR, 128, 367, .9)
+        self._phase, self._event_visited = "MENU", True
+
+    def pan(self, dx, dy, attempt):
+        pans.append((dx, dy))
+        if not map_moves or len(pans) > 1:
+            return None
+        self._pos = (self._pos[0] + dx, self._pos[1] + dy)
+        return -dx, -dy
+
+    monkeypatch.setattr(cd.CityDevelopmentTask, "_reset_flow", on_blocked_building)
+    monkeypatch.setattr(cd.CityDevelopmentTask, "_pan", pan)
+    monkeypatch.setattr(cd, "find_targets", lambda *a, **k: [])
+    task.run()
+    assert pans[0] == (-130, 0) and game.log.count("menu>plan") <= 3, game.log
+    assert any(k == cd.TargetKind.REPAIR for k, *_ in task._done)

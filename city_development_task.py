@@ -271,6 +271,8 @@ class CityDevelopmentTask(CityExpansionTask):
         self._built_here = False
         self._won = False
         self._clear_lost = False
+        self._menu_moved = False
+        self._menu_blocked = 0                        # so lan bam Nang cap lai trung bang Ke hoach giai cuu
         self._full_plots = 0                          # so o trong lien tiep khong xay duoc
 
     def status(self) -> Dict[str, Any]:
@@ -300,6 +302,7 @@ class CityDevelopmentTask(CityExpansionTask):
 
     def _on_rescue(self, img, text) -> None:
         if self._anchor != "GO":
+            self._menu_blocked += self._target is not None and self._phase == "MENU"
             self._esc("khong dung toi")
             return
         self._anchor = "WAIT"
@@ -414,6 +417,7 @@ class CityDevelopmentTask(CityExpansionTask):
         self._done.append((t.kind, *self._world(t.x, t.y)))
         self._log("TARGET", f"xong {_VI[t.kind]} ({t.x},{t.y}): {why}")
         self._target, self._phase, self._tries, self._built_here = None, "", 0, False
+        self._menu_blocked, self._menu_moved = 0, False
 
     def _is_done(self, t: Target) -> bool:
         wx, wy = self._world(t.x, t.y)
@@ -501,6 +505,17 @@ class CityDevelopmentTask(CityExpansionTask):
                 self._wait(self.config.settle_s if t.kind == TargetKind.REPAIR else 0)
                 return True
         # MENU: mo menu cong trinh vua sua/xay
+        if self._menu_blocked >= 3:
+            self._finish_target("nut nang cap bi bang Ke hoach giai cuu che")
+            return False
+        if self._menu_blocked and not self._menu_moved:
+            self._menu_moved = True
+            old = self._pos
+            if self._pan(-130, 0, 0) is not None:    # keo ban do de cong trinh ra khoi bang ben trai
+                self._target = t = Target(t.kind, round(t.x + old[0] - self._pos[0]),
+                                          round(t.y + old[1] - self._pos[1]), t.score)
+                self._tries = 0
+                return True
         menu = self._upgrade_menu(img)
         if menu:
             self._tries = 0

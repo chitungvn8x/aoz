@@ -155,6 +155,14 @@ def shows_username(text: ScreenText, username: str, region) -> bool:
         if x0 <= (b[0] + b[2]) / 2 / text.width <= x1 and y0 <= (b[1] + b[3]) / 2 / text.height <= y1)
 
 
+def shows_city_name(img: np.ndarray, city_name: str) -> bool:
+    """Dong ten o Thong tin nhan vat. Mot co phong co luc doc ra rong du ten ro rang, nen thu nhieu co."""
+    want = re.sub(r"\s+", "", fold(city_name))
+    return bool(want) and any(
+        re.sub(r"\s+", "", fold(t)) == want
+        for s in (3, 2, 4, 5) for t, _ in read_text(img, (.30, .115, .80, .17), s).line_texts())
+
+
 def character_is_safe(img: np.ndarray) -> bool:
     """Chi True khi 'Muc rui ro tai khoan' ghi ro 'An toan' va khong co chu do (OCR khong doc duoc 'Nguy hiem')."""
     h, w = img.shape[:2]
@@ -216,6 +224,8 @@ class AccountCreationTask(CityExpansionTask):
         self._waiting_since: Optional[float] = None
         self._renaming = False
         self._renamed = False
+        self._rename_sent = False              # da bam nut doi ten mien phi trong luot nay
+        self._name_waits = 0
         self._no_target = 0
         self._opening_taps = 0
         self._ticks = 0                        # luot cho hop le, khong tinh la bi ket
@@ -286,7 +296,7 @@ class AccountCreationTask(CityExpansionTask):
         return text, screen
 
     def _signature(self, screen):
-        return (*super()._signature(screen), self._state, self._fortress, self._registered, self._logins, self._no_target, self._opening_taps, self._ticks)
+        return (*super()._signature(screen), self._state, self._fortress, self._registered, self._logins, self._no_target, self._opening_taps, self._ticks, self._name_waits)
 
     def _handlers(self) -> Dict[Any, Callable]:
         S = NewScreen
@@ -334,11 +344,13 @@ class AccountCreationTask(CityExpansionTask):
         if self._renamed:
             self._esc("dong Thong tin nhan vat")
             return
-        name = re.sub(r"\s+", "", fold(self.config.city_name))
-        shown = read_text(img, (.28, .11, .80, .15), 3)
-        if self._renaming and any(re.sub(r"\s+", "", fold(t)) == name for t, _ in shown.line_texts()):
+        if self._renaming and shows_city_name(img, self.config.city_name):
             self._renamed = True
             self._esc("ten da dung")
+            return
+        if self._rename_sent and self._name_waits < 10:
+            self._name_waits += 1              # thong bao he thong co the dang che dong ten
+            self._wait(2)
             return
         if self._renaming and self._registered:
             button = text.find("doi ten", (.75, .10, 1, .17), .7)
@@ -533,6 +545,9 @@ class AccountCreationTask(CityExpansionTask):
     def _on_rename(self, img, text) -> None:
         if rename_is_free(img) is not True:
             self._esc("doi ten khong mien phi")
+            if self._rename_sent and rename_is_free(img) is False:
+                self._renamed = True           # the mien phi da dung cho lan bam truoc: ten da doi
+                return
             raise _End(CreationResult.RENAME_NOT_FREE, "Doi ten dang ton vang hoac khong doc duoc gia, khong bam")
         if shows_username(text, self.config.city_name, (.3, .40, .8, .46)):
             self._renamed = True
@@ -545,3 +560,5 @@ class AccountCreationTask(CityExpansionTask):
         if not any(_norm_user(t) == want for t, _ in shown.line_texts()) or rename_is_free(shot) is not True:
             raise _End(CreationResult.RENAME_NOT_FREE, "Ten moi hien tren bang khong dung, chua bam Doi ten")
         self._tap((.5 * text.width, .646 * text.height), "Doi ten (mien phi)")
+        self._rename_sent = True
+        self._name_waits = 0
