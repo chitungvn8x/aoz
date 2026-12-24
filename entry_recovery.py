@@ -536,7 +536,8 @@ class EntryRecovery:
             if self.handle_account_registration_modal(screen):
                 continue
             if final_state == EntryState.UNKNOWN and (
-                self.handle_character_dialog(screen) or self.handle_recruit_result(screen)
+                self.handle_paid_offer(screen)
+                or self.handle_character_dialog(screen) or self.handle_recruit_result(screen)
             ):
                 continue
             if self.handle_login_reward_or_modal(screen, allow_esc=True):
@@ -1454,6 +1455,37 @@ class EntryRecovery:
         self.sleep_fn(1.5)
         return True
 
+    def handle_paid_offer(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Close a full-screen real-money offer by its X; ESC does not work on it.
+
+        Needs both the X of that offer and a price on the button below, and taps nothing but the X.
+        An event advert with a video background (button "Tim hieu", no X) is closed with one ESC.
+        """
+        if screenshot is None or screenshot.size == 0 or screenshot.dtype != np.uint8 or screenshot.ndim != 3:
+            return False
+        if screenshot.shape[0] < 600 or not 390 <= screenshot.shape[1] <= 410:
+            return False
+        try:
+            import city_expansion_task as expansion
+            close = expansion.find_offer_close(screenshot)
+            if close is None and expansion.find_banner_button(screenshot) is None:
+                return False
+            seen = expansion.recognise(screenshot)[1]
+        except Exception as exc:
+            print(f"[EntryRecovery] Paid offer check unavailable: {exc}")
+            return False
+        if seen == expansion.Screen.BANNER:
+            print("[EntryRecovery] Event advert detected -> closing it with one ESC")
+            self.press_esc()
+            self.sleep_fn(2.0)
+            return True
+        if seen != expansion.Screen.OFFER or close is None:
+            return False
+        print(f"[EntryRecovery] Real-money offer detected -> tapping its X at {close}")
+        self.click(*close)
+        self.sleep_fn(1.5)
+        return True
+
     def handle_character_dialog(self, screenshot: Optional[np.ndarray]) -> bool:
         """Skip a character dialog; the page behind it is left to the caller."""
         button = self.find_dialog_skip(screenshot)
@@ -1587,6 +1619,11 @@ class EntryRecovery:
                 self._reset_occurrence()
                 unknown_overlay_consecutive_count = 0
                 self.sleep_fn(1.2)
+                continue
+
+            if self.handle_paid_offer(screenshot):
+                self._reset_occurrence()
+                unknown_overlay_consecutive_count = 0
                 continue
 
             # Step 2b: Check for full-screen Event Takeover Banner
@@ -1792,6 +1829,9 @@ class EntryRecovery:
             handled_exit = self.handle_exit_game_modal(screenshot)
             if handled_exit:
                 self.sleep_fn(1.2)
+                continue
+
+            if self.handle_paid_offer(screenshot):
                 continue
 
             # Priority 1c: Check for full-screen Event Takeover Banner

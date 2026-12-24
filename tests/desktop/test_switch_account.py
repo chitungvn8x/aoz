@@ -1337,3 +1337,47 @@ class TestDeviceAwareRegistrationModalGuard:
             assert adapter.supports_shake is False
 
 
+@pytest.mark.parametrize("name", ["page", "page_unlinked"])
+def test_switch_button_is_found_where_tall_phones_show_it(name):
+    """S10+ (400x844): nut xanh nam duoi vung quy dinh 29 px; khong duoc bam nut do 'Bat dau tro choi moi'."""
+    import cv2
+    from switch_account_task import LandmarkPattern
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    img = cv2.imread(os.path.join(root, "tests", "desktop", "fixtures", "account_creation", name + ".png"))
+    landmark = LandmarkPattern("btn_switch_account", os.path.join(root, "patterns", "Switch_account"))
+    found, _, spot = landmark.match(img)
+    assert found and abs(spot[0] - 200) <= 5 and abs(spot[1] - 531) <= 5
+    img[505:560] = img[500]                       # khong con nut xanh: nut do ben duoi khong duoc nhan nham
+    assert not landmark.match(img)[0]
+
+
+def test_login_form_is_read_where_tall_phones_show_it():
+    """S10+: truoc day o mat khau bi khop nham vao dong ten dang nhap."""
+    from switch_account_task import LandmarkPattern
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    fixtures = os.path.join(root, "tests", "desktop", "fixtures", "account_creation")
+    img = cv2.imread(os.path.join(fixtures, "login.png"))
+    for name, y in (("input_username", 553), ("input_password", 596), ("btn_login", 641)):
+        landmark = LandmarkPattern(name, os.path.join(root, "patterns", "Switch_account"))
+        found, _, spot = landmark.match(img)
+        assert found and abs(spot[1] - y) <= 6 and 150 < spot[0] < 300, (name, spot)
+        for other in ("register", "register_filled", "city", "page"):
+            assert not landmark.match(cv2.imread(os.path.join(fixtures, other + ".png")))[0], (name, other)
+
+
+@pytest.mark.parametrize("height", [652, 822])
+def test_phones_that_already_work_keep_their_old_tap_points(height):
+    """Note10+ (822) va LDPlayer (652): nut Dang nhap nam dung cho cu thi moi diem bam giu nguyen."""
+    from switch_account_task import LandmarkPattern
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    marks = {n: LandmarkPattern(n, os.path.join(root, "patterns", "Switch_account"))
+             for n in ("input_username", "input_password", "btn_login", "btn_switch_account")}
+    img = np.full((height, 400, 3), 60, np.uint8)
+    for mark in marks.values():
+        if mark.name != "btn_switch_account":
+            (x, y), _ = adapt_box_pixel(mark.ref_box, 400, height, anchor=get_anchor_for_frame(mark.name, mark.ref_box))
+            ph, pw = mark.pattern.shape[:2]
+            img[y:y + ph, x:x + pw] = mark.pattern
+    for mark in marks.values():
+        assert mark.match(img) == mark._match_in_box(img)
+        assert mark.match(img)[0] == (mark.name != "btn_switch_account")

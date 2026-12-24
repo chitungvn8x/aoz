@@ -59,6 +59,7 @@ class Screen(str, Enum):
     OFFER = "OFFER"
     CONQUER = "CONQUER"      # dieu kien cong chiem mot cong trinh hoang
     FEATURE = "FEATURE"      # "Da mo tinh nang moi", nut Tiep tuc
+    BANNER = "BANNER"        # quang cao su kien toan man hinh (nen video), nut "Tim hieu"; ESC la dong
     PROTECTION = "PROTECTION"  # "Thanh pho thang toi Lv.9 se mat di bao ve"
     UNKNOWN = "UNKNOWN"
 
@@ -254,7 +255,15 @@ def recognise(img: np.ndarray) -> Tuple[ScreenText, Screen]:
         corner = read_text(img, (.70, .04, 1, .20), 4)
         if classify(img, corner) == Screen.DIALOG:
             return corner, Screen.DIALOG
+    if screen == Screen.UNKNOWN and find_banner_button(img):
+        return text, Screen.BANNER
     return text, screen
+
+
+def find_banner_button(img: np.ndarray) -> Optional[Tuple[int, int]]:
+    """Nut "Tim hieu" ben phai cua quang cao su kien. Nen la video nen khong the cho no dung yen."""
+    hit = read_text(img, (.55, .62, 1, .86), 2).find("tim hieu", threshold=.75)
+    return hit.center if hit else None
 
 
 def find_rescue_icon(img: np.ndarray) -> Optional[Tuple[int, int]]:
@@ -723,6 +732,7 @@ class CityExpansionTask:
             Screen.BUILD_NEW: lambda i, t: self._esc("khong xay moi o task nay"),
             Screen.CHEST: self._on_chest,
             Screen.OFFER: self._on_offer, Screen.CONQUER: self._on_conquer,
+            Screen.BANNER: lambda i, t: self._esc("dong quang cao su kien"),
             Screen.PROTECTION: self._on_protection, Screen.FEATURE: self._on_feature,
         }
 
@@ -1033,6 +1043,8 @@ class CityExpansionTask:
                     if now is not None and (find_build_team_icon(now, .66) is not None) == want_city:
                         break
                 else:
+                    if now is not None and find_banner_button(now):
+                        self._esc("dong quang cao su kien")
                     continue
                 break
             else:

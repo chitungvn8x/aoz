@@ -198,10 +198,17 @@ class LandmarkPattern:
         "btn_login": 0.50,
     }
 
+    MOVED_BUTTON_THRESHOLD = 0.75
+    # Tall phones (S10+) draw the login form about 8% larger and lower than the adapted boxes, so the
+    # password box lands on the username row. Offsets are measured from the green login button.
+    LOGIN_FORM_SCALE = 1.08
+    LOGIN_FORM_OFFSETS = {"input_username": (20, -88), "input_password": (20, -45), "btn_login": (0, 0)}
+
     def __init__(self, name: str, base_dir: str = "patterns/Switch_account"):
         self.name = name
         self.pattern: Optional[np.ndarray] = None
         self.ref_box: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None
+        self._source_dir = base_dir
         self.threshold = self.DEFAULT_THRESHOLDS.get(name, 0.50)
 
         search_dirs = [
@@ -234,6 +241,44 @@ class LandmarkPattern:
     def is_loaded(self) -> bool:
         return self.pattern is not None
 
+    def _match_moved_login_form(self, screenshot: np.ndarray) -> Optional[Tuple[bool, float, Tuple[int, int]]]:
+        """Locate this landmark from the login button, only when the form is not at its usual place.
+
+        Phones where the login button is found in its adapted box (Note10+, LDPlayer) never get here.
+        """
+        sh, sw = screenshot.shape[:2]
+        button = self if self.name == "btn_login" else LandmarkPattern("btn_login", self._source_dir)
+        if button.pattern is None or button.ref_box is None or sw < 300:
+            return None
+        k = sw / 400.0
+        pattern = cv2.resize(button.pattern, None, fx=self.LOGIN_FORM_SCALE * k, fy=self.LOGIN_FORM_SCALE * k)
+        x1, y1 = int(0.20 * sw), int(0.55 * sh)
+        area = screenshot[y1:int(0.95 * sh), x1:int(0.80 * sw)]
+        if area.shape[0] < pattern.shape[0] or area.shape[1] < pattern.shape[1]:
+            return None
+        _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(area, pattern, cv2.TM_CCOEFF_NORMED))
+        if score < self.MOVED_BUTTON_THRESHOLD:
+            return None
+        if button._match_in_box(screenshot)[0]:
+            return None
+        # The register form has a similar green button; only the login form has the padlock row above it.
+        padlock = LandmarkPattern("input_password", self._source_dir).pattern
+        if padlock is None:
+            return None
+        icon = cv2.resize(padlock[:, :30], None, fx=self.LOGIN_FORM_SCALE * k, fy=self.LOGIN_FORM_SCALE * k)
+        by, bx = y1 + loc[1] + pattern.shape[0] // 2, x1 + loc[0] + pattern.shape[1] // 2
+        row = screenshot[max(0, by - round(70 * k)):by - round(20 * k), max(0, bx - round(145 * k)):bx - round(85 * k)]
+        if row.shape[0] < icon.shape[0] or row.shape[1] < icon.shape[1] or \
+                cv2.minMaxLoc(cv2.matchTemplate(row, icon, cv2.TM_CCOEFF_NORMED))[1] < 0.60:
+            return None
+        cx, cy = x1 + loc[0] + pattern.shape[1] // 2, y1 + loc[1] + pattern.shape[0] // 2
+        anchor = get_anchor_for_frame(button.name, button.ref_box)
+        _, usual_y = adapt_box_center(button.ref_box, actual_width=sw, actual_height=sh, anchor=anchor)
+        if abs(cy - usual_y) <= 20 * k:
+            return None
+        dx, dy = self.LOGIN_FORM_OFFSETS[self.name]
+        return True, float(score), (round(cx + dx * k), round(cy + dy * k))
+
     def match(
         self,
         screenshot: Optional[np.ndarray],
@@ -246,6 +291,18 @@ class LandmarkPattern:
         if screenshot is None or self.pattern is None:
             return False, 0.0, None
 
+        if self.name in self.LOGIN_FORM_OFFSETS and self.ref_box is not None:
+            moved = self._match_moved_login_form(screenshot)
+            if moved is not None:
+                return moved
+        return self._match_in_box(screenshot, threshold)
+
+    def _match_in_box(
+        self,
+        screenshot: np.ndarray,
+        threshold: Optional[float] = None,
+    ) -> Tuple[bool, float, Optional[Tuple[int, int]]]:
+        """Match around the adapted reference box."""
         thr = threshold if threshold is not None else self.threshold
         sh, sw = screenshot.shape[:2]
         pat_h, pat_w = self.pattern.shape[:2]
@@ -304,6 +361,16 @@ class LandmarkPattern:
                 scaled_score, scaled_loc = _match_region(search_region, scaled)
                 if scaled_score > best_score:
                     best_score, best_loc = scaled_score, scaled_loc
+        # On tall phones the account page puts this button below the adapted box (S10+: 29 px).
+        # Look down the centre column in true colour only: the red "start a new game" button
+        # right under it scores below 0.3, but would look blue with swapped channels.
+        if best_score < thr and self.name == "btn_switch_account":
+            x1, y1 = int(0.20 * sw), int(0.50 * sh)
+            column = screenshot[y1:int(0.80 * sh), x1:int(0.80 * sw)]
+            if column.shape[0] >= pat_h and column.shape[1] >= pat_w:
+                _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(column, self.pattern, cv2.TM_CCOEFF_NORMED))
+                if score >= self.MOVED_BUTTON_THRESHOLD:
+                    return True, float(score), (x1 + loc[0] + pat_w // 2, y1 + loc[1] + pat_h // 2)
         if best_score >= thr:
             if self.ref_box is not None:
                 cx, cy = adapt_box_center(self.ref_box, actual_width=sw, actual_height=sh, anchor=anchor)
