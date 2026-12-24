@@ -1,6 +1,8 @@
 """city_development_task: choi thu tren game gia lap dung bang anh that cua nguoi dung."""
 import time
+import types
 
+import numpy as np
 import pytest
 
 pytest.importorskip("winrt.windows.media.ocr")
@@ -215,3 +217,54 @@ def test_upgrade_button_under_the_rescue_banner_does_not_loop(monkeypatch, map_m
     task.run()
     assert pans[0] == (-130, 0) and game.log.count("menu>plan") <= 3, game.log
     assert any(k == cd.TargetKind.REPAIR for k, *_ in task._done)
+
+
+# -- keo ban do (anh that tu S10+ 2026-12-24, da che giao dien) ---------------
+def pair(name):
+    return frame(name + "_a"), frame(name + "_b")
+
+
+@pytest.mark.parametrize("name,dx,dy", [("pan_down", 1, -330), ("pan_up", -7, 220), ("pan_side", -217, 0)])
+def test_long_drags_are_measured(name, dx, dy):
+    shift = cd.measure_shift(*pair(name))
+    assert shift and abs(shift[0] - dx) <= 12 and abs(shift[1] - dy) <= 45
+
+
+def test_little_overlap_needs_the_expected_move():
+    a, b = pair("pan_sea")
+    assert cd.measure_shift(a, b, (-210, 0)) is None           # khong nhan bua khi nguoc huong
+    near = cd.measure_shift(a, b, (210, 0))
+    assert near and abs(near[0] - 213) <= 12
+    assert cd.measure_shift(pair("pan_side")[0], pair("pan_up")[1]) is None
+    assert cd.measure_shift(a, np.zeros_like(a), (210, 0)) is None
+
+
+def test_map_coordinates_survive_a_drag():
+    t = cd.Target(K.PLOT, 150, 250, .9)
+    task = cd.CityDevelopmentTask(None)
+    before = task._world(t.x, t.y)
+    moved = cd.moved_target(t, 0, 260, 844, 400)
+    task._pos = (0.0, -260.0)
+    after = task._world(moved.x, moved.y)
+    assert moved.y - t.y > 200 and abs(before[0] - after[0]) < 2 and abs(before[1] - after[1]) < 2
+    task._done.append((t.kind, *before))
+    assert task._is_done(moved)
+
+
+def test_drag_follows_the_ground_and_stays_on_screen():
+    for dx, dy, start in ((200, 0, (332, 397)), (-200, 0, (112, 397)), (0, 300, (220, 625)), (0, -300, (220, 338))):
+        x, y = cd.drag_end(start, dx, dy, 844, 400)
+        assert 0 < x < 400 and 120 < y < 690
+        assert (start[0] - x) * dx + (start[1] - y) * dy > 0
+        finger = cd.to_map([start], 844, 400)[0] - cd.to_map([(x, y)], 844, 400)[0]
+        assert abs(1.8 * abs(finger).max() - 66 - max(abs(dx), abs(dy))) < 6
+
+
+def test_picture_taken_after_a_drag_is_used_once(monkeypatch):
+    a, b = pair("pan_side")
+    shots, drags = [b, a], []
+    phone = types.SimpleNamespace(capture=lambda: shots.pop(0), swipe=lambda *args: drags.append(args))
+    task = cd.CityDevelopmentTask(phone, sleep_fn=lambda s: None)
+    task._track(a)
+    assert task._pan(200, 0, 0) is not None and len(drags) == 1 and abs(task._pos[0] - 217) <= 12
+    assert task._next_frame() is b and task._next_frame() is a and not shots

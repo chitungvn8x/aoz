@@ -721,6 +721,9 @@ class CityExpansionTask:
             self._recovery().press_esc()
         self._wait(self.config.settle_s)
 
+    def _next_frame(self) -> Optional[np.ndarray]:
+        return self.adapter.capture()
+
     def _wait(self, seconds: float) -> None:
         if self._cancelled:
             raise _Stop(CityExpansionResult.CANCELLED, "Nguoi dung dung task")
@@ -795,7 +798,7 @@ class CityExpansionTask:
             self._wait(0)
             if time.time() > deadline:
                 raise _Stop(CityExpansionResult.TIME_LIMIT, "Het thoi gian toi da cua task")
-            img = self.adapter.capture()
+            img = self._next_frame()
             if img is None or getattr(img, "size", 0) == 0:
                 misses += 1
                 if misses >= 5:

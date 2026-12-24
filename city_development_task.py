@@ -53,6 +53,9 @@ def _template(name: str) -> np.ndarray:
 
 
 _GROUND_SIZE = (520, 700)
+# Do tren S10+ (2026-12-24), keo 0.3 giay: ban do di = 1.8 x quang ngon tay - 66 (toa do to_map), va dung han
+# truoc khi anh ke tiep chup xong.
+PAN_MS, PAN_SETTLE_S, PAN_GAIN, PAN_SLACK = 300, .25, 1.8, 66
 
 
 def _ground_matrix(h: int) -> np.ndarray:
@@ -129,62 +132,122 @@ def is_tappable(x: float, y: float, w: int, h: int) -> bool:
     return not (y > .79 * h and x > .80 * w)
 
 
-def find_targets(img: np.ndarray, reachable: bool = True) -> List[Target]:
+def scan_marks(img: np.ndarray) -> List[Tuple[TargetKind, List[Tuple[int, int, float]]]]:
+    """Moi dau hieu muc tieu trong anh, diem cao truoc (phan ton thoi gian cua find_targets)."""
+    marks = []
+    for kind, name, threshold in ((TargetKind.REPAIR, "icon_repair", .64), (TargetKind.CLEAR, "icon_clear", .62),
+                                  (TargetKind.PLOT, "", 0)):
+        found = _find_plots(img) if kind == TargetKind.PLOT else _peaks(img, name, threshold, (1.0, .92))
+        marks.append((kind, [p for p in sorted(found, key=lambda p: -p[2])
+                             if kind != TargetKind.PLOT or not _is_flat_or_dark(img, p[0], p[1])]))
+    return marks
+
+
+def find_targets(img: np.ndarray, reachable: bool = True, marks=None) -> List[Target]:
     """Muc tieu bam duoc trong khung nhin (tu sua, chiem dat, o trong); reachable=False: chi nhung cai o ria."""
     h, w = img.shape[:2]
     raw: List[Target] = []
-    for kind, names, threshold, scales in (
-            (TargetKind.REPAIR, ("icon_repair",), .64, (1.0, .92)),
-            (TargetKind.CLEAR, ("icon_clear",), .62, (1.0, .92)),
-            (TargetKind.PLOT, (), 0, ())):
-        found = _find_plots(img) if kind == TargetKind.PLOT else (
-            p for n in names for p in _peaks(img, n, threshold, scales))
-        hits = sorted(found, key=lambda p: -p[2])
+    for kind, hits in scan_marks(img) if marks is None else marks:
         for x, y, score in hits:
-            if kind == TargetKind.PLOT and _is_flat_or_dark(img, x, y):
-                continue
             if is_tappable(x, y, w, h) == reachable and y < .88 * h and all(abs(x - t.x) > 20 or abs(y - t.y) > 16 for t in raw):
                 raw.append(Target(kind, x, y, round(score, 2)))
     order = list(TargetKind)
     return sorted(raw, key=lambda t: (order.index(t.kind), t.y, t.x))
 
 
-def measure_shift(before: np.ndarray, after: np.ndarray, threshold: float = .60) -> Optional[Tuple[int, int]]:
-    """Noi dung ban do dich bao nhieu pixel giua hai anh; None neu khong nhan ra cung mot cho.
+def _is_map(x: float, y: float) -> bool:
+    """Cho (ty le) chi co ban do: bieu tuong co dinh lot vao se keo ket qua do ve (0, 0)."""
+    if y < .39:
+        return .14 < y and .22 < x < .50
+    if y < .52:
+        return .08 < x < (.98 if y > .42 else .86)
+    if y < .77:
+        return .30 < x < .98
+    return y < .88 and .62 < x < .80
 
-    Camera nhin nghieng nen vat o duoi to hon vat o tren: thu vai ti le, roi lay nhom o dong y voi nhau.
+
+_MAP_MASKS: Dict[Tuple[int, int], np.ndarray] = {}
+
+
+def _map_mask(h: int, w: int) -> np.ndarray:
+    if (h, w) not in _MAP_MASKS:
+        small = np.array([[255 * _is_map((x + .5) / 100, (y + .5) / 200) for x in range(100)] for y in range(200)], np.uint8)
+        _MAP_MASKS[(h, w)] = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+    return _MAP_MASKS[(h, w)]
+
+
+def _warp(points, matrix: np.ndarray) -> np.ndarray:
+    return cv2.perspectiveTransform(np.asarray(points, np.float32).reshape(1, -1, 2), matrix)[0]
+
+
+def _center(h: int, w: int) -> Tuple[float, float]:
+    return .5 * w, .47 * h
+
+
+def to_map(points, h: int, w: int) -> np.ndarray:
+    """Diem tren man hinh -> toa do ban do: moi cho cung ti le, don vi la pixel o giua man hinh."""
+    matrix, (cx, cy) = _ground_matrix(h), _center(h, w)
+    a, b, c = _warp([(cx, cy), (cx + 1, cy), (cx, cy + 1)], matrix)
+    return _warp(points, matrix) / (b[0] - a[0], c[1] - a[1])
+
+
+def from_map(points, h: int, w: int) -> np.ndarray:
+    matrix, (cx, cy) = _ground_matrix(h), _center(h, w)
+    a, b, c = _warp([(cx, cy), (cx + 1, cy), (cx, cy + 1)], matrix)
+    return _warp(np.asarray(points, float) * (b[0] - a[0], c[1] - a[1]), np.linalg.inv(matrix))
+
+
+def moved_target(t: Target, dx: float, dy: float, h: int, w: int) -> Target:
+    """Muc tieu nam o dau tren man hinh sau khi ban do dich (dx, dy)."""
+    x, y = from_map(to_map([(t.x, t.y)], h, w) + (dx, dy), h, w)[0]
+    return Target(t.kind, round(float(x)), round(float(y)), t.score)
+
+
+def measure_shift(before: np.ndarray, after: np.ndarray,
+                  expect: Optional[Tuple[float, float]] = None) -> Optional[Tuple[int, int]]:
+    """Ban do dich bao nhieu giua hai anh (toa do cua to_map); None neu khong nhan ra cung mot cho.
+
+    Camera nhin nghieng nen vat o duoi dich nhieu hon vat o tren: so cac diem dac trung tren mat dat nhin thang,
+    o do moi diem dich nhu nhau. expect: do dich du kien, giup nhan ket qua khi hai anh chi con it cho chung.
     """
-    a, b = (cv2.cvtColor(i, cv2.COLOR_BGR2GRAY) for i in (before, after))
-    h, w = a.shape
-    top, bottom, left, right = int(.13 * h), int(.86 * h), int(.02 * w), int(.98 * w)
-    area = b[top:bottom, left:right]
-    size = int(.14 * w)
-    votes = []
-    for fy in (.16, .24, .32, .40, .48, .64, .71):
-        for fx in (.20, .34, .48, .60, .72):
-            y, x = int(fy * h), int(fx * w)
-            if not is_tappable(x + size / 2, y + size / 2, w, h):
-                continue
-            patch = a[y:y + size, x:x + size]
-            if patch.std() < 14:                           # vung suong den, khong co chi tiet
-                continue
-            best = (0.0, 0, 0)
-            for scale in (1.0, .92, 1.08):
-                p = patch if scale == 1.0 else cv2.resize(patch, None, fx=scale, fy=scale)
-                _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(area, p, cv2.TM_CCOEFF_NORMED))
-                if score > best[0]:
-                    half = p.shape[0] / 2
-                    best = (score, left + loc[0] + half - x - size / 2, top + loc[1] + half - y - size / 2)
-            if best[0] >= threshold:
-                votes.append(best[1:])
-    group: List[Tuple[float, float]] = []
-    for v in votes:
-        near = [u for u in votes if abs(u[0] - v[0]) <= 18 and abs(u[1] - v[1]) <= 18]
-        if len(near) > len(group):
-            group = near
-    if len(group) < 3:
+    h, w = before.shape[:2]
+    orb = cv2.ORB_create(1500, fastThreshold=8)
+    (ka, da), (kb, db) = (orb.detectAndCompute(cv2.cvtColor(i, cv2.COLOR_BGR2GRAY), _map_mask(h, w)) for i in (before, after))
+    if da is None or db is None or len(da) < 8 or len(db) < 8:
         return None
-    return round(float(np.median([g[0] for g in group]))), round(float(np.median([g[1] for g in group])))
+    pairs = [p[0] for p in cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(da, db, k=2)
+             if len(p) == 2 and p[0].distance < .8 * p[1].distance]
+    pairs = sorted(pairs, key=lambda m: m.distance)[:400]
+    if len(pairs) < 4:
+        return None
+    moves = to_map([kb[m.trainIdx].pt for m in pairs], h, w) - to_map([ka[m.queryIdx].pt for m in pairs], h, w)
+    near = np.abs(moves[:, None] - moves[None]).max(2) < 8
+    votes = near.sum(1)
+
+    def move(i: int) -> Tuple[int, int]:
+        x, y = np.median(moves[near[i]], axis=0)
+        return round(float(x)), round(float(y))
+
+    best = int(votes.argmax())                            # hai anh khong lien quan: nhieu nhat 4 phieu trong anh that
+    if votes[best] >= 9 and votes[best] >= .15 * len(pairs):
+        return move(best)
+    if expect is not None:
+        reach = .3 * (abs(expect[0]) + abs(expect[1])) + 10
+        for i in np.argsort(-votes, kind="stable"):
+            if votes[i] < 3:
+                break
+            shift = move(int(i))
+            if abs(shift[0] - expect[0]) < reach and abs(shift[1] - expect[1]) < reach:
+                return shift
+    return None
+
+
+def drag_end(start: Tuple[float, float], dx: float, dy: float, h: int, w: int) -> Tuple[int, int]:
+    """Diem tha tay de khung nhin dich (dx, dy) o giua man hinh: mat dat duoi ngon tay di theo ngon tay."""
+    move = np.array([-dx, -dy], float)
+    length = max(1.0, float(np.hypot(*move)))
+    x, y = from_map(to_map([start], h, w) + move / length * (length + PAN_SLACK) / PAN_GAIN, h, w)[0]
+    return round(min(max(float(x), .06 * w), .94 * w)), round(min(max(float(y), .16 * h), .80 * h))
 
 
 _MENU_LABELS = ("chi tiet", "bo nhiem", "si quan", "ky nang", "chieu mo", "nghien cuu", "thu thap", "trang tri",
@@ -241,7 +304,7 @@ class CityDevelopmentConfig:
 class CityDevelopmentTask(CityExpansionTask):
     """Dung chung vong lap, nhan dien va cac chot an toan cua CityExpansionTask."""
 
-    CELL = (200, 240)            # buoc quet, tinh bang pixel ban do o be ngang 400
+    CELL = (200, 300)            # buoc quet, tinh bang pixel ban do o be ngang 400
     _MENU_OFFSETS = {
         TargetKind.REPAIR: ((-4, 52), (2, 66), (-12, 40), (0, 80)),
         TargetKind.PLOT: ((0, 0), (0, -8), (6, 6), (-8, 4)),
@@ -260,6 +323,9 @@ class CityDevelopmentTask(CityExpansionTask):
         self._event_visited = False
         self._pos = (0.0, 0.0)                        # goc khung nhin tren ban do
         self._ref: Optional[np.ndarray] = None
+        self._size = (844, 400)                       # cao, ngang cua anh
+        self._fresh: Optional[np.ndarray] = None      # anh vua chup sau khi keo, vong lap dung luon
+        self._marks: Tuple[Optional[np.ndarray], Any] = (None, None)
         self._done: List[Tuple[TargetKind, float, float]] = []
         self._visited: Set[Tuple[int, int]] = set()
         self._frontier: Set[Tuple[int, int]] = {(0, 0)}
@@ -407,8 +473,18 @@ class CityDevelopmentTask(CityExpansionTask):
         self._esc("task nay khong dung tang toc")
 
     # -- ban do ---------------------------------------------------------------
+    def _next_frame(self) -> Optional[np.ndarray]:
+        fresh, self._fresh = self._fresh, None
+        return fresh if fresh is not None else super()._next_frame()
+
+    def _targets(self, img: np.ndarray, reachable: bool = True) -> List[Target]:
+        if self._marks[0] is not img:
+            self._marks = (img, scan_marks(img))
+        return find_targets(img, reachable, self._marks[1])
+
     def _world(self, x: float, y: float) -> Tuple[float, float]:
-        return self._pos[0] + x, self._pos[1] + y
+        mx, my = to_map([(x, y)], *self._size)[0]
+        return self._pos[0] + float(mx), self._pos[1] + float(my)
 
     def _finish_target(self, why: str) -> None:
         if self._target is None:
@@ -432,14 +508,14 @@ class CityDevelopmentTask(CityExpansionTask):
 
     def _track(self, img: np.ndarray) -> None:
         """Camera co the bi game dua di (mo cong trinh, danh xong): do lai vi tri."""
-        if self._ref is not None:
+        if self._ref is not None and self._ref is not img:
             shift = measure_shift(self._ref, img)
             if shift and (abs(shift[0]) > 3 or abs(shift[1]) > 3):
                 self._pos = (self._pos[0] - shift[0], self._pos[1] - shift[1])
                 if self._target is not None:
-                    t = self._target
-                    self._target = Target(t.kind, t.x + shift[0], t.y + shift[1], t.score)
+                    self._target = moved_target(self._target, *shift, *self._size)
         self._ref = img
+        self._size = img.shape[:2]
 
     def _on_city(self, img, text) -> None:
         self._still_esc = 0
@@ -458,7 +534,7 @@ class CityDevelopmentTask(CityExpansionTask):
         self._track(img)
         if self._target is not None and self._work_on_target(img):
             return
-        targets = [t for t in find_targets(img) if self._wanted(t)]
+        targets = [t for t in self._targets(img) if self._wanted(t)]
         if targets:
             self._target, self._phase, self._tries = targets[0], "OPEN", 0
             self._won = self._built_here = False
@@ -487,7 +563,7 @@ class CityDevelopmentTask(CityExpansionTask):
             return False
         if self._phase == "OPEN":
             if t.kind == TargetKind.REPAIR and self._tries:
-                if not any(o.kind == t.kind and abs(o.x - t.x) < 16 and abs(o.y - t.y) < 16 for o in find_targets(img)):
+                if not any(o.kind == t.kind and abs(o.x - t.x) < 16 and abs(o.y - t.y) < 16 for o in self._targets(img)):
                     self.stats["repaired"] += 1
                     self._phase, self._tries = "MENU", 0
             if self._phase == "OPEN":
@@ -512,8 +588,7 @@ class CityDevelopmentTask(CityExpansionTask):
             self._menu_moved = True
             old = self._pos
             if self._pan(-130, 0, 0) is not None:    # keo ban do de cong trinh ra khoi bang ben trai
-                self._target = t = Target(t.kind, round(t.x + old[0] - self._pos[0]),
-                                          round(t.y + old[1] - self._pos[1]), t.score)
+                self._target = moved_target(t, old[0] - self._pos[0], old[1] - self._pos[1], h, w)
                 self._tries = 0
                 return True
         menu = self._upgrade_menu(img)
@@ -543,7 +618,7 @@ class CityDevelopmentTask(CityExpansionTask):
             self.stats["views"] += 1
             if land_ratio(img) >= .40:
                 self._frontier |= {(here[0] + dx, here[1] + dy) for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1))}
-            for t in find_targets(img, reachable=False):
+            for t in self._targets(img, reachable=False):
                 spot = self._world(t.x, t.y)
                 if self._wanted(t) and all(abs(spot[0] - q[0]) > 40 or abs(spot[1] - q[1]) > 40 for q in self._hinted):
                     self._hinted.append(spot)
@@ -576,7 +651,7 @@ class CityDevelopmentTask(CityExpansionTask):
         """Keo ban do de khung nhin dich (dx, dy). None neu ban do khong nhuc nhich."""
         before = self._ref
         h, w = before.shape[:2]
-        dx, dy = max(-200, min(200, dx)), max(-240, min(240, dy))
+        dx, dy = max(-self.CELL[0], min(self.CELL[0], dx)), max(-self.CELL[1], min(self.CELL[1], dy))
         for nudge in (0, 34):                        # diem dau trung bieu tuong thi game nuot thao tac keo
             if dx:
                 x0, y0 = (.83 * w if dx > 0 else .28 * w), .47 * h + nudge
@@ -585,10 +660,11 @@ class CityDevelopmentTask(CityExpansionTask):
             self._log("PAN", f"({dx:.0f},{dy:.0f}) tu ({x0:.0f},{y0:.0f})")
             if self.config.dry_run:
                 return None
-            self.adapter.swipe(round(x0), round(y0), round(x0 - dx), round(y0 - dy), 700)
-            self._wait(self.config.settle_s)
+            self.adapter.swipe(round(x0), round(y0), *drag_end((x0, y0), dx, dy, h, w), PAN_MS)
+            self._wait(PAN_SETTLE_S)
             after = self.adapter.capture()
-            shift = measure_shift(before, after) if after is not None else None
+            self._fresh = after
+            shift = measure_shift(before, after, (-dx, -dy)) if after is not None else None
             if shift is None:
                 self._log("PAN", "khong do duoc do dich")
                 self._pos = (self._pos[0] + dx, self._pos[1] + dy)
