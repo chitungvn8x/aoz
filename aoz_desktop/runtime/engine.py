@@ -18,6 +18,7 @@ import threading
 from typing import Dict, List, Optional, Any, Callable, Tuple
 from PyQt6.QtCore import pyqtSignal, QObject
 
+import wifi_devices
 from aoz_desktop.core.models import Profile, FarmAccount, SavedScript
 from aoz_desktop.core.task_adapter import UnifiedTaskAdapter, TaskExecutionResult
 from aoz_desktop.core.storage import EncryptedLocalStorage
@@ -2028,6 +2029,10 @@ class ExecutionEngine(QObject):
     def _online_serials(self) -> set:
         from aoz_desktop.services.device_discovery_service import DeviceDiscoveryService
         discovery = DeviceDiscoveryService()
+        adb = discovery._get_adb()
+        if adb and wifi_devices.saved():
+            wanted = {str(p.device_id).strip() for p in self.profile_service.list_profiles() if p.device_id}
+            wifi_devices.reconnect_missing(adb, wanted)      # adb forgets wifi phones when the PC restarts
         return {serial for port in (5037, 5038)
                 for serial, state in discovery._get_all_adb_states(port=port).items() if state == "device"}
 

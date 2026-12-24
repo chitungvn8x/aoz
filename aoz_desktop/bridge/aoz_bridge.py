@@ -48,6 +48,7 @@ from aoz_desktop.core.models import Profile, FarmAccount, SavedScript, ScriptTas
 from aoz_desktop.services.profile_service import ProfileService
 from aoz_desktop.services.script_service import ScriptService
 from aoz_desktop.core.task_registry import TaskRegistry
+import wifi_devices
 from aoz_desktop.services.device_discovery_service import DeviceDiscoveryService
 from aoz_desktop.services.device_factory import DeviceAdapterFactory
 
@@ -917,6 +918,7 @@ class ProfileBridge(QObject):
     profilesChanged = Signal()
     devicesChanged = Signal()
     cloneFinished = Signal(str)
+    wifiFinished = Signal(str)
     cloneProgress = Signal(int, str)
 
     def __init__(
@@ -2460,6 +2462,71 @@ class ProfileBridge(QObject):
         except Exception as e:
             logger.error("resetAccountTaskOverride error: %s", e)
             return json.dumps({"success": False, "status": "ERROR", "error": str(e)}, ensure_ascii=False)
+
+    # -- phones over wifi ------------------------------------------------------
+    @Slot(str, result=str)
+    def wifiAction(self, request_json: str) -> str:
+        """Run one wifi action in the background; the answer arrives through wifiFinished."""
+        try:
+            request = json.loads(request_json or "{}")
+            action = str(request.get("action", ""))
+            if action not in ("list", "usb", "connect", "pair", "reconnect", "forget", "find"):
+                raise ValueError(f"Unknown wifi action {action!r}")
+        except Exception as e:
+            return json.dumps({"started": False, "error": str(e)}, ensure_ascii=False)
+        if getattr(self, "_wifi_busy", False):
+            return json.dumps({"started": False, "error": "Đang làm việc trước đó, đợi một chút."}, ensure_ascii=False)
+        serial = str(request.get("serial", "")).strip()
+        if action in ("usb", "forget") and self._phone_is_running(serial):
+            return json.dumps({"started": False, "error": "Bot đang chạy trên máy này. Bấm Dừng trước rồi thử lại."},
+                              ensure_ascii=False)
+        self._wifi_busy = True
+        threading.Thread(target=self._run_wifi_action, args=(action, serial, request), daemon=True).start()
+        return json.dumps({"started": True})
+
+    def _phone_is_running(self, serial: str) -> bool:
+        return any(str(p.device_id or "").strip() == serial and self.engine and self.engine.is_profile_running(p.id)
+                   for p in self.profile_service.list_profiles())
+
+    def _run_wifi_action(self, action: str, serial: str, request: Dict[str, Any]) -> None:
+        answer: Dict[str, Any] = {"action": action, "success": True, "message": ""}
+        try:
+            adb = self.discovery_service._get_adb()
+            if not adb:
+                raise wifi_devices.WifiError("Không tìm thấy chương trình adb.exe trên máy tính.")
+            address = str(request.get("address", ""))
+            if action == "usb":
+                answer.update(wifi_devices.enable_from_usb(adb, serial))
+                answer["message"] = "Đã chuyển sang wifi. Giờ có thể rút cáp."
+            elif action == "connect":
+                answer.update(wifi_devices.connect(adb, address, expect=serial))
+                answer["message"] = "Đã kết nối qua wifi."
+            elif action == "pair":
+                wifi_devices.pair(adb, address, str(request.get("code", "")))
+                answer["message"] = "Đã ghép nối. Giờ nhập địa chỉ và cổng ở mục Kết nối."
+            elif action == "reconnect":
+                back = wifi_devices.reconnect_missing(adb, {serial} if serial else None)
+                answer["message"] = f"Đã nối lại {len(back)} máy." if back else ""
+                if serial and not back:
+                    raise wifi_devices.WifiError("Chưa nối lại được. Kiểm tra điện thoại đang bật và cùng mạng wifi; "
+                                                 "nếu điện thoại vừa khởi động lại thì cắm cáp để bật lại wifi.")
+            elif action == "forget":
+                gone = wifi_devices.forget(serial)
+                if gone:
+                    for port in wifi_devices.PORTS:
+                        wifi_devices._adb(adb, port, "disconnect", gone)
+                answer["message"] = "Đã quên địa chỉ wifi của máy này."
+            elif action == "find":
+                answer["found"] = wifi_devices.find_in_network(adb)
+            answer.update(wifi_devices.overview(adb))
+        except (wifi_devices.WifiError, ValueError) as e:
+            answer.update(success=False, message=str(e))
+        except Exception as e:
+            logger.exception("wifiAction %s failed", action)
+            answer.update(success=False, message=f"Lỗi: {e}")
+        finally:
+            self._wifi_busy = False
+        self.wifiFinished.emit(json.dumps(answer, ensure_ascii=False))
 
     @Slot(result=str)
     def scanDevices(self) -> str:

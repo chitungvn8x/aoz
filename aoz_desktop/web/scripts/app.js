@@ -353,6 +353,9 @@ window.AOZApp = {
       });
     }
 
+    if (this.bridges.profile_bridge && this.bridges.profile_bridge.wifiFinished) {
+      this.bridges.profile_bridge.wifiFinished.connect((json) => this.onWifiFinished(json));
+    }
     if (this.bridges.profile_bridge && this.bridges.profile_bridge.cloneFinished) {
       this.bridges.profile_bridge.cloneFinished.connect((resJson) => {
         console.log('[AOZApp] Signal: cloneFinished', resJson);
@@ -2456,6 +2459,80 @@ window.AOZApp = {
   openScanDevicesModal: function() {
     if (typeof openModal === 'function') openModal('modal-scan-devices');
     this.scanDevices();
+  },
+
+  // ---- Điện thoại qua wifi ----
+  openWifiModal: function() {
+    if (typeof openModal === 'function') openModal('modal-wifi');
+    document.getElementById('wifi-found').innerHTML = '';
+    this.wifiAction('list');
+  },
+
+  wifiAction: function(action, extra) {
+    const bridge = this.bridges.profile_bridge;
+    if (!bridge || typeof bridge.wifiAction !== 'function') return;
+    const doing = { list: 'Đang xem các máy...', usb: 'Đang bật wifi trên điện thoại, đừng rút cáp...', connect: 'Đang kết nối...',
+      pair: 'Đang ghép nối...', reconnect: 'Đang nối lại...', forget: 'Đang xóa địa chỉ...', find: 'Đang tìm trong mạng, khoảng 10 giây...' };
+    this.setWifiStatus(doing[action] || '', '', true);
+    bridge.wifiAction(JSON.stringify(Object.assign({ action }, extra || {})), (json) => {
+      const res = JSON.parse(json);
+      if (!res.started) this.setWifiStatus(res.error, 'error', false);
+    });
+  },
+
+  setWifiStatus: function(text, kind, busy) {
+    const el = document.getElementById('wifi-status');
+    if (el) {
+      el.innerText = text || '';
+      el.style.color = kind === 'error' ? 'var(--color-danger, #ef4444)' : (kind === 'ok' ? 'var(--color-success, #22c55e)' : 'var(--text-secondary)');
+    }
+    document.querySelectorAll('#modal-wifi .wifi-btn').forEach(b => { b.disabled = busy; });
+  },
+
+  wifiConnectTyped: function() {
+    this.wifiAction('connect', { address: document.getElementById('wifi-address').value });
+  },
+
+  wifiPair: function() {
+    this.wifiAction('pair', { address: document.getElementById('wifi-pair-address').value,
+      code: document.getElementById('wifi-pair-code').value });
+  },
+
+  wifiPhoneName: function(serial, fallback) {
+    const p = (this.profiles || []).find(x => (x.device_id || '') === serial);
+    return p ? p.name : (fallback || 'Chưa có Profile');
+  },
+
+  onWifiFinished: function(json) {
+    const res = JSON.parse(json);
+    const esc = (v) => this.escapeHtml(v || '');
+    const row = (title, detail, buttons) => `<div class="card-elevated wifi-item"><div><strong>${title}</strong><div class="wifi-note">${detail}</div></div><div class="wifi-actions">${buttons}</div></div>`;
+    const button = (label, action, data) => `<button class="btn btn-secondary btn-sm wifi-btn" data-wifi="${action}" data-serial="${esc(data.serial)}" data-address="${esc(data.address)}">${label}</button>`;
+    const empty = (text) => `<div class="wifi-note">${text}</div>`;
+    if (res.wifi) {
+      document.getElementById('wifi-saved').innerHTML = res.wifi.map(d => row(
+        `${esc(this.wifiPhoneName(d.serial, d.model))} ${d.online ? '<span class="badge badge-success">Đang nối wifi</span>' : '<span class="badge badge-neutral">Chưa nối</span>'}`,
+        `${esc(d.address)} · ${esc(d.serial)}${d.on_usb ? ' · đang cắm cáp, app dùng cáp' : ''}`,
+        (d.online ? '' : button('Nối lại', 'reconnect', d)) + button('Quên', 'forget', d))).join('') || empty('Chưa có máy nào nối qua wifi.');
+    }
+    if (res.usb) {
+      const linked = new Set((res.wifi || []).filter(d => d.online).map(d => d.serial));
+      document.getElementById('wifi-usb').innerHTML = res.usb.map(d => row(
+        esc(this.wifiPhoneName(d.serial)), esc(d.serial) + (d.state === 'device' ? '' : ' · chưa cho phép gỡ lỗi trên điện thoại'),
+        d.state !== 'device' ? '' : (linked.has(d.serial) ? '<span class="badge badge-success">Đã sẵn sàng, rút cáp được</span>' : button('Chuyển sang wifi', 'usb', d)))).join('') || empty('Không có điện thoại nào đang cắm cáp.');
+    }
+    if (res.found) {
+      document.getElementById('wifi-found').innerHTML = res.found.map(d => row(
+        esc(d.address), d.serial ? `${esc(this.wifiPhoneName(d.serial))} · ${esc(d.serial)}` : 'Có thể là điện thoại đã bật gỡ lỗi',
+        button('Kết nối', 'connect', d))).join('') || empty('Không thấy máy nào. Hãy bật Gỡ lỗi không dây trên điện thoại, hoặc cắm cáp một lần.');
+    }
+    this.setWifiStatus(res.message, res.success ? 'ok' : 'error', false);
+    document.querySelectorAll('#modal-wifi [data-wifi]').forEach(b => {
+      b.onclick = () => this.wifiAction(b.dataset.wifi, { serial: b.dataset.serial, address: b.dataset.address });
+    });
+    if (res.success && res.action !== 'list' && res.action !== 'find' && res.action !== 'pair' && typeof this.refreshAllDeviceStatus === 'function') {
+      this.refreshAllDeviceStatus();
+    }
   },
 
   scanDevices: function() {

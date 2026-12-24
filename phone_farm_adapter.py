@@ -5,12 +5,14 @@ chup lossless PNG, chuan hoa ve width=400 va map nguoc toa do truoc khi click.
 """
 
 import os
+import re
 import time
 import subprocess
 from typing import Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+import wifi_devices
 from device_adapter import DeviceAdapter
 
 try:  # Timing instrumentation (measurement only); no-op if unavailable.
@@ -56,6 +58,7 @@ class PhoneFarmAdapter(DeviceAdapter):
 
     # Cache port theo serial giua cac instance
     _PORT_CACHE: dict = {}
+    _TRANSPORT_CACHE: dict = {}
 
     UI_MATCH_THRESHOLDS = dict(
         DeviceAdapter.UI_MATCH_THRESHOLDS,
@@ -104,6 +107,8 @@ class PhoneFarmAdapter(DeviceAdapter):
         self.target_width = int(target_width)
 
         self.active_port: Optional[int] = self._PORT_CACHE.get(self.serial)
+        # Ten adb dang goi may nay: chinh la serial khi cam cap, "ip:port" khi noi wifi.
+        self.transport: str = self._TRANSPORT_CACHE.get(self.serial, self.serial)
         self.raw_width: Optional[int] = None
         self.raw_height: Optional[int] = None
         self.scale: float = 1.0
@@ -138,6 +143,17 @@ class PhoneFarmAdapter(DeviceAdapter):
         ports_to_try = [cached] + [p for p in self.ports if p != cached] if cached else self.ports
 
         print(f"[PhoneFarmAdapter] Dang tim kiem thiet bi {self.serial} tren cac port {ports_to_try}...")
+        port = self._find_transport(ports_to_try)
+        if port is None and wifi_devices.reconnect(self.adb_path, self.serial):
+            port = self._find_transport(self.ports)
+        if port is not None:
+            return port
+
+        raise ConnectionError(
+            f"Khong tim thay thiet bi {self.serial} tren bat ky port nao trong {self.ports}."
+        )
+
+    def _find_transport(self, ports_to_try) -> Optional[int]:
         for port in ports_to_try:
             if port is None:
                 continue
@@ -149,19 +165,21 @@ class PhoneFarmAdapter(DeviceAdapter):
                     timeout=4,
                 )
                 if res.returncode == 0:
-                    for line in res.stdout.splitlines():
-                        parts = line.strip().split()
-                        if len(parts) >= 2 and parts[0] == self.serial and parts[1] == "device":
-                            print(f"[PhoneFarmAdapter] [OK] Tim thay {self.serial} tren port {port} (status: device).")
-                            self.active_port = port
-                            self._PORT_CACHE[self.serial] = port
-                            return port
+                    rows = [line.strip().split() for line in res.stdout.splitlines()]
+                    states, names = wifi_devices.canonical({r[0]: r[1] for r in rows if len(r) == 2})
+                    if states.get(self.serial) == "device":
+                        name = names[self.serial]
+                        if not wifi_devices.matches(self.adb_path, port, name, self.serial):
+                            print(f"[PhoneFarmAdapter] {name} khong phai may {self.serial}: bo qua.")
+                            continue
+                        print(f"[PhoneFarmAdapter] [OK] Tim thay {self.serial} tren port {port} (status: device, {name}).")
+                        self.active_port, self.transport = port, name
+                        self._PORT_CACHE[self.serial] = port
+                        self._TRANSPORT_CACHE[self.serial] = name
+                        return port
             except Exception as e:
                 print(f"[PhoneFarmAdapter] Loi kiem tra port {port}: {e}")
-
-        raise ConnectionError(
-            f"Khong tim thay thiet bi {self.serial} tren bat ky port nao trong {self.ports}."
-        )
+        return None
 
     def _ensure_connected(self) -> int:
         """Dam bao active_port hop le va thiet bi san sang."""
@@ -173,7 +191,7 @@ class PhoneFarmAdapter(DeviceAdapter):
         """Thuc thi lenh adb voi co che rediscover port neu thiet bi bi ngat ket noi."""
         self.check_cancelled()
         port = self._ensure_connected()
-        full_cmd = [self.adb_path, "-P", str(port), "-s", self.serial] + cmd_args
+        full_cmd = [self.adb_path, "-P", str(port), "-s", self.transport] + cmd_args
 
         _t0 = time.perf_counter()
         try:
@@ -191,7 +209,7 @@ class PhoneFarmAdapter(DeviceAdapter):
 
         # Kiem tra neu loi device not found
         stderr_text = res.stderr.decode("utf-8", errors="ignore")
-        if res.returncode != 0 and ("device not found" in stderr_text.lower() or "device offline" in stderr_text.lower()):
+        if res.returncode != 0 and re.search(r"device ('[^']*' )?not found|device offline", stderr_text.lower()):
             if retry_on_disconnect:
                 print(f"[PhoneFarmAdapter] Thiet bi mat ket noi tren port {port}. Dang rediscover port...")
                 self._PORT_CACHE.pop(self.serial, None)

@@ -2380,3 +2380,16 @@
   position: relative;
   z-index: 30;
 }
+
+/* Điện thoại qua wifi */
+#modal-wifi .wifi-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; }
+#modal-wifi .wifi-list { display: flex; flex-direction: column; gap: 8px; }
+#modal-wifi .wifi-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; font-size: 13px; }
+#modal-wifi .wifi-actions { display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
+#modal-wifi .wifi-note { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; line-height: 1.5; overflow-wrap: anywhere; }
+#modal-wifi .wifi-row { display: flex; gap: 8px; margin-top: 10px; }
+#modal-wifi .wifi-row .form-control { flex: 1; min-width: 0; }
+#modal-wifi details { margin-top: 12px; font-size: 12px; }
+#modal-wifi summary { cursor: pointer; color: var(--text-secondary); }
+#modal-wifi input { background: var(--bg-app); color: var(--text-main); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 7px 10px; font: inherit; font-size: 12.5px; }
+#modal-wifi input:focus { outline: 2px solid var(--border-focus); outline-offset: 0; }

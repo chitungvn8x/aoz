@@ -11,8 +11,10 @@ import re
 import subprocess
 import shutil
 import logging
+import threading
 from typing import List, Optional, Tuple
 
+import wifi_devices
 from aoz_desktop.core.device_descriptor import DeviceDescriptor, DeviceKind, ConnectionState
 
 logger = logging.getLogger(__name__)
@@ -93,6 +95,7 @@ class DeviceDiscoveryService:
         self._adb_path: Optional[str] = None
         self._ldconsole_path: Optional[str] = None
         self._phone_info_cache: dict = {}
+        self._transports: dict = {}          # (port, hardware serial) -> name adb uses (USB serial or ip:port)
 
     def _get_ldconsole(self) -> Optional[str]:
         if self._ldconsole_path is None:
@@ -236,6 +239,13 @@ class DeviceDiscoveryService:
             return False
 
     def _get_all_adb_states(self, port: int = 5037, allow_retry: bool = True) -> dict:
+        """States by hardware serial: a phone connected over wifi keeps the serial its profile knows."""
+        states, names = wifi_devices.canonical(self._raw_adb_states(port, allow_retry))
+        self._transports = {k: v for k, v in self._transports.items() if k[0] != port}
+        self._transports.update({(port, serial): name for serial, name in names.items()})
+        return states
+
+    def _raw_adb_states(self, port: int = 5037, allow_retry: bool = True) -> dict:
         """Fetch all ADB devices and their states for a port in one call with auto-server start."""
         adb = self._get_adb()
         if not adb:
@@ -283,10 +293,13 @@ class DeviceDiscoveryService:
         if not adb:
             logger.warning("adb not found — Phone discovery skipped.")
             return []
+        self._bring_back_wifi_phones(adb)
         found: dict = {}
         for port in [5037, 5038]:
             try:
                 states = self._get_all_adb_states(port=port)
+                if self._learn_wifi_phones(adb, port, states):
+                    states = self._get_all_adb_states(port=port)
                 for serial, state in states.items():
                     if serial.startswith("emulator-"):
                         continue  # LDPlayer emulators handled separately
@@ -312,7 +325,8 @@ class DeviceDiscoveryService:
                         resolution=resolution,
                         dpi=dpi,
                         adb_state=state,
-                        metadata={"adb_port": port, "adb_path": adb, "model": model},
+                        metadata={"adb_port": port, "adb_path": adb, "model": model,
+                                  "wifi": wifi_devices.is_wifi(self._transports.get((port, serial), serial))},
                     )
                     found[serial] = desc
                     logger.info("Found phone '%s' model=%s state=%s port=%d res=%s dpi=%s",
@@ -320,6 +334,34 @@ class DeviceDiscoveryService:
             except Exception as e:
                 logger.warning("ADB scan port %d failed: %s", port, e)
         return list(found.values())
+
+    def _bring_back_wifi_phones(self, adb: str, wait_s: float = 2) -> None:
+        """Another program (Xiaowei when it starts) may drop our wifi links. The scan runs on the UI thread:
+        wait briefly, a slower phone shows up in the next scan."""
+        if not wifi_devices.saved():
+            return
+
+        def work():
+            try:
+                back = wifi_devices.reconnect_missing(adb, every_s=20)
+                if back:
+                    logger.info("Wifi phones reconnected: %s", back)
+            except Exception as e:
+                logger.warning("Wifi reconnect failed: %s", e)
+        thread = threading.Thread(target=work, name="wifi-reconnect", daemon=True)
+        thread.start()
+        thread.join(wait_s)
+
+    def _learn_wifi_phones(self, adb: str, port: int, states: dict) -> bool:
+        """A phone connected by hand ("adb connect") shows up as ip:port: ask it who it is, once."""
+        learned = False
+        for name, state in states.items():
+            if state == "device" and ":" in name and wifi_devices.is_wifi(name):
+                serial = wifi_devices.read_serial(adb, port, name)
+                if serial:
+                    wifi_devices.remember(serial, name)
+                    learned = True
+        return learned
 
     def _check_adb_state(self, serial: str, port: Optional[int] = None) -> Optional[str]:
         if port is not None:
@@ -330,6 +372,9 @@ class DeviceDiscoveryService:
             st = self._get_all_adb_states(port=p).get(serial)
             if st:
                 return st
+        adb = self._get_adb()
+        if adb and wifi_devices.reconnect(adb, serial):
+            return self._get_all_adb_states(port=wifi_devices.PORTS[0]).get(serial)
         return None
 
     def _get_phone_info(self, adb: str, port: int, serial: str) -> Tuple[Optional[str], Optional[str], Optional[int]]:
@@ -344,6 +389,7 @@ class DeviceDiscoveryService:
                 return c_model, c_res, c_dpi
 
         model = resolution = dpi = None
+        hardware_serial, serial = serial, self._transports.get((port, serial), serial)
         try:
             r = subprocess.run(
                 [adb, "-P", str(port), "-s", serial, "shell", "getprop ro.product.model; wm size; wm density"],
@@ -428,7 +474,7 @@ class DeviceDiscoveryService:
         resolution = resolution or "540x1110"
         dpi = dpi or 160
 
-        self._phone_info_cache[serial] = (model, resolution, dpi)
+        self._phone_info_cache[hardware_serial] = (model, resolution, dpi)
         return model, resolution, dpi
 
     def discover_all(self) -> List[DeviceDescriptor]:
