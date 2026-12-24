@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import cv2
 import numpy as np
 
+from roi_adapter import ReferenceFrame
 from screen_text import Hit, ScreenText, fold, parse_duration, read_text
 
 logger = logging.getLogger(__name__)
@@ -258,6 +259,10 @@ def recognise(img: np.ndarray) -> Tuple[ScreenText, Screen]:
             return corner, Screen.DIALOG
     if screen == Screen.UNKNOWN and find_banner_button(img):
         return text, Screen.BANNER
+    if screen == Screen.UNKNOWN:            # OCR co luc chi ra 1-2 dong cho ca man hinh; man dung yen thi lap mai
+        again = read_text(img, None, 3)
+        if len(again.line_texts()) > len(text.line_texts()):
+            return again, classify(img, again)
     return text, screen
 
 
@@ -602,7 +607,8 @@ class CityExpansionTask:
     def __init__(self, adapter=None, config: Optional[CityExpansionConfig] = None,
                  entry_recovery: Optional[Any] = None, sleep_fn: Callable[[float], None] = time.sleep,
                  on_progress: Optional[Callable[[str, str], None]] = None):
-        self.adapter = adapter
+        self._raw_adapter = adapter
+        self.adapter = ReferenceFrame(adapter) if adapter is not None else None
         self.config = config or CityExpansionConfig()
         self.sleep_fn = sleep_fn
         self.on_progress = on_progress
@@ -724,7 +730,7 @@ class CityExpansionTask:
         if self._entry_recovery is None:
             from entry_recovery import EntryRecovery
             self._entry_recovery = EntryRecovery(
-                adapter=self.adapter, pattern_dir=os.path.join(_HERE, "patterns"), sleep_fn=self.sleep_fn)
+                adapter=self._raw_adapter, pattern_dir=os.path.join(_HERE, "patterns"), sleep_fn=self.sleep_fn)
         return self._entry_recovery
 
     def _upgrade_menu(self, img: np.ndarray) -> Optional[Tuple[int, int]]:
@@ -732,7 +738,7 @@ class CityExpansionTask:
         if self._menu_finder is None:
             from building_upgrade_task import BuildingUpgradeConfig, BuildingUpgradeTask
             self._menu_finder = BuildingUpgradeTask(
-                self.adapter, BuildingUpgradeConfig(
+                self._raw_adapter, BuildingUpgradeConfig(
                     landmark_dir=os.path.join(_HERE, "screenshots", "building_upgrade"),
                     zones_config_path=os.path.join(_HERE, "config", "building_zones.json")),
                 entry_recovery=self._recovery())

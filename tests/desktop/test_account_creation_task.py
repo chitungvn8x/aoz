@@ -344,3 +344,9 @@ def test_city_name_is_found_when_only_one_scale_reads_it(monkeypatch):
     img = np.zeros((844, 400, 3), np.uint8)
     assert ac.shows_city_name(img, "TestCity")
     assert not ac.shows_city_name(img, "TestCit") and not ac.shows_city_name(img, "")
+
+
+def test_alliance_tag_is_not_part_of_the_name(monkeypatch):
+    monkeypatch.setattr(ac, "read_text", lambda img, region, scale: SimpleNamespace(
+        line_texts=lambda: [("(VNM) TestCity", None)]))
+    assert ac.shows_city_name(None, "TestCity") and not ac.shows_city_name(None, "Test")

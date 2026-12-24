@@ -9,9 +9,14 @@ Khi actual_height == baseline_height (LDPlayer 652), cả hai chế độ đều
 trùng khớp 100% với logic nguyên bản của AOZ.
 """
 
+import logging
 import threading
 from enum import Enum
 from typing import Tuple, Union, Optional
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -342,3 +347,60 @@ def pad_box_pixel(
         (max(0, x1 - pad_x), max(0, y1 - pad_y)),
         (min(actual_width, x2 + pad_x), min(actual_height, y2 + pad_y)),
     )
+
+
+# ---------------------------------------------------------------------------
+# Khung hình chuẩn cho task đo vị trí theo tỉ lệ màn hình
+# ---------------------------------------------------------------------------
+class ReferenceFrame:
+    """Bọc adapter để mọi điện thoại cho cùng một khung hình như S10+ (400x844, viền đen trên 39 px).
+
+    Dùng cho task đọc vùng theo tỉ lệ (x, y) của cả ảnh thay vì gọi adapt_box_pixel: các vị trí đó được đo
+    trên S10+. Ảnh máy khác được bỏ viền đen thật rồi thêm viền chuẩn; click/swipe đổi ngược lại. Ảnh đã đúng
+    khung chuẩn thì giữ nguyên. Viền lấy từ get_viewport_insets (adapter đo ở mỗi lần chụp), không theo tên máy.
+
+    Màn hình có tỉ lệ khác hẳn (LDPlayer 400x652) không quy đổi được bằng cách dời, nên giữ nguyên và ghi log.
+    """
+    TOP = LEGACY_TOP_INSETS[844]
+    CONTENT = range(780, 851)          # chiều cao phần game đã biết là cùng bố cục: S10+ 805, Note10+ 822
+
+    def __init__(self, raw):
+        self.raw = raw                 # EntryRecovery và các bộ nhận diện dùng Anchor cần adapter gốc
+        self._shift = 0
+        self._bottom = None
+        self._warned = False
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["raw"], name)
+
+    def capture(self):
+        img = self.raw.capture()
+        if img is None or getattr(img, "size", 0) == 0:
+            return img
+        height = img.shape[0]
+        top, bottom = get_viewport_insets(height)
+        self._shift, self._bottom = 0, height - 1
+        if height - top - bottom not in self.CONTENT:
+            if not self._warned:
+                self._warned = True
+                logger.warning("Man hinh %dx%d (vien %d/%d) khac bo cuc chuan: vi tri co the lech",
+                               img.shape[1], height, top, bottom)
+            return img
+        if (top, bottom) == (self.TOP, 0):
+            return img
+        self._shift = self.TOP - top
+        content = img[top:height - bottom]
+        framed = np.zeros((self.TOP + len(content), *img.shape[1:]), img.dtype)
+        framed[self.TOP:] = content
+        set_viewport_insets(len(framed), self.TOP, 0)
+        return framed
+
+    def _y(self, y):
+        y = round(y) - self._shift
+        return max(0, y) if self._bottom is None else max(0, min(y, self._bottom))
+
+    def click(self, x, y):
+        self.raw.click(x, self._y(y))
+
+    def swipe(self, x1, y1, x2, y2, *args, **kwargs):
+        self.raw.swipe(x1, self._y(y1), x2, self._y(y2), *args, **kwargs)

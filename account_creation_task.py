@@ -87,7 +87,7 @@ def classify_new(text: ScreenText) -> Optional[NewScreen]:
         return NewScreen.WARN_LOSS
     if f("ban muon tao nhan vat moi bay gio", (0, .42, 1, .56), .7):
         return NewScreen.CONFIRM_NEW
-    if f("chon the gioi", (.2, .30, .8, .45), .7):
+    if f("chon the gioi", (.2, .30, .8, .42), .7):
         return NewScreen.CHOOSE_WORLD
     if f("dang ky tai khoan", (.2, .20, .8, .31), .66):
         if f("dieu khoan", (.2, .64, .85, .76), .75):
@@ -159,7 +159,7 @@ def shows_city_name(img: np.ndarray, city_name: str) -> bool:
     """Dong ten o Thong tin nhan vat. Mot co phong co luc doc ra rong du ten ro rang, nen thu nhieu co."""
     want = re.sub(r"\s+", "", fold(city_name))
     return bool(want) and any(
-        re.sub(r"\s+", "", fold(t)) == want
+        re.sub(r"\s+", "", fold(re.sub(r"^\s*\(\w{2,5}\)", "", t))) == want     # "(ABC) Ten": the lien minh
         for s in (3, 2, 4, 5) for t, _ in read_text(img, (.30, .115, .80, .17), s).line_texts())
 
 
@@ -180,6 +180,11 @@ def shown_login(img: np.ndarray) -> str:
             if re.fullmatch(r"[A-Za-z0-9._@-]{4,}", name) and "lien" not in fold(name):
                 return name
     return ""
+
+
+def shows_limit(img: np.ndarray) -> bool:
+    """Dong chu do 'Nhan vat duoc tao moi qua nhieu lan': de tren trang khac nen doc ca anh hay sot."""
+    return any(read_text(img, (0, .15, 1, .60), s).find("duoc tao moi qua nhieu lan", threshold=.7) for s in (2, 3, 4))
 
 
 def rename_is_free(img: np.ndarray) -> Optional[bool]:
@@ -279,6 +284,10 @@ class AccountCreationTask(CityExpansionTask):
         if screen is not None:
             return text, screen
         text, screen = ce.recognise(img)
+        if screen == Screen.UNKNOWN:           # recognise co the da doc lai o do phong khac
+            screen = classify_new(text) or screen
+            if screen != Screen.UNKNOWN:
+                return text, screen
         if screen == Screen.UNKNOWN and self._state == OPENING:
             for scale in (3, 5):               # nut Bo qua nho o goc hay bi doc sai
                 corner = read_text(img, (.70, .04, 1, .20), scale)
@@ -403,7 +412,7 @@ class AccountCreationTask(CityExpansionTask):
         for _ in range(6):                     # thong bao bi chan chi hien vai giay
             self._wait(.4)
             shot = self.adapter.capture()
-            if shot is not None and classify_new(read_text(shot)) == NewScreen.LIMIT:
+            if shot is not None and shows_limit(shot):
                 self._on_limit(shot, None)
 
     def _on_warn_loss(self, img, text) -> None:
