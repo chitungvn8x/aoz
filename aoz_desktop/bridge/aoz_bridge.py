@@ -3489,6 +3489,37 @@ class ExecutionBridge(QObject):
         self.logEmitted.emit("INFO", "Bắt đầu chu trình chạy toàn bộ hệ thống...", "")
         self.statusChanged.emit(json.dumps({"is_running": True, "state": "RUNNING"}))
 
+    @Slot(str, result=str)
+    def getSavedSchedule(self, device_type: str) -> str:
+        """Schedule of idle profiles that the user can continue ("" = every device type)."""
+        try:
+            return json.dumps(self.engine.saved_schedule(device_type or None), ensure_ascii=False)
+        except Exception as e:
+            logger.error("ExecutionBridge getSavedSchedule error: %s", e)
+            return "[]"
+
+    @Slot(str, result=str)
+    def resumeSchedule(self, device_type: str) -> str:
+        """Continue the old schedule."""
+        try:
+            result = self.engine.resume_schedule(device_type or None)
+        except Exception as e:
+            logger.exception("ExecutionBridge resumeSchedule failed")
+            return json.dumps({"error": str(e)}, ensure_ascii=False)
+        if result["started"]:
+            self._is_running = True
+            self.statusChanged.emit(json.dumps({"is_running": True, "state": "RUNNING"}))
+        return json.dumps(result, ensure_ascii=False)
+
+    @Slot(str)
+    def startNewSchedule(self, device_type: str):
+        """Forget the old schedule and run everything now."""
+        self._is_running = True
+        logger.info("ExecutionBridge: startNewSchedule device_type=%s", device_type or "ALL")
+        self.engine.start_new_schedule(device_type or None)
+        self.logEmitted.emit("INFO", "Bắt đầu lịch mới...", "")
+        self.statusChanged.emit(json.dumps({"is_running": True, "state": "RUNNING"}))
+
     @Slot(str)
     def startRunAllScoped(self, device_type: str):
         """Trigger scoped execution for specific device type."""

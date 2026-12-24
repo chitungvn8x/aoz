@@ -387,6 +387,7 @@ class ProfileRunner(QObject):
             self.profile_service.update_profile(profile)
             self._emit("status_changed", self.profile_id, "RUNNING")
             completed = False
+            self._cycle_deferred = False
             try:
                 completed = self._execute_script_pipeline(profile, due_item.account_id, due_item.script_id, due_item.priority_index)
             except Exception as exc:
@@ -397,10 +398,11 @@ class ProfileRunner(QObject):
                     error_code="ERR_SCRIPT_DISPATCH_EXCEPTION",
                 )
             finally:
-                if not completed and self.script_service.is_script_assigned_enabled(
+                if not completed and not self._cycle_deferred and self.script_service.is_script_assigned_enabled(
                         profile.id, due_item.account_id, due_item.script_id):
                     self.scheduler.schedule_script(self.profile_id, due_item.account_id, due_item.script_id,
                                                    due_item.priority_index, due_item.due_timestamp, due_item.source)
+                self.scheduler.finish(self.profile_id)
 
         self._emit("log_emitted", "INFO", "RUNNER", f"Profile '{profile.name}' worker stopped safely.")
         if profile.status != "BLOCKED":
@@ -716,10 +718,43 @@ class ProfileRunner(QObject):
         state = getattr(acc, "creation_state", "")
         if state not in ("PENDING", "OPENING"):
             return None
+
+        # Every phone shares one gate; an account already registered (OPENING) creates nothing and skips it.
+        guard = None
+        if state == "PENDING":
+            from aoz_desktop.runtime.creation_guard import guard_for
+            guard = guard_for(storage)
+            retry_at = guard.acquire(self.profile_id)
+            if retry_at is not None:
+                self._emit("log_emitted", "WARNING", "CREATE",
+                           f"Chưa tạo tài khoản '{acc.account_name}': game đang chặn tạo mới hoặc máy khác đang tạo. "
+                           f"Thử lại lúc {time.strftime('%H:%M %d/%m', time.localtime(retry_at))}.")
+                self._defer_cycle(account_id, script_id, priority_index, retry_at)
+                return False
+        try:
+            return self._create_account(profile, acc, state, script_id, priority_index, guard)
+        finally:
+            if guard is not None:
+                guard.release(self.profile_id)
+
+    def _defer_cycle(self, account_id: str, script_id: str, priority_index: int, next_wake_at: float) -> None:
+        """Run this script again at next_wake_at; the dispatch loop must not queue it again for right now."""
+        self._cycle_deferred = True
+        self.scheduler.record_building_wake(
+            profile_id=self.profile_id, account_id=account_id, script_id=script_id,
+            priority_index=max(0, priority_index), next_wake_at=next_wake_at)
+
+    def _create_account(self, profile: Profile, acc, state: str, script_id: str, priority_index: int, guard) -> bool:
+        account_id, storage = acc.id, self.profile_service.storage
         if self._device_adapter is None and self.device_adapter_factory:
             self._device_adapter = self.device_adapter_factory(profile)
 
         from account_creation_task import AccountCreationConfig, AccountCreationTask, OPENING
+
+        def on_state(new_state):
+            self.profile_service.advance_account_creation(account_id, new_state or "CREATED")
+            if guard is not None:                # registered: the next phone need not wait for the tutorial
+                guard.release(self.profile_id)
 
         task = AccountCreationTask(
             self._device_adapter,
@@ -730,7 +765,7 @@ class ProfileRunner(QObject):
                 resume=state == OPENING,
                 leave_unlinked=True,         # user decision 2026-12-23: new accounts start from the previous one
             ),
-            on_state=lambda s: self.profile_service.advance_account_creation(account_id, s or "CREATED"),
+            on_state=on_state,
             on_progress=lambda step, msg: (
                 self._emit("log_emitted", "INFO", "CREATE", f"{step}: {msg}"),
                 task.cancel() if self._stop_event.is_set() else None,
@@ -747,13 +782,13 @@ class ProfileRunner(QObject):
         self._current_account_id = None          # the game changed character: force a fresh identity check
         self._verified_account_id = None
 
+        if res.result_type == "CREATION_LIMIT" and guard is not None:
+            guard.refused(res.next_wake_at)
         if res.result_type in ("CREATED", "ALREADY_CREATED"):
             return True
         if res.next_wake_at:
             self._emit("log_emitted", "WARNING", "CREATE", f"Tạo tài khoản '{acc.account_name}' tạm dừng: {res.summary}")
-            self.scheduler.record_building_wake(
-                profile_id=self.profile_id, account_id=account_id, script_id=script_id,
-                priority_index=priority_index, next_wake_at=res.next_wake_at)
+            self._defer_cycle(account_id, script_id, priority_index, res.next_wake_at)
             return False
         if res.result_type != "CANCELLED":
             self._mark_profile_blocked(
@@ -805,7 +840,16 @@ class ProfileRunner(QObject):
             rec = EntryRecovery(adapter=self._device_adapter, pattern_dir=patterns_root)
             state, _ = rec.detect_state(screen)
             if state != EntryState.MAIN_CITY:
-                return IDENTITY_UNAVAILABLE
+                # A popup can open a few seconds after login: clear it instead of logging in again.
+                recovered, _state, _reason = rec.safe_return_to_target(
+                    target_state=EntryState.MAIN_CITY,
+                    navigation_context={"phase": "ENTRY", "task_key": "account_identity"},
+                    max_steps=3,
+                    stop_event=self._stop_event,
+                )
+                screen = capture_fn() if recovered is True else None
+                if screen is None or rec.detect_state(screen)[0] != EntryState.MAIN_CITY:
+                    return IDENTITY_UNAVAILABLE
             matched, _score, coords = btn_info.match(screen)
             if not matched or not coords:
                 return IDENTITY_UNAVAILABLE
@@ -1758,7 +1802,7 @@ class ExecutionEngine(QObject):
     def reset_stale_run_states(self) -> List[str]:
         """Clear run states left on disk by the previous app session.
 
-        The schedule and the workers live in memory only, so a profile that was
+        Workers live in memory only and the saved schedule waits for the user's choice, so a profile that was
         waiting or running when the app closed has nothing behind that state.
         Call once at app start. BLOCKED is kept: the user has to look at it.
         """
@@ -1917,6 +1961,10 @@ class ExecutionEngine(QObject):
                     source="MANUAL" if force_run else "USER"
                 )
 
+        return self._launch_runner(profile_id)
+
+    def _launch_runner(self, profile_id: str) -> bool:
+        """Start the worker of an armed profile; the scheduler already holds its work."""
         runner = ProfileRunner(
             profile_id=profile_id,
             profile_service=self.profile_service,
@@ -1938,6 +1986,84 @@ class ExecutionEngine(QObject):
         runner._is_starting_up = True
         runner.start()
         return True
+
+    # -- schedule left by the last session, or by profiles stopped in this one --------------------------------
+    def _idle_schedule(self, device_type: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+        """Entries that wait for the user's choice, per profile. Entries that no longer match the setup are left out."""
+        store = self.scheduler._store
+        wanted = str(device_type).upper() if device_type else None
+        found: Dict[str, List[Dict[str, Any]]] = {}
+        for entry in (list(store.previous) if store else []) + self.scheduler.snapshot():
+            pid = entry["profile_id"]
+            profile = self.profile_service.get_profile(pid)
+            if not profile or not profile.enabled or pid in self._stopping_profiles or self.is_profile_running(pid):
+                continue
+            kind = getattr(profile.device_type, "value", profile.device_type)
+            if wanted and str(kind).upper() != wanted:
+                continue
+            account = self.profile_service.storage.get_account(entry["account_id"])
+            if not account or account.profile_id != pid or not account.is_active:
+                continue
+            if not self.script_service.is_script_assigned_enabled(pid, entry["account_id"], entry["script_id"]):
+                continue
+            found.setdefault(pid, []).append(entry)
+        return found
+
+    @synchronized
+    def saved_schedule(self, device_type: Optional[str] = None) -> List[Dict[str, Any]]:
+        """What "continue the old schedule" would run, soonest first."""
+        rows: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        for pid, entries in self._idle_schedule(device_type).items():
+            for e in entries:
+                key = (pid, e["account_id"], e["script_id"])
+                if key in rows and rows[key]["due"] <= e["due"]:
+                    continue
+                script = self.script_service.get_script(e["script_id"])
+                rows[key] = {"profile_id": pid, "profile": self.profile_service.get_profile(pid).name,
+                             "account": self.profile_service.storage.get_account(e["account_id"]).account_name,
+                             "script": script.name if script else e["script_id"],
+                             "due": e["due"], "overdue": e["due"] <= time.time()}
+        return sorted(rows.values(), key=lambda r: r["due"])
+
+    def _online_serials(self) -> set:
+        from aoz_desktop.services.device_discovery_service import DeviceDiscoveryService
+        discovery = DeviceDiscoveryService()
+        return {serial for port in (5037, 5038)
+                for serial, state in discovery._get_all_adb_states(port=port).items() if state == "device"}
+
+    @synchronized
+    def resume_schedule(self, device_type: Optional[str] = None) -> Dict[str, List[str]]:
+        """Continue the old schedule. An unplugged phone keeps its entries: starting it would only block it."""
+        result: Dict[str, List[str]] = {"started": [], "offline": [], "blocked": []}
+        waiting = self._idle_schedule(device_type)
+        online = self._online_serials() if waiting else set()
+        for pid, entries in waiting.items():
+            profile = self.profile_service.get_profile(pid)
+            kind = str(getattr(profile.device_type, "value", profile.device_type)).upper()
+            if (kind == "PHONE" and str(profile.device_id).strip() not in online) or not self._device_available(profile):
+                result["offline"].append(profile.name)
+                continue
+            if profile.status == "BLOCKED" and not self.revalidate_blocked_profile(pid)[0]:
+                result["blocked"].append(profile.name)
+                continue
+            self.scheduler.restore(entries)
+            self.arm_profile(pid)
+            self._launch_runner(pid)
+            result["started"].append(profile.name)
+        logger.info("[Engine] Old schedule continued: %s", result)
+        return result
+
+    @synchronized
+    def start_new_schedule(self, device_type: Optional[str] = None) -> None:
+        """Drop the old schedule of idle profiles, then run every ready profile now."""
+        dropped = self._idle_schedule(device_type)
+        store = self.scheduler._store
+        if store:
+            store.previous = [e for e in store.previous if e["profile_id"] not in dropped]
+        for pid in dropped:
+            self.scheduler.cancel_profile_items(pid)
+        logger.info("[Engine] New schedule: old entries dropped for %d profile(s)", len(dropped))
+        self.start_all_ready(force_run=True, device_type=device_type or None)
 
     def _resolve_effective_script_for_account(self, profile: Profile, account_id: str) -> str:
         """Resolve effective script_id for account (Account override > Profile override > Profile default)."""

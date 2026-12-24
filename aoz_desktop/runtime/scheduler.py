@@ -28,6 +28,21 @@ def synchronized(method):
     return wrapped
 
 
+def saved(method):
+    """synchronized, and the schedule file is brought up to date when the outermost call ends."""
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._lock:
+            self._depth += 1
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                self._depth -= 1
+                if self._depth == 0 and self._store is not None:
+                    self._store.update(self._snapshot(), self._touched)
+    return wrapped
+
+
 @dataclass(order=True)
 class ScheduledItem:
     """Represents a scheduled item in the Priority Queue."""
@@ -47,6 +62,10 @@ class PriorityScheduler:
 
     def __init__(self):
         self._lock = threading.RLock()
+        self._depth = 0
+        self._store = None                                   # ScheduleStore, only in the real app
+        self._touched: set = set()                           # keys scheduled or removed in this session
+        self._inflight: Dict[str, ScheduledItem] = {}        # profile_id -> item being executed now
         self._active_accounts = {}
         self._account_order = {}
         self._cycle_due = {}
@@ -62,12 +81,59 @@ class PriorityScheduler:
         self._recurring_intervals: Dict[str, float] = {}
         self._last_requeue_telemetry: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
 
-    @synchronized
+    @saved
+    def attach_store(self, store) -> None:
+        """Save every later change of the schedule through this store."""
+        self._store = store
+
+    def _snapshot(self) -> List[Dict[str, Any]]:
+        now = time.time()
+        items = list(self._queue)
+        for profile_id, item in self._inflight.items():
+            # Interrupted work must run again at once, without replacing a wake it already recorded.
+            if not any(self._key(q) == self._key(item) and q.due_timestamp <= now
+                       for q in self._queue):
+                items.append(ScheduledItem(item.due_timestamp, -1, profile_id, item.account_id, item.script_id, "MANUAL"))
+        entries = []
+        for item in sorted(items, key=lambda i: (i.profile_id, i.due_timestamp, i.priority_index)):
+            entry = {"profile_id": item.profile_id, "account_id": item.account_id, "script_id": item.script_id,
+                     "priority": item.priority_index, "due": item.due_timestamp, "source": item.source}
+            for name, wakes in (("gather", self._gather_wakes), ("building", self._building_wakes)):
+                if self._key(item) in wakes:
+                    entry[name] = wakes[self._key(item)]
+            entries.append(entry)
+        return entries
+
+    @staticmethod
+    def _key(item: ScheduledItem) -> Tuple[str, str, str]:
+        return item.profile_id, item.account_id, item.script_id
+
+    @saved
+    def snapshot(self) -> List[Dict[str, Any]]:
+        """Pending work as plain data, including the script being executed."""
+        return self._snapshot()
+
+    @saved
+    def restore(self, entries: List[Dict[str, Any]]) -> None:
+        """Put saved entries back; overdue ones become due at once."""
+        for entry in entries:
+            key = (entry["profile_id"], entry["account_id"], entry["script_id"])
+            for name, wakes in (("gather", self._gather_wakes), ("building", self._building_wakes)):
+                if entry.get(name) is not None:
+                    wakes[key] = entry[name]
+            self.schedule_script(*key, entry["priority"], entry["due"], entry["source"])
+
+    @saved
+    def finish(self, profile_id: str) -> None:
+        """The popped script ended (completed, or already queued again)."""
+        self._inflight.pop(profile_id, None)
+
+    @saved
     def register_recurring_script(self, script_id: str, interval_seconds: float):
         """Register default recurring interval for a script."""
         self._recurring_intervals[script_id] = max(10.0, float(interval_seconds))
 
-    @synchronized
+    @saved
     def schedule_script(
         self,
         profile_id: str,
@@ -82,6 +148,11 @@ class PriorityScheduler:
         A profile/account/script tuple may have at most one pending queue item.
         Rescheduling replaces the old item instead of adding a duplicate.
         """
+        if source != "MANUAL":
+            # A wake recorded during a "run now" is still a normal wake: kept at -1 it would sit next to the
+            # recurring item (two runs at the same time) and swallow the next "run now".
+            priority_index = max(0, priority_index)
+        self._touched.add((profile_id, account_id, script_id))
         self._account_order.setdefault((profile_id, account_id), len(self._account_order))
         due = due_timestamp if due_timestamp is not None else time.time()
         matching = [
@@ -120,7 +191,7 @@ class PriorityScheduler:
         )
         heapq.heappush(self._queue, item)
 
-    @synchronized
+    @saved
     def record_gather_wake(
         self,
         profile_id: str,
@@ -152,14 +223,14 @@ class PriorityScheduler:
             account_id, script_id, next_wake_at
         )
 
-    @synchronized
+    @saved
     def get_gather_wake(
         self, profile_id: str, account_id: str, script_id: str
     ) -> Optional[float]:
         """Return the recorded gather wake timestamp for a script, if any."""
         return self._gather_wakes.get((profile_id, account_id, script_id))
 
-    @synchronized
+    @saved
     def record_building_wake(
         self,
         profile_id: str,
@@ -231,14 +302,14 @@ class PriorityScheduler:
         logger.info("Schedule completion decision %s: %s", wake_key, telemetry)
         return telemetry
 
-    @synchronized
+    @saved
     def get_last_requeue_telemetry(
         self, profile_id: str, account_id: str, script_id: str
     ) -> Optional[Dict[str, Any]]:
         decision = self._last_requeue_telemetry.get((profile_id, account_id, script_id))
         return dict(decision) if decision is not None else None
 
-    @synchronized
+    @saved
     def get_effective_next_wake(self, profile_id: Optional[str] = None) -> Optional[float]:
         """Return earliest timestamp among scheduled items."""
         if not self._queue:
@@ -249,12 +320,13 @@ class PriorityScheduler:
         filtered = [item.due_timestamp for item in self._queue if item.profile_id == profile_id]
         return min(filtered) if filtered else None
 
-    @synchronized
+    @saved
     def pop_due_script(self, profile_id: str, current_time: Optional[float] = None) -> Optional[ScheduledItem]:
         """
         Pop the highest priority due script for the profile.
         Non-preemptive: Returns None if no scripts are due yet.
         """
+        self._inflight.pop(profile_id, None)
         now = current_time if current_time is not None else time.time()
         due = [it for it in self._queue if it.profile_id == profile_id and it.due_timestamp <= now]
         if not due:
@@ -269,6 +341,7 @@ class PriorityScheduler:
             self._active_accounts[profile_id] = due_item.account_id
             key = (profile_id, due_item.account_id, due_item.script_id)
             self._cycle_due[key] = due_item.due_timestamp
+            self._inflight[profile_id] = due_item
             return due_item
 
         # 2. Routine AUTO items
@@ -286,10 +359,11 @@ class PriorityScheduler:
         heapq.heapify(self._queue)
         key = (profile_id, due_item.account_id, due_item.script_id)
         self._cycle_due[key] = due_item.due_timestamp
+        self._inflight[profile_id] = due_item
 
         return due_item
 
-    @synchronized
+    @saved
     def peek_next_script(self, profile_id: Optional[str] = None) -> Optional[ScheduledItem]:
         """Peek the next due or queued scheduled item for the profile without removing it."""
         items = [it for it in self._queue if profile_id is None or it.profile_id == profile_id]
@@ -297,7 +371,7 @@ class PriorityScheduler:
             return None
         return min(items, key=lambda x: (x.due_timestamp, x.priority_index))
 
-    @synchronized
+    @saved
     def has_queued_item(self, profile_id: str, account_id: str, script_id: str) -> bool:
         """Check if a specific (profile_id, account_id, script_id) is currently queued."""
         return any(
@@ -305,9 +379,10 @@ class PriorityScheduler:
             for item in self._queue
         )
 
-    @synchronized
+    @saved
     def remove_queued_item(self, profile_id: str, account_id: str, script_id: str) -> bool:
         """Remove any queued item matching profile_id, account_id, and script_id."""
+        self._touched.add((profile_id, account_id, script_id))
         initial_len = len(self._queue)
         self._queue = [
             item for item in self._queue
@@ -322,9 +397,10 @@ class PriorityScheduler:
             return True
         return False
 
-    @synchronized
+    @saved
     def cancel_profile_items(self, profile_id: str):
         """Cancel and remove all pending scheduled items for a profile."""
+        self._inflight.pop(profile_id, None)
         self._queue = [item for item in self._queue if item.profile_id != profile_id]
         heapq.heapify(self._queue)
         # Dynamic wakes are profile-scoped; cancellation must not affect another profile.
@@ -333,7 +409,7 @@ class PriorityScheduler:
                 wakes.pop(key, None)
 
 
-    @synchronized
+    @saved
     def requeue_after_completion(
         self,
         profile_id: str,
@@ -544,9 +620,10 @@ class PriorityScheduler:
                 now=now,
             )
 
-    @synchronized
+    @saved
     def clear(self):
         """Clear all queue state."""
+        self._inflight.clear()
         self._active_accounts.clear()
         self._account_order.clear()
         self._cycle_due.clear()

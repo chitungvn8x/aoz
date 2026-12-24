@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import logging
+from pathlib import Path
 from typing import Optional
 
 from aoz_desktop.qt_runtime import ensure_qt_runtime
@@ -57,6 +58,7 @@ from aoz_desktop.services.default_scripts import seed_default_scripts
 from aoz_desktop.services.script_service import ScriptService
 from aoz_desktop.core.task_registry import TaskRegistry
 from aoz_desktop.runtime.engine import ExecutionEngine
+from aoz_desktop.runtime.schedule_store import ScheduleStore
 from aoz_desktop.runtime.scheduler import PriorityScheduler
 
 logger = logging.getLogger(__name__)
@@ -77,6 +79,7 @@ class AOZWebEngineView(QWebEngineView):
         self.script_service = ScriptService(self.storage, registry=self.registry)
         seed_default_scripts(self.script_service)
         self.scheduler = PriorityScheduler()
+        self.scheduler.attach_store(ScheduleStore(Path(self.storage.storage_path).parent / "schedule_state.json"))
         self.engine = ExecutionEngine(
             profile_service=self.profile_service,
             script_service=self.script_service,

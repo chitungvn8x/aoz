@@ -305,6 +305,8 @@ def test_engine_routes_by_state(service, monkeypatch, state, result_type, wake, 
     monkeypatch.setattr(ac, "AccountCreationTask", Stub)
     worker = next(c for c in vars(eng).values() if isinstance(c, type) and hasattr(c, "_run_account_creation_if_needed"))
     me = MagicMock(profile_service=service, profile_id="p1", _device_adapter=object())
+    me._create_account = lambda *a: worker._create_account(me, *a)
+    me._defer_cycle = lambda *a: worker._defer_cycle(me, *a)
     out = worker._run_account_creation_if_needed(me, SimpleNamespace(id="p1"), acc.id, "s1", 0)
     assert out is expected and len(made) == (result_type is not None)
     if made:

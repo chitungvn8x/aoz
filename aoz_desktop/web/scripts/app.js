@@ -316,6 +316,7 @@ window.AOZApp = {
         this.setupBridgeSignals();
         this.loadInitialData();
         this.updateUIStateMatrix();
+        this.askSavedSchedule('');
       });
     } else {
       console.warn('[AOZApp] Running in standalone web preview (no Qt WebChannel). Fallback mode active.');
@@ -4542,14 +4543,81 @@ window.AOZApp = {
     });
   },
 
+  // Lịch còn lại từ lần mở app trước, hoặc từ các máy đã dừng: hỏi chạy tiếp lịch cũ hay lịch mới.
+  // whenEmpty chỉ có khi người dùng bấm "Chạy tất cả": không còn lịch cũ thì chạy luôn như thường.
+  askSavedSchedule: function(deviceType, whenEmpty) {
+    const eb = this.bridges.execution_bridge;
+    if (!eb || typeof eb.getSavedSchedule !== 'function') {
+      if (whenEmpty) whenEmpty();
+      return;
+    }
+    eb.getSavedSchedule(deviceType, (resJson) => {
+      let rows = [];
+      try { rows = JSON.parse(resJson) || []; } catch (e) { console.error('[AOZApp] getSavedSchedule', e); }
+      if (!rows.length) {
+        if (whenEmpty) whenEmpty();
+        return;
+      }
+      const when = (r) => {
+        const t = new Date(r.due * 1000);
+        const two = (n) => String(n).padStart(2, '0');
+        const text = `${two(t.getHours())}:${two(t.getMinutes())} ${two(t.getDate())}/${two(t.getMonth() + 1)}`;
+        return r.overdue ? `${text} · đã đến giờ, chạy bù ngay` : text;
+      };
+      const list = rows.map(r => `
+        <div style="display: flex; justify-content: space-between; gap: 12px;">
+          <span><b style="color: #e2e8f0;">${this.escapeHtml(r.account)}</b> <span style="color: #8da2bb;">${this.escapeHtml(r.profile)} · ${this.escapeHtml(r.script)}</span></span>
+          <span style="color: ${r.overdue ? '#fbbf24' : '#92baff'}; white-space: nowrap;">${when(r)}</span>
+        </div>`).join('');
+      const body = `
+        <div class="modal-summary" style="max-height: 240px; overflow-y: auto;">${list}</div>
+        <p style="margin: 8px 0 0; color: #cbd5e1; font-size: 12px;"><b>Lịch cũ:</b> chạy tiếp đúng giờ đã hẹn, lượt nào lỡ thì chạy bù ngay. Máy chưa cắm vẫn được giữ lịch.</p>
+        <p style="margin: 4px 0 0; color: #cbd5e1; font-size: 12px;"><b>Lịch mới:</b> bỏ các mốc trên, chạy mọi tài khoản từ đầu ngay bây giờ rồi hẹn giờ lại.</p>`;
+      const scope = deviceType === 'PHONE' ? 'PHONE' : '';
+      this.openV6Dialog('Chạy tiếp lịch cũ hay lịch mới?', body, `
+        <button class="btn" onclick="AOZApp.closeV6Dialog()">Để sau</button>
+        <button class="btn" onclick="AOZApp.startNewSchedule('${scope}')">Chạy lịch mới</button>
+        <button class="btn primary" onclick="AOZApp.resumeSchedule('${scope}')">Tiếp tục lịch cũ</button>`);
+    });
+  },
+
+  resumeSchedule: function(deviceType) {
+    this.closeV6Dialog();
+    this.bridges.execution_bridge.resumeSchedule(deviceType, (resJson) => {
+      const res = JSON.parse(resJson);
+      const parts = [];
+      if (res.error) parts.push(`Lỗi: ${res.error}`);
+      if ((res.started || []).length) parts.push(`Chạy tiếp lịch cũ: ${res.started.join(', ')}`);
+      if ((res.offline || []).length) parts.push(`Chưa kết nối, vẫn giữ lịch: ${res.offline.join(', ')}`);
+      if ((res.blocked || []).length) parts.push(`Đang bị khóa, vẫn giữ lịch: ${res.blocked.join(', ')}`);
+      if (typeof showToast === 'function') showToast(parts.join('. ') || 'Không còn lịch cũ để chạy tiếp.');
+      this.refreshDashboard(false);
+    });
+  },
+
+  startNewSchedule: function(deviceType) {
+    this.closeV6Dialog();
+    if (typeof showToast === 'function') showToast('Đang chạy lịch mới...');
+    this.bridges.execution_bridge.startNewSchedule(deviceType);
+    this.refreshDashboard(false);
+  },
+
   triggerRunAll: function() {
+    this.askSavedSchedule('', () => this.runAllNow());
+  },
+
+  triggerRunAllPhone: function() {
+    this.askSavedSchedule('PHONE', () => this.runAllPhoneNow());
+  },
+
+  runAllNow: function() {
     if (typeof showToast === 'function') showToast('Đang phát lệnh khởi động toàn bộ hệ thống...');
     if (this.bridges.execution_bridge) {
       this.bridges.execution_bridge.startRunAll();
     }
   },
 
-  triggerRunAllPhone: function() {
+  runAllPhoneNow: function() {
     if (typeof showToast === 'function') showToast('Đang phát lệnh khởi động toàn bộ Phone sẵn sàng...');
     if (this.bridges.execution_bridge) {
       if (typeof this.bridges.execution_bridge.startRunAllPhone === 'function') {
