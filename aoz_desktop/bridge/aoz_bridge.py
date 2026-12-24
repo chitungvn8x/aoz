@@ -3942,5 +3942,60 @@ class DashboardBridge(QObject):
         return self.selectAccount(profile_id, account_id)
 
 
+class AlertBridge(QObject):
+    """Phone alert settings, and the link from blocked profiles to the user's phone."""
+    testFinished = Signal(str)
+
+    def __init__(self, alerts: Any, profile_service: ProfileService, engine: Optional[Any] = None,
+                 parent: Optional[QObject] = None):
+        super().__init__(parent)
+        self.alerts = alerts
+        self.profile_service = profile_service
+        if engine and hasattr(engine, "profile_blocked_alert"):
+            engine.profile_blocked_alert.connect(self._on_profile_blocked)
+
+    def _on_profile_blocked(self, profile_id: str, reason: str) -> None:
+        try:
+            profile = self.profile_service.get_profile(profile_id)
+            self.alerts.profile_blocked(profile_id, profile.name if profile else profile_id, reason)
+        except Exception:
+            logger.exception("Phone alert failed for profile %s", profile_id)
+
+    def _state(self) -> Dict[str, Any]:
+        qr = ""
+        if self.alerts.enabled:
+            try:
+                qr = self.alerts.qr_data_uri()
+            except Exception:
+                logger.exception("Could not draw the phone alert QR code")   # the channel name still works
+        return {"success": True, "enabled": self.alerts.enabled, "on_cycle": self.alerts.on_cycle,
+                "topic": self.alerts.topic, "qr": qr}
+
+    @Slot(result=str)
+    def getAlertSettings(self) -> str:
+        return json.dumps(self._state(), ensure_ascii=False)
+
+    @Slot(bool, bool, result=str)
+    def saveAlertSettings(self, enabled: bool, on_cycle: bool) -> str:
+        try:
+            self.alerts.update(enabled, on_cycle)
+            return json.dumps(self._state(), ensure_ascii=False)
+        except Exception as e:
+            logger.exception("saveAlertSettings failed")
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
+
+    @Slot()
+    def sendTestAlert(self) -> None:
+        """Answer comes through testFinished: the network call must not freeze the window."""
+        def work():
+            try:
+                ok, error = self.alerts.send_test()
+            except Exception as e:
+                logger.exception("sendTestAlert failed")
+                ok, error = False, str(e)
+            self.testFinished.emit(json.dumps({"success": ok, "error": error}, ensure_ascii=False))
+        threading.Thread(target=work, name="phone-alert-test", daemon=True).start()
+
+
 # Authoritative Alias
 SchedulerBridge = ExecutionBridge

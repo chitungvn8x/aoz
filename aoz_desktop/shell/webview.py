@@ -51,9 +51,11 @@ from aoz_desktop.bridge.aoz_bridge import (
     ExecutionBridge,
     DeviceBridge,
     DashboardBridge,
+    AlertBridge,
 )
 from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.services.profile_service import ProfileService
+from aoz_desktop.services.phone_alert_service import PhoneAlertService
 from aoz_desktop.services.default_scripts import seed_default_scripts
 from aoz_desktop.services.script_service import ScriptService
 from aoz_desktop.core.task_registry import TaskRegistry
@@ -80,10 +82,12 @@ class AOZWebEngineView(QWebEngineView):
         seed_default_scripts(self.script_service)
         self.scheduler = PriorityScheduler()
         self.scheduler.attach_store(ScheduleStore(Path(self.storage.storage_path).parent / "schedule_state.json"))
+        self.phone_alerts = PhoneAlertService(self.storage)
         self.engine = ExecutionEngine(
             profile_service=self.profile_service,
             script_service=self.script_service,
-            scheduler=self.scheduler
+            scheduler=self.scheduler,
+            telegram_service=self.phone_alerts,
         )
         self.engine.reset_stale_run_states()
 
@@ -101,6 +105,7 @@ class AOZWebEngineView(QWebEngineView):
         self.execution_bridge = ExecutionBridge(engine=self.engine)
         self.device_bridge = DeviceBridge(self.profile_service)
         self.dashboard_bridge = DashboardBridge(self.profile_service, script_service=self.script_service, engine=self.engine)
+        self.alert_bridge = AlertBridge(self.phone_alerts, self.profile_service, engine=self.engine)
 
         if hasattr(self.channel, 'registerObject'):
             self.channel.registerObject("profile_bridge", self.profile_bridge)
@@ -109,6 +114,7 @@ class AOZWebEngineView(QWebEngineView):
             self.channel.registerObject("execution_bridge", self.execution_bridge)
             self.channel.registerObject("device_bridge", self.device_bridge)
             self.channel.registerObject("dashboard_bridge", self.dashboard_bridge)
+            self.channel.registerObject("alert_bridge", self.alert_bridge)
 
         if hasattr(self, 'page') and self.page():
             self.page().setWebChannel(self.channel)

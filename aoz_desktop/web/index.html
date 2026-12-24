@@ -647,7 +647,7 @@
     </div>
 
     <!-- ────────────────────────────────────────────────────────────────── -->
-    <!-- VIEW 5: CÀI ĐẶT (SETTINGS - COMPLETE V4 + TELEGRAM + LICENSE)       -->
+    <!-- VIEW 5: CÀI ĐẶT (SETTINGS - COMPLETE V4 + PHONE ALERTS + LICENSE) -->
     <!-- ────────────────────────────────────────────────────────────────── -->
     <div id="view-settings" class="view-content">
       <div style="max-width: 800px; display: flex; flex-direction: column; gap: 16px;">
@@ -671,21 +671,37 @@
           </div>
         </div>
 
-        <!-- Telegram Notification Integration (Requirement 2E) -->
-        <div class="card">
-          <h3 style="font-size: 14.5px; font-weight: 600; margin-bottom: 14px;">Thông báo Telegram</h3>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
-            <div style="display: flex; flex-direction: column; gap: 6px;">
-              <label style="font-size: 12px; font-weight: 500;">Telegram Bot Token:</label>
-              <input type="text" class="input-field" placeholder="123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ">
+        <!-- Phone alerts (ntfy app) -->
+        <div class="card" id="phone-alert-card">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 14px;">
+            <div>
+              <h3 style="font-size: 14.5px; font-weight: 600;">Cảnh báo về điện thoại</h3>
+              <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px;">Điện thoại của bạn sẽ báo khi có máy bị dừng và cần xử lý.</div>
             </div>
-            <div style="display: flex; flex-direction: column; gap: 6px;">
-              <label style="font-size: 12px; font-weight: 500;">Chat ID:</label>
-              <div style="display: flex; gap: 6px;">
-                <input type="text" class="input-field" placeholder="-100123456789" style="flex: 1;">
-                <button class="btn btn-secondary btn-sm" onclick="showToast('Đã gửi thông báo thử nghiệm qua Telegram!')">Kiểm tra</button>
+            <label class="switch">
+              <input type="checkbox" id="phone-alert-enabled" aria-label="Bật cảnh báo về điện thoại" onchange="AOZApp.savePhoneAlerts()">
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div id="phone-alert-setup" style="display: none; margin-top: 16px;">
+            <div style="display: flex; gap: 20px; align-items: flex-start;">
+              <img id="phone-alert-qr" alt="Mã QR để nhận cảnh báo" style="width: 168px; height: 168px; border-radius: var(--radius-md); flex: 0 0 auto;">
+              <div style="display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; line-height: 1.55; min-width: 0;">
+                <div><strong>1.</strong> Cài ứng dụng miễn phí <strong>ntfy</strong> từ CH Play hoặc App Store. Không cần tạo tài khoản.</div>
+                <div><strong>2.</strong> Android: mở camera, quét mã QR này rồi chọn mở bằng ntfy.<br>iPhone, hoặc khi quét không được: trong ntfy bấm <strong>＋</strong> và nhập tên kênh:<br>
+                  <code id="phone-alert-topic" style="font-family: var(--font-mono); font-size: 13px; color: var(--text-main); user-select: all; overflow-wrap: anywhere;"></code></div>
+                <div><strong>3.</strong> Bấm gửi thử và xem điện thoại có báo không.</div>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <button class="btn btn-primary btn-sm" id="phone-alert-test" onclick="AOZApp.testPhoneAlert()">Gửi thử</button>
+                  <span id="phone-alert-status" role="status" style="font-size: 12px;"></span>
+                </div>
               </div>
             </div>
+            <label style="display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 12.5px; cursor: pointer;">
+              <input type="checkbox" id="phone-alert-cycle" onchange="AOZApp.savePhoneAlerts()">
+              Báo cả khi chạy xong một kịch bản
+            </label>
+            <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 8px;">Tin nhắn đi qua máy chủ ntfy.sh. Ai biết tên kênh đều đọc được, nên đừng chia sẻ tên kênh hoặc mã QR.</div>
           </div>
         </div>
 

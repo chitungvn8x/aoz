@@ -80,7 +80,7 @@
       profiles: { title: "Hồ sơ & Thiết bị", desc: "Quản lý liên kết máy ảo LDPlayer, điện thoại USB, xem màn hình và kịch bản mặc định" },
       scripts: { title: "Kịch bản Studio", desc: "Tạo và cấu hình quy trình công việc tuần tự, áp dụng cho Profile hoặc Tài khoản" },
       logs: { title: "Nhật ký hệ thống", desc: "Theo dõi dữ liệu thực thi chi tiết, cảnh báo và lỗi thời gian thực" },
-      settings: { title: "Cài đặt ứng dụng", desc: "Tùy biến ngôn ngữ, giao diện, thông báo Telegram và kiểm tra kết nối" }
+      settings: { title: "Cài đặt ứng dụng", desc: "Tùy biến ngôn ngữ, giao diện, cảnh báo về điện thoại và kiểm tra kết nối" }
     };
 
     function switchTab(tabId) {

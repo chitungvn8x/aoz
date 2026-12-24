@@ -420,6 +420,15 @@ window.AOZApp = {
       });
     }
 
+    if (this.bridges.alert_bridge) {
+      this.bridges.alert_bridge.testFinished.connect((json) => {
+        const res = JSON.parse(json);
+        document.getElementById('phone-alert-test').disabled = false;
+        this.setPhoneAlertStatus(res.success ? 'Đã gửi. Điện thoại sẽ báo sau vài giây.' : res.error, res.success ? 'ok' : 'error');
+      });
+      this.bridges.alert_bridge.getAlertSettings((json) => this.renderPhoneAlerts(JSON.parse(json)));
+    }
+
     if (this.bridges.execution_bridge && this.bridges.execution_bridge.logEmitted) {
       this.bridges.execution_bridge.logEmitted.connect((level, message, timestamp) => {
         this.appendLogEntry(level, message, timestamp);
@@ -2462,6 +2471,45 @@ window.AOZApp = {
   },
 
   // ---- Điện thoại qua wifi ----
+  renderPhoneAlerts: function(state) {
+    document.getElementById('phone-alert-enabled').checked = state.enabled;
+    document.getElementById('phone-alert-cycle').checked = state.on_cycle;
+    document.getElementById('phone-alert-setup').style.display = state.enabled ? '' : 'none';
+    document.getElementById('phone-alert-topic').innerText = state.topic;
+    const qr = document.getElementById('phone-alert-qr');
+    qr.style.display = state.qr ? '' : 'none';
+    if (state.qr) qr.src = state.qr;
+  },
+
+  savePhoneAlerts: function() {
+    const bridge = this.bridges.alert_bridge;
+    if (!bridge) return;
+    this.setPhoneAlertStatus('', '');
+    bridge.saveAlertSettings(
+      document.getElementById('phone-alert-enabled').checked,
+      document.getElementById('phone-alert-cycle').checked,
+      (json) => {
+        const res = JSON.parse(json);
+        if (res.success) return this.renderPhoneAlerts(res);
+        this.showToast('Không lưu được cài đặt cảnh báo: ' + res.error);
+        bridge.getAlertSettings((current) => this.renderPhoneAlerts(JSON.parse(current)));
+      });
+  },
+
+  testPhoneAlert: function() {
+    const bridge = this.bridges.alert_bridge;
+    if (!bridge) return;
+    document.getElementById('phone-alert-test').disabled = true;
+    this.setPhoneAlertStatus('Đang gửi...', '');
+    bridge.sendTestAlert();
+  },
+
+  setPhoneAlertStatus: function(text, kind) {
+    const el = document.getElementById('phone-alert-status');
+    el.innerText = text;
+    el.style.color = kind === 'error' ? 'var(--color-danger)' : (kind === 'ok' ? 'var(--color-success)' : 'var(--text-secondary)');
+  },
+
   openWifiModal: function() {
     if (typeof openModal === 'function') openModal('modal-wifi');
     document.getElementById('wifi-found').innerHTML = '';

@@ -1179,11 +1179,12 @@ class ProfileRunner(QObject):
             self._publish_schedule_status(profile)
 
             if self.telegram_service and hasattr(self.telegram_service, "should_alert") and self.telegram_service.should_alert("CYCLE_COMPLETE"):
-                self.telegram_service.send_alert(
-                    "CYCLE_COMPLETE",
-                    f"Chu kỳ hoàn tất: {profile.name}",
-                    f"Tài khoản '{account_id}' đã hoàn tất toàn bộ kịch bản '{script.name}'."
-                )
+                account = self.profile_service.storage.get_account(account_id)
+                text = f"Tài khoản '{account.account_name if account else account_id}' đã chạy xong kịch bản '{script.name}'."
+                if self._script_errors:
+                    failed = ", ".join(dict.fromkeys(str(e.get("task_name") or e.get("task_key")) for e in self._script_errors))
+                    text += f"\nTác vụ bị lỗi: {failed}"
+                self.telegram_service.send_alert("CYCLE_COMPLETE", f"Chu kỳ hoàn tất: {profile.name}", text)
             return True
         finally:
             self._is_executing_script = False
