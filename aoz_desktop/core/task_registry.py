@@ -758,6 +758,7 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
     "monster_task": [
         "configured_level",
         "fleet_count",
+        "enable_elite_monster",
     ],
     "officer_recruit_task": [
         "enable_normal_recruit",
@@ -999,6 +1000,12 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "type": "boolean",
             "default": False,
             "description": "Chỉ tìm vị trí quái và định vị mục tiêu, không gửi quân tấn công",
+        },
+        "enable_elite_monster": {
+            "title": "Đánh quái siêu cấp (2 lượt/ngày)",
+            "type": "boolean",
+            "default": False,
+            "description": "Đánh hết 2 lượt Khiêu chiến Zombie siêu cấp của liên minh trước khi đánh quái thường. Mỗi ngày một lần, lượt mới lúc 7 giờ sáng.",
         },
         "use_preset": {
             "title": "Dùng đội hình mặc định",
@@ -1959,6 +1966,7 @@ TASK_AUTHORITATIVE_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "configured_level": 8,
         "max_dispatches": 0,
         "fleet_count": 2,
+        "enable_elite_monster": False,
         "search_only": False,
         "use_preset": True,
         "override_preset": True,

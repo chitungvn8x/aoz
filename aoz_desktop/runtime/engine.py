@@ -1333,9 +1333,13 @@ class ProfileRunner(QObject):
                 )
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_monster_plan_size"] = getattr(self, "_monster_plan_size", None)
-            elif task_key == "monster_task" and getattr(self, "_gather_follows", False):
-                cfg_copy["_run_while_waiting"] = getattr(self, "_run_while_waiting", None)
-                cfg_copy["_wait_home_at_end"] = False
+            elif task_key == "monster_task":
+                if cfg_copy.get("enable_elite_monster"):
+                    from elite_monster import EliteLedger
+                    cfg_copy["_elite_ledger"] = EliteLedger(self.profile_service.storage, account_id)
+                if getattr(self, "_gather_follows", False):
+                    cfg_copy["_run_while_waiting"] = getattr(self, "_run_while_waiting", None)
+                    cfg_copy["_wait_home_at_end"] = False
             adapter_wrapper = UnifiedTaskAdapter(
                 task_key=task_key,
                 adapter=self._device_adapter,

@@ -757,6 +757,43 @@ class UnifiedTaskAdapter:
             },
         )
 
+    def _run_elite_monster(self, ledger, screenshot_dir) -> str:
+        """Super monster fights (2 per game day) before the normal ones.
+
+        Never fails the Monster task: on any problem the normal monsters still run
+        and the remaining fights are tried again in the next run of the day.
+        """
+        def check_stop():
+            check = getattr(self.device_adapter, "check_cancelled", None)
+            if callable(check):
+                check()  # raises when the user pressed Stop
+            if self._stop_event.is_set() or self._cancel_event.is_set():
+                raise InterruptedError("Monster stopped during the super monster fights.")
+
+        try:
+            if ledger is not None and ledger.is_done():
+                logger.info("[MonsterAdapter] Super monster: already done today, skipped.")
+                return "; quái siêu cấp: đã đánh xong hôm nay"
+            from elite_monster import EliteMonster
+            elite = EliteMonster(
+                self.device_adapter, screenshot_dir=screenshot_dir,
+                should_stop=lambda: self._stop_event.is_set() or self._cancel_event.is_set())
+            on_map, _ = self._task_instance._ensure_world_map()
+            if not on_map:
+                elite.leave()  # an interrupted run may have left the phone on one of its screens
+                on_map, _ = self._task_instance._ensure_world_map()
+            if not on_map:
+                return "; quái siêu cấp: không về được bản đồ, sẽ thử lại lần sau"
+            result = elite.run()
+            if result.done and ledger is not None:
+                ledger.mark_done()
+            check_stop()
+            return f"; quái siêu cấp: đánh {result.fights} trận, {result.summary}"
+        except Exception as exc:
+            check_stop()
+            logger.exception("[MonsterAdapter] Super monster failed; continuing with normal monsters")
+            return f"; quái siêu cấp lỗi: {exc}"
+
     def _run_monster_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run MonsterTask."""
         from monster_task import MonsterTask, MonsterConfig, MonsterResult
@@ -844,9 +881,14 @@ class UnifiedTaskAdapter:
                 elapsed_seconds=time.time() - self._start_time,
                 error_code="ERR-INVALID-CONFIG",
             )
+        try:
+            elite_enabled = as_bool("enable_elite_monster", cfg.get("enable_elite_monster", False))
+        except ValueError:
+            elite_enabled = False
         m_cfg.wait_home_at_end = bool(cfg.get("_wait_home_at_end", True))
         self._task_instance = MonsterTask(self.device_adapter, m_cfg)
         self._task_instance.run_while_waiting = cfg.get("_run_while_waiting")
+        elite_note = self._run_elite_monster(cfg.get("_elite_ledger"), screenshot_dir) if elite_enabled else ""
         loop_result = None
         if cfg.get("_max_dispatches_explicit", False) and max_dispatches == 0:
             loop_result = self._task_instance.run_loop(max_dispatches=None)
@@ -876,6 +918,7 @@ class UnifiedTaskAdapter:
             summary += (f" (dispatched={loop_result.total_dispatches}, "
                         f"marches_on_map_at_start={start_active})")
             logger.info("[MonsterAdapter] %s", summary)
+        summary += elite_note
 
         return TaskExecutionResult(
             task_key=self.canonical_key,
