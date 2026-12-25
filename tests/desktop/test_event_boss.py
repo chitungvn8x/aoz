@@ -338,12 +338,13 @@ def boss_returning(status="DONE", retry_at=None):
     return cls
 
 
-def test_checkbox_off_by_default():
+def test_checkbox_on_by_default_and_off_when_unticked():
     field = get_task_ui_schema("monster_task")["enable_event_boss"]
-    assert field["type"] == "boolean" and field["default"] is False and "Mạt thế chủ mẫu" in field["title"]
-    boss = boss_returning()
-    res, task = run_adapter({}, boss)
-    assert res.success and not boss.called and task.run_loop.called
+    assert field["type"] == "boolean" and field["default"] is True and field["title"] == "Đánh Mạt thế chủ mẫu"
+    for cfg, runs in (({}, True), ({"enable_event_boss": False}, False)):
+        boss = boss_returning()
+        res, task = run_adapter(cfg, boss)
+        assert res.success and boss.called is runs and task.run_loop.called
 
 
 def test_event_then_super_monster_then_normal():

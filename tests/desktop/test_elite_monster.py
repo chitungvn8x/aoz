@@ -184,10 +184,12 @@ def elite_returning(done=True, fights=2):
     return cls
 
 
-def test_off_by_default():
-    elite = elite_returning()
-    res, task = run_adapter({}, elite)
-    assert res.success and not elite.called and task.run_loop.called
+def test_on_by_default_and_off_when_unticked():
+    for cfg, runs in (({}, True), ({"enable_elite_monster": False}, False)):
+        elite = elite_returning()
+        with patch("event_boss.EventBoss", MagicMock()):
+            res, task = run_adapter(cfg, elite)
+        assert res.success and elite.called is runs and task.run_loop.called
 
 
 def test_runs_once_then_only_normal_monsters():
@@ -223,7 +225,7 @@ def test_user_stop_is_not_swallowed():
 
 def test_checkbox_is_shown():
     field = get_task_ui_schema("monster_task")["enable_elite_monster"]
-    assert field["type"] == "boolean" and field["default"] is False and "siêu cấp" in field["title"]
+    assert field["type"] == "boolean" and field["default"] is True and field["title"] == "Đánh quái siêu cấp"
 
 
 def test_scheduled_runs_share_one_daily_attempt(tmp_path):
