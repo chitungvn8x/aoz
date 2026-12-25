@@ -1054,7 +1054,7 @@ class EntryRecovery:
         edge_l = screenshot[int(0.25 * h):int(0.75 * h), 0:20].mean()
         edge_r = screenshot[int(0.25 * h):int(0.75 * h), max(0, w - 20):w].mean()
         edge_mean = (edge_l + edge_r) / 2.0
-        if edge_mean < 50.0:
+        if edge_mean < 50.0 and not self._is_bottom_menu_bright(screenshot):
             return True, f"DIM_BACKDROP(edge_mean={edge_mean:.1f})"
 
         # 2. Known Modal Header/Reward Patterns
@@ -1096,6 +1096,24 @@ class EntryRecovery:
             f"x_shape={best_x_shape:.2f})"
         )
 
+    def _is_bottom_menu_bright(self, screenshot: np.ndarray) -> bool:
+        """The bag icon of the bottom menu at full brightness: a modal dims it (0.4-0.6), while the black fog
+        around the land of a young city darkens only the margins (2026-12-25: three farm phones blocked)."""
+        h, w = screenshot.shape[:2]
+        for name in ("bag_icon_vn.png", "bag_icon_en.png"):
+            pat = self.reward_patterns.get(name)
+            if pat is None:
+                path = os.path.join(self.pattern_dir, "Shared", name)
+                pat = cv2.imread(path) if os.path.exists(path) else None
+            if pat is None or screenshot.ndim != 3 or h < 200 or w < 220:
+                continue
+            area = screenshot[h - 60:h, 130:220].astype(np.uint8)
+            _, shape, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(area, pat, cv2.TM_CCOEFF_NORMED))
+            patch = area[y:y + pat.shape[0], x:x + pat.shape[1]]
+            if shape >= 0.45 and patch.mean() >= 0.8 * pat.mean():
+                return True
+        return False
+
     def is_dim_or_modal_present(self, screenshot: Optional[np.ndarray]) -> Tuple[bool, str]:
         """
         Check if a dim backdrop, dialog container, or blocking modal is visually present.
@@ -1116,7 +1134,7 @@ class EntryRecovery:
         edge_l = screenshot[int(0.25 * h):int(0.75 * h), 0:20].mean()
         edge_r = screenshot[int(0.25 * h):int(0.75 * h), max(0, w - 20):w].mean()
         edge_mean = (edge_l + edge_r) / 2.0
-        if edge_mean < 65.0:
+        if edge_mean < 65.0 and not self._is_bottom_menu_bright(screenshot):
             return True, f"SEMI_DIM_BACKDROP(edge_mean={edge_mean:.1f})"
 
         return False, "NO_BLOCKING_OVERLAY"

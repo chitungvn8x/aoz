@@ -50,6 +50,9 @@ from typing import Optional, Tuple
 from gather_task import GatherFrame
 
 
+_PATTERNS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns")
+
+
 class ReadEmailResult(Enum):
     """Terminal results for the ReadEmail task."""
     NO_UNREAD_MAIL = "NO_UNREAD_MAIL"
@@ -272,7 +275,27 @@ class ReadEmailTask:
             if detected:
                 return True, score
 
-        return False, 1.0
+        return self._find_dots_button(screenshot)
+
+    def _find_dots_button(self, screenshot) -> Tuple[bool, float]:
+        """The "..." button anywhere in the top-right corner. The system broadcast covers the header the checks above
+        rely on (farm log 2026-12-25), and phones draw the button about 10% larger than the template."""
+        pat = cv2.imread(os.path.join(_PATTERNS_DIR, "ReadEmailTask", "frame_mail_dots_button.png"))
+        h, w = screenshot.shape[:2]
+        if pat is None or screenshot.ndim != 3 or h < 200:
+            return False, 1.0
+        corner = screenshot[:int(0.13 * h), int(0.85 * w):].astype(np.uint8)
+        best = 1.0
+        for scale in (1.0, 1.1, 1.2):
+            scaled = cv2.resize(pat, None, fx=scale, fy=scale)
+            if scaled.shape[0] > corner.shape[0] or scaled.shape[1] > corner.shape[1]:
+                continue
+            diff, _, (x, y), _ = cv2.minMaxLoc(cv2.matchTemplate(corner, scaled, cv2.TM_SQDIFF_NORMED))
+            shape = cv2.matchTemplate(corner, scaled, cv2.TM_CCOEFF_NORMED)[y, x]
+            if diff <= 0.12 and shape >= 0.8:
+                return True, float(diff)
+            best = min(best, float(diff))
+        return False, best
 
     def _detect_mail_selection_mode(self, screenshot) -> Tuple[bool, float]:
         if "mail_selection_mode" not in self.frames:

@@ -2,6 +2,8 @@
 
 from unittest.mock import Mock, call
 
+import os
+import cv2
 import numpy as np
 
 import read_email_task
@@ -182,3 +184,18 @@ def test_run_claims_reward_dismisses_popup_and_returns_to_main_city(monkeypatch)
         call(screenshot),
         call(screenshot),
     ]
+
+
+def test_mail_screen_is_found_while_a_system_broadcast_covers_its_header():
+    path = os.path.join(os.path.dirname(__file__), "fixtures", "mail_under_broadcast_note10.png")
+    screen = cv2.imread(path)
+    task = _bare_task(_Adapter())
+    task._load_frames()
+
+    assert task._detect_mail_screen(screen)[0] is True
+    assert task._detect_reward_mail_available(screen)[0]
+
+    city = cv2.imread(os.path.join(os.path.dirname(__file__), "fixtures", "city_fog_edge.png"))
+    assert task._detect_mail_screen(city)[0] is False
+    dimmed = (screen * 0.5).astype(np.uint8)                     # a reward popup over the mail list
+    assert task._detect_mail_screen(dimmed)[0] is False
