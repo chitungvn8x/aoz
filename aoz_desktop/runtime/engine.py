@@ -793,6 +793,36 @@ class ProfileRunner(QObject):
             if watch:
                 device.watch_game = False
 
+    def _opening_shown(self, dialog_counts: bool, tries: int = 2) -> bool:
+        if self._device_adapter is None or self._stop_event.is_set():
+            return False
+        try:
+            from account_creation_task import opening_on_screen
+            return opening_on_screen(self._device_adapter, dialog_counts, tries, wait=self._stop_event.wait)
+        except Exception as exc:
+            logger.warning("Opening check failed: %s", exc)
+            return False
+
+    def _log_in_and_play_opening(self, profile: Profile, account_id: str, script_id: str,
+                                 priority_index: int) -> Optional[bool]:
+        """Log in. A character registered elsewhere and never played lands in the opening battles, where no menu
+        exists: play them like for an account created here. None: the opening paused or blocked this script."""
+        storage = getattr(self.profile_service, "storage", None)
+        acc = storage.get_account(account_id) if storage else None
+        never_ran = bool(acc) and not getattr(acc, "resource_snapshot", None)
+        if not (never_ran and self._opening_shown(dialog_counts=False)):
+            if self._switch_to_account_if_needed(profile, account_id):
+                return True
+            if not acc or not self._switch_retryable or not self._opening_shown(dialog_counts=True, tries=4):
+                return False
+        self._emit("log_emitted", "INFO", "CREATE",
+                   f"'{acc.account_name}' chưa chơi phần mở đầu. Bot chơi phần này trước rồi mới chạy kịch bản.")
+        if never_ran:                            # after a restart of the app: carry on without logging in again
+            self.profile_service.advance_account_creation(account_id, "OPENING")
+        if not self._create_account(profile, acc, "OPENING", script_id, priority_index, None):
+            return None
+        return self._switch_to_account_if_needed(profile, account_id)
+
     def _ensure_account(self, profile: Profile, account_id: str, script_id: str, priority_index: int) -> bool:
         """Log into the account of the script. False = the script waits for a later try, or the profile is blocked."""
         retry = self._switch_retry.get(account_id)
@@ -812,11 +842,13 @@ class ProfileRunner(QObject):
         except Exception as exc:
             logger.warning("Game restart before the account switch failed: %s", exc)
 
-        ok = self._switch_to_account_if_needed(profile, account_id)
-        if not ok and self._switch_retryable and not retry and not self._stop_event.wait(3.0):
+        ok = self._log_in_and_play_opening(profile, account_id, script_id, priority_index)
+        if ok is False and self._switch_retryable and not retry and not self._stop_event.wait(3.0):
             self._emit("log_emitted", "WARNING", "ACCOUNT", "Đổi tài khoản chưa được, thử lại ngay một lần.")
             self._reopen_game_if_closed(profile, account_id, switch=False)
-            ok = self._switch_to_account_if_needed(profile, account_id)
+            ok = self._log_in_and_play_opening(profile, account_id, script_id, priority_index)
+        if ok is None:
+            return False
         if ok:
             self._switch_retry.pop(account_id, None)
             return True
@@ -2230,7 +2262,8 @@ class ExecutionEngine(QObject):
                 row = rows.setdefault(account.id, {
                     "account_id": account.id, "account": account.account_name,
                     "profile": self.profile_service.get_profile(pid).name, "script": script.name, "unscheduled": True,
-                    "never_ran": not account.resource_snapshot and account.creation_state != "CREATED",
+                    "never_ran": account.creation_state == "PENDING" or (
+                        not account.resource_snapshot and account.creation_state != "CREATED"),
                     "to_create": account.creation_state == "PENDING"})
                 if script.name not in row["script"].split(", "):
                     row["script"] += ", " + script.name

@@ -716,6 +716,7 @@ class SwitchAccountTask:
     def _verify_logged_in_state(self, timeout_s: float = DEFAULT_POST_LOGIN_VERIFY_TIMEOUT_S) -> bool:
         """Verify that game transitions to Main City / World Map after login, dismissing any popups."""
         deadline = time.time() + timeout_s
+        tutorial_check_at = time.time() + 10.0
         while time.time() < deadline:
             if self._cancel_requested or self._stop_requested:
                 return False
@@ -741,6 +742,18 @@ class SwitchAccountTask:
                         continue
                 except StopIteration:
                     pass
+
+            # A character that was registered but never played starts in the opening battles: no city will come.
+            # The engine plays them; do not tap around in there until the timeout.
+            if time.time() >= tutorial_check_at:
+                try:
+                    from account_creation_task import opening_on_screen
+                    if opening_on_screen(self.adapter, wait=self._sleep):
+                        logger.info("Login landed in the opening battles of a new character.")
+                        return False
+                except Exception as e:
+                    logger.debug("opening check error: %s", e)
+                tutorial_check_at = time.time() + 10.0
 
             # 3. Use entry_recovery to dismiss post-login ads/banners with bounded recovery slice
             # Bounded slice prevents inner recovery from blocking the outer loop deadline (max_attempts=2 per slice)

@@ -24,6 +24,7 @@ import numpy as np
 
 import city_expansion_task as ce
 from city_expansion_task import CityExpansionConfig, CityExpansionTask, CityExpansionTaskResult, Screen
+from roi_adapter import ReferenceFrame
 from screen_text import ScreenText, fold, read_text
 
 # Trang thai luu tren tai khoan (FarmAccount.creation_state); "" = da xong / tai khoan binh thuong.
@@ -142,6 +143,11 @@ def _resource_bar_only(text: ScreenText) -> bool:
     return any(re.search(r"\d+[.,]\dK", t) and b[3] < .08 * text.height for t, b in text.line_texts())
 
 
+def _in_battle(top: ScreenText) -> bool:
+    """Dang trong tran: thanh quang duong '105m' o giua mep tren."""
+    return any(re.search(r"\d+\s*m$", t) for t, b in top.line_texts() if .3 < b[0] / top.width < .7)
+
+
 def _norm_user(value: str) -> str:
     return fold(value).replace(" ", "").replace("o", "0").replace("l", "1").replace("i", "1")
 
@@ -199,6 +205,39 @@ def rename_is_free(img: np.ndarray) -> Optional[bool]:
         return False
     card = any(read_text(img, (.36, .505, .85, .57), s).find("doi ten nhan vat", threshold=.75) for s in (3, 4, 2))
     return True if card else None
+
+
+OPENING_SCREENS = {NewScreen.OPENING_MAP, NewScreen.OFFICER, NewScreen.TITAN_WAKE, NewScreen.TITAN_WAKING,
+                   Screen.BATTLE_WON, Screen.BATTLE_LOST}
+
+
+def is_opening(img: np.ndarray, dialog_counts: bool = False) -> bool:
+    """Anh (khung chuan) la phan mo dau cua tai khoan moi: chua co thanh pho nen khong mo duoc menu."""
+    text = read_text(img)
+    screen = classify_new(text)
+    if screen is None:
+        text, screen = ce.recognise(img)
+    if screen == Screen.BATTLE_WON:            # hop thuong "Hoan thanh nhom nhiem vu" trong thanh cung doc ra man nay
+        return text.find("xac nhan", (.3, .74, .7, .84), .7) is None
+    if screen != Screen.UNKNOWN:
+        return screen in OPENING_SCREENS or (dialog_counts and screen == Screen.DIALOG)
+    top = read_text(img, (0, .04, 1, .13), 3)
+    return bool(_in_battle(top) or _resource_bar_only(top) or ce.find_titan_icon(img) or find_battle_ring(img))
+
+
+def opening_on_screen(adapter: Any, dialog_counts: bool = False, tries: int = 2, pause_s: float = 1.5,
+                      wait: Callable[[float], Any] = time.sleep) -> bool:
+    """Tai khoan tu dang ky roi moi dua vao app: dang nhap xong roi vao tran mo dau. Can hai anh lien tiep."""
+    view, seen = ReferenceFrame(adapter), 0
+    for left in range(tries - 1, -1, -1):
+        img = view.capture()
+        seen = seen + 1 if getattr(img, "size", 0) and is_opening(img, dialog_counts) else 0
+        if seen >= 2:
+            return True
+        if left + seen < 2:                    # khong con du luot de thay hai lan
+            return False
+        wait(pause_s)
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -294,8 +333,8 @@ class AccountCreationTask(CityExpansionTask):
                 if ce.classify(img, corner) == Screen.DIALOG:
                     return corner, Screen.DIALOG
             top = read_text(img, (0, .04, 1, .13), 3)
-            if any(re.search(r"\d+\s*m$", t) for t, b in top.line_texts() if .3 < b[0] / text.width < .7):
-                return text, Screen.UNKNOWN    # dang trong tran: thanh quang duong '105m'
+            if _in_battle(top):
+                return text, Screen.UNKNOWN
             if ce.find_titan_icon(img):
                 return text, NewScreen.TUTORIAL_CITY
             if find_battle_ring(img):

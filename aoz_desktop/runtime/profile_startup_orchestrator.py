@@ -760,6 +760,19 @@ class ProfileStartupOrchestrator:
             return "IN_GAME_OBSTRUCTED"
         return "UNKNOWN"
 
+    def _opening_shown(self, adapter: Any) -> bool:
+        """The character on screen was never played: its opening battles have no way to MAIN_CITY yet.
+        The engine plays them when it logs in to the account."""
+        try:
+            from account_creation_task import opening_on_screen
+            shown = opening_on_screen(adapter, wait=self.sleep_fn)
+        except Exception as exc:
+            logger.debug("Opening check failed: %s", exc)
+            return False
+        if shown:
+            logger.info("[Startup] The game shows the opening battles of a new character; MAIN_CITY is not required.")
+        return shown
+
     def wait_for_game_screen_ready(
         self,
         adapter: Any,
@@ -1085,6 +1098,9 @@ class ProfileStartupOrchestrator:
                 error_code="ERR_CANCELLED",
             )
 
+        if detected_screen_state in ("UNKNOWN", "IN_GAME_OBSTRUCTED") and self._opening_shown(active_adapter):
+            return None
+
         if detected_screen_state == "UNKNOWN":
             return StartupResult(
                 success=False,
@@ -1136,6 +1152,8 @@ class ProfileStartupOrchestrator:
                 timeout_s=login_timeout,
                 pre_detected_state=detected_screen_state,
             ):
+                if self._opening_shown(active_adapter):
+                    return None
                 return StartupResult(
                     success=False,
                     stage="LOGIN",
