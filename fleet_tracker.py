@@ -24,6 +24,10 @@ import numpy as np
 
 
 MAX_MARCH_ROWS = 10
+# "X Nhiều hơn ▼" is searched this far below the 2nd bar. After the list was opened and
+# folded again the game leaves the label where the last bar had been, 35 px per hidden
+# march (live 2026-12-25, Note10+).
+MORE_ROW_SPAN = 45 + 35 * 5
 
 # "Truyền thanh hệ thống" (system broadcast) scrolls over every phone at once,
 # up to a minute. On the Note10+ it lies on top of the march list (y 105..167),
@@ -90,9 +94,12 @@ def _top_inset(screenshot: np.ndarray) -> int:
 
 # Countdown on a march bar: "01:45:58" / "08:16"; OCR often turns ':' into '.' or ','.
 _BAR_TIMER_RE = re.compile(r"(?<!\d)(\d{1,2})[:.,;*](\d{2})(?:[:.,;*](\d{2}))?(?!\d)")
+# All three groups present, whatever OCR put between them ("09.38 28", "08.18-11", "09*.43.58").
+# Must win over _BAR_TIMER_RE, which would take 9h38m28s for 9m38s.
+_BAR_HMS_RE = re.compile(r"(?<!\d)(\d{1,2})[:.,;*'-]{1,2}\s?(\d{2})[\s:.,;*'-]{1,2}(\d{2})(?!\d)")
 # Gathering bars read "Thu thập (Tiến hành)" (VN) / "Gathering" (EN). OCR is
 # English-only, so match loosely: "Thu thap", "Thuuiap", "Thujtiap", ...
-_GATHER_STATUS_RE = re.compile(r"\bthu|gather|collect", re.IGNORECASE)
+_GATHER_STATUS_RE = re.compile(r"\b\w?thu|\bt[il1]?u|gather|collect", re.IGNORECASE)
 
 
 # Gather march states (VN): "Thu thập (Trên đường)" = travelling to the mine,
@@ -123,6 +130,9 @@ def _hms(h: int, mnt: int, s: int) -> Optional[int]:
 
 
 def _parse_bar_timer(text: str) -> Optional[int]:
+    m = _BAR_HMS_RE.search(text or "")
+    if m:
+        return _hms(int(m.group(1)), int(m.group(2)), int(m.group(3)))
     m = _BAR_TIMER_RE.search(text or "")
     if m:
         a, b, c = m.group(1), m.group(2), m.group(3)
@@ -253,8 +263,8 @@ class FleetTracker:
                     return True
         return False
 
-    @staticmethod
-    def _find_bar_rows(screenshot: np.ndarray) -> list:
+    @classmethod
+    def _find_bar_rows(cls, screenshot: np.ndarray) -> list:
         """Locate march bars by the solid green button on their right side.
 
         Every visible march bar ends with a green button ("Speed Up"/"Tăng tốc"
@@ -269,6 +279,28 @@ class FleetTracker:
             return []
         y_lo, y_hi = 80, min(h, 80 + 45 * MAX_MARCH_ROWS + 10)
         hsv = cv2.cvtColor(screenshot[y_lo:y_hi, 125:195], cv2.COLOR_BGR2HSV)
+        rows = cls._button_rows(hsv, y_lo)
+        if len(rows) == 2:
+            # Unfolding the list a second time leaves the rows below the 2nd one half transparent
+            # (live 2026-12-25). Dark green alone could be grass: the ▲ must sit right under them.
+            dim = cv2.inRange(hsv, np.array([35, 70, 30]), np.array([85, 255, 255]))
+            dim = (dim > 0).sum(axis=1) >= 25
+            pitch, height = rows[1][0] - rows[0][0], rows[1][1] - rows[1][0]
+            faded = list(rows)
+            while len(faded) < MAX_MARCH_ROWS:
+                top = faded[-1][0] + pitch
+                if dim[top - y_lo:top - y_lo + height].sum() < .45 * height:
+                    break
+                faded.append((top, top + height))
+            y0 = faded[-1][1] + 2
+            if len(faded) > 2 and cls._find_dropdown_triangle(
+                    screenshot[y0:min(h, y0 + 45), 0:min(w, 130)], pointing_down=False) is not None:
+                return faded
+        return rows
+
+    @staticmethod
+    def _button_rows(hsv: np.ndarray, y_lo: int) -> list:
+        """Rows of bright green buttons, one bar height apart."""
         green = cv2.inRange(hsv, np.array([35, 80, 80]), np.array([85, 255, 255]))
         filled = (green > 0).sum(axis=1) >= 25
 
@@ -397,7 +429,7 @@ class FleetTracker:
             return 0
         if len(rows) >= 2:
             y0 = rows[-1][1] + 2
-            region = screenshot[y0:min(h, y0 + 45), 0:min(w, 130)]
+            region = screenshot[y0:min(h, y0 + MORE_ROW_SPAN), 0:min(w, 130)]
         else:
             y0 = 175
             region = screenshot[175:205, 0:75]
@@ -413,7 +445,8 @@ class FleetTracker:
             # toggles and >= 0.27 elsewhere.
             res_tri = cv2.matchTemplate(region, tmpl, cv2.TM_SQDIFF_NORMED)
             min_tri, _, (tx, ty), _ = cv2.minMaxLoc(res_tri)
-            tri = (tx, ty, tmpl.shape[1], tmpl.shape[0]) if min_tri <= 0.15 else None
+            limit = 0.15 if ty + tmpl.shape[0] <= 45 else 0.05       # lower down: map tiles, be strict
+            tri = (tx, ty, tmpl.shape[1], tmpl.shape[0]) if min_tri <= limit else None
         if tri is None:
             return 0
 
@@ -453,6 +486,14 @@ class FleetTracker:
         y0 = rows[-1][1] + 2
         region = frame[y0:min(h, y0 + 45), 0:min(w, 130)]
         tri = self._find_dropdown_triangle(region, pointing_down=not expanded)
+        tmpl = self.dropdown_triangle_template
+        if tri is None and not expanded and tmpl is not None:
+            # Lower down: only the strict template match, see MORE_ROW_SPAN.
+            region = frame[y0:min(h, y0 + MORE_ROW_SPAN), 0:min(w, 130)]
+            if region.shape[0] >= tmpl.shape[0] and region.shape[1] >= tmpl.shape[1]:
+                score, _, (mx, my), _ = cv2.minMaxLoc(cv2.matchTemplate(region, tmpl, cv2.TM_SQDIFF_NORMED))
+                if score <= 0.05:
+                    tri = (mx, my, tmpl.shape[1], tmpl.shape[0])
         if tri is None:
             return None
         tx, ty, tw, th = tri
@@ -468,7 +509,8 @@ class FleetTracker:
                     reader = None
             if reader is None:
                 return None
-            band = frame[y0:min(h, y0 + 40), 0:min(w, 130)]
+            b0 = y0 + max(0, ty - 20)
+            band = frame[b0:min(h, b0 + 40), 0:min(w, 130)]
             try:
                 up = cv2.resize(band, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
                 words = " ".join(

@@ -17,6 +17,8 @@ from functools import wraps
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any
 
+from gather_wake import merge_wakes
+
 logger = logging.getLogger(__name__)
 
 
@@ -300,7 +302,10 @@ class PriorityScheduler:
     def _effective_deadline(
         self, wake_key: Tuple[str, str, str], now: Optional[float] = None
     ) -> Optional[float]:
-        """Return the earliest still-future gather/building deadline."""
+        """Return the earliest still-future gather/building deadline.
+
+        Two deadlines within a few minutes become one run, at the later of them.
+        """
         current = time.time() if now is None else now
         candidates = [
             deadline for deadline in (
@@ -309,7 +314,7 @@ class PriorityScheduler:
             )
             if deadline is not None and deadline > current
         ]
-        return min(candidates) if candidates else None
+        return merge_wakes(candidates)
 
     def _deadline_source(self, wake_key: Tuple[str, str, str], deadline: float) -> str:
         """Name the source selected for a unified auto-schedule deadline."""
@@ -460,7 +465,6 @@ class PriorityScheduler:
         auto_schedule_enabled: bool = True,
         schedule_config: Optional[Dict[str, Any]] = None,
         source: str = "USER",
-        ignore_building_wake: bool = False,
     ):
         """
         After script finishes, schedule next cycle:
@@ -586,8 +590,6 @@ class PriorityScheduler:
             # Preserve both sources. The deadline which triggered this run is now
             # expired, while the other source may still be a valid future wake.
             wake_key = (profile_id, account_id, script_id)
-            if ignore_building_wake:
-                self._building_wakes.pop(wake_key, None)
             effective_next = self._effective_deadline(wake_key)
             if effective_next is not None:
                 effective_source = self._deadline_source(wake_key, effective_next)

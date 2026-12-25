@@ -512,10 +512,10 @@ def test_gather_free_slots_takes_min_of_existing_and_new_due_at(mock_adapter):
         assert res_b.next_wake_at == pytest.approx(earlier_existing)
 
 
-def test_gather_mid_run_failure_preserves_existing_gather_due_at(mock_adapter):
+def test_gather_mid_run_failure_keeps_existing_due_when_it_is_sooner(mock_adapter):
     import time
     adapter = UnifiedTaskAdapter("gather_task", mock_adapter)
-    existing_due = time.time() + 7200.0
+    existing_due = time.time() + 900.0            # sooner than the 30-minute refill try
     with patch("gather_task.GatherTask") as MockGather, \
          patch("fleet_tracker.FleetTracker") as MockTracker:
         from gather_task import GatherResult, GameState

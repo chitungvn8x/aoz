@@ -190,74 +190,21 @@ def parse_time_to_seconds(text: Any) -> Optional[int]:
 
 def read_formation_travel_time(
     screenshot: np.ndarray,
-    pattern_dir: str = "patterns/Gather",
+    button: Optional[Tuple[float, float]] = None,
     ocr_reader=None,
-    default_fallback_seconds: int = 60,
-) -> int:
-    """
-    Reads one-way travel time above the Set Out button on the Formation screen.
+    default_fallback_seconds: Optional[int] = 60,
+) -> Optional[int]:
+    """One-way march time shown above the Set Out button of the Formation screen.
 
-    Uses landmark 'frame_formation_travel_time' (.png and .pickle).
-    Returns travel time in seconds, or default_fallback_seconds on failure.
+    button: centre of Set Out in pixels; without it the usual place at the bottom is used.
+    Returns default_fallback_seconds when the clock cannot be read.
     """
-    if screenshot is None or screenshot.size == 0:
+    if not isinstance(screenshot, np.ndarray) or screenshot.size == 0:
         return default_fallback_seconds
-
-    p_png = os.path.join(pattern_dir, "frame_formation_travel_time.png")
-    p_pickle = os.path.join(pattern_dir, "frame_formation_travel_time.pickle")
-
+    from build_clock import read_travel_clock
     h, w = screenshot.shape[:2]
-    crop = None
-
-    # Method 1: Template match
-    if os.path.exists(p_png):
-        tmpl = cv2.imread(p_png)
-        if tmpl is not None and h >= tmpl.shape[0] and w >= tmpl.shape[1]:
-            try:
-                res = cv2.matchTemplate(screenshot, tmpl, cv2.TM_SQDIFF_NORMED)
-                min_val, _, min_loc, _ = cv2.minMaxLoc(res)
-                if min_val <= 0.25:
-                    x, y = min_loc
-                    th, tw = tmpl.shape[:2]
-                    crop = screenshot[y:y+th, x:x+tw]
-            except Exception:
-                pass
-
-    # Method 2: Fallback to pickle ref_box
-    if crop is None and os.path.exists(p_pickle):
-        try:
-            with open(p_pickle, 'rb') as f:
-                pdata = pickle.load(f)
-            ref = pdata.get('ref_box') or pdata.get('click')
-            if ref:
-                (rx1, ry1), (rx2, ry2) = ref
-                x1, y1 = int(round(rx1 * w)), int(round(ry1 * h))
-                x2, y2 = int(round(rx2 * w)), int(round(ry2 * h))
-                crop = screenshot[y1:y2, x1:x2]
-        except Exception:
-            pass
-
-    if crop is None or crop.size == 0:
-        return default_fallback_seconds
-
-    # Run OCR on cropped region
-    reader = ocr_reader or get_easyocr_reader()
-    if reader is None:
-        return default_fallback_seconds
-
-    try:
-        # Upscale for OCR accuracy
-        crop_up = cv2.resize(crop, (0, 0), fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-        texts = reader.readtext(crop_up, detail=0)
-        for t in texts:
-            sec = parse_time_to_seconds(t)
-            if sec is not None and sec > 0:
-                print(f"[gather_scheduler] Parsed travel time: '{t}' -> {sec}s")
-                return sec
-    except Exception as e:
-        print(f"[gather_scheduler] read_formation_travel_time OCR exception: {e}")
-
-    return default_fallback_seconds
+    x, y = button or (333 * w / 400.0, h - 29 * w / 400.0)
+    return read_travel_clock(screenshot, x, y, ocr_reader) or default_fallback_seconds
 
 
 def read_march_queue_gather_time(

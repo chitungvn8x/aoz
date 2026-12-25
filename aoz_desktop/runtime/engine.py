@@ -113,7 +113,8 @@ class ProfileRunner(QObject):
         self.task_history: List[Dict[str, Any]] = []
         self.script_history: List[Dict[str, Any]] = []
         self._script_errors: List[Dict[str, Any]] = []
-        self._script_cycle_counts: Dict[Tuple[str, str, str], int] = {}
+        # Per (account, script): refill tries in a row and the gather fleets that are out.
+        self._gather_memory: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self._resource_control_lock = threading.RLock()
         self._resource_requests_lock = threading.Lock()
         self._resource_refresh_pending = set()
@@ -738,12 +739,16 @@ class ProfileRunner(QObject):
             if guard is not None:
                 guard.release(self.profile_id)
 
-    def _defer_cycle(self, account_id: str, script_id: str, priority_index: int, next_wake_at: float) -> None:
-        """Run this script again at next_wake_at; the dispatch loop must not queue it again for right now."""
-        self._cycle_deferred = True
-        self.scheduler.record_building_wake(
-            profile_id=self.profile_id, account_id=account_id, script_id=script_id,
-            priority_index=max(0, priority_index), next_wake_at=next_wake_at)
+    def _remember_gather(self, account_id: str, script_id: str, sent: Dict[str, Any]) -> None:
+        """Carry the refill tries and the fleets over to the next gather run."""
+        if "fleets_out" not in sent:
+            return
+        memory = self._gather_memory.setdefault((account_id, script_id), {})
+        if sent.get("refill_retry"):
+            memory["refills"] = memory.get("refills", 0) + 1
+        elif sent["fleets_out"] >= int(sent.get("fleet_count") or 0):
+            memory["refills"] = 0
+        memory["fleets"] = list(sent.get("fleets") or [])
 
     def _event_boss_hooks(self, account_id: str, script_id: str, priority_index: int) -> Dict[str, Any]:
         from event_boss import EventBossLedger
@@ -773,6 +778,13 @@ class ProfileRunner(QObject):
             profile_id=self.profile_id, account_id=account_id, script_id=script_id)
         return bool(eff.get("auto_schedule_enabled", True)) and str(
             eff.get("schedule_mode") or "").upper() in ("GATHER", "AUTO", "AUTO_SCHEDULE")
+
+    def _defer_cycle(self, account_id: str, script_id: str, priority_index: int, next_wake_at: float) -> None:
+        """Run this script again at next_wake_at; the dispatch loop must not queue it again for right now."""
+        self._cycle_deferred = True
+        self.scheduler.record_building_wake(
+            profile_id=self.profile_id, account_id=account_id, script_id=script_id,
+            priority_index=max(0, priority_index), next_wake_at=next_wake_at)
 
     def _create_account(self, profile: Profile, acc, state: str, script_id: str, priority_index: int, guard) -> bool:
         account_id, storage = acc.id, self.profile_service.storage
@@ -1177,7 +1189,6 @@ class ProfileRunner(QObject):
             self.scheduler._task_offsets.pop(cycle_key, None)
 
             # Requeue script after completion
-            cycle_count = self._script_cycle_counts.get(cycle_key, 0)
             self.scheduler.requeue_after_completion(
                 profile_id=self.profile_id,
                 account_id=account_id,
@@ -1187,9 +1198,7 @@ class ProfileRunner(QObject):
                 schedule_mode=eff_sched.get("schedule_mode", script.schedule_mode),
                 auto_schedule_enabled=auto_sched_enabled,
                 schedule_config=eff_sched.get("schedule_config"),
-                ignore_building_wake=(cycle_count >= 1 and not expansion_step),
             )
-            self._script_cycle_counts[cycle_key] = cycle_count + 1
             self._emit("log_emitted", "INFO", "SCRIPT", f"Script '{script.name}' cycle finished for account '{account_id}'.")
             self._current_task_key = None
             self._current_task_name = None
@@ -1361,6 +1370,9 @@ class ProfileRunner(QObject):
                 cfg_copy["_existing_gather_due_at"] = self.scheduler.get_gather_wake(
                     self.profile_id, account_id, script_id
                 )
+                memory = self._gather_memory.get((account_id, script_id), {})
+                cfg_copy["_refill_retries"] = memory.get("refills", 0)
+                cfg_copy["_gather_fleets"] = memory.get("fleets")
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_monster_plan_size"] = getattr(self, "_monster_plan_size", None)
             elif task_key == "monster_task":
@@ -1681,9 +1693,13 @@ class ProfileRunner(QObject):
                 "timestamp": time.time(),
             })
 
+            if task_key == "gather_task":
+                self._remember_gather(account_id, script_id, dict(getattr(res, "telemetry", None) or {}))
+
             # Register task-specific dynamic deadlines without overwriting the
             # other source (gather return versus building completion).
-            if res.next_wake_at is not None and res.next_wake_at > time.time():
+            if (res.next_wake_at is not None and res.next_wake_at > time.time()
+                    and (task_key != "building_upgrade_task" or self._follows_dynamic_schedule(account_id, script_id))):
                 record_wake = (
                     self.scheduler.record_building_wake
                     if task_key in ("building_upgrade_task", "city_expansion_task", "city_development_task")

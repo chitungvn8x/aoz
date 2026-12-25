@@ -741,33 +741,35 @@ def test_gather_task_receives_existing_gather_due_at_without_mutating_saved_conf
     assert "_existing_gather_due_at" not in saved_cfg
 
 
-def test_execute_script_ignores_building_wake_from_run_2_onwards(scoped_engine_env):
+@pytest.mark.parametrize("mode,auto,kept", [("GATHER", True, True), ("USER", True, False), ("GATHER", False, False)])
+def test_building_time_is_recorded_only_for_the_auto_schedule(scoped_engine_env, mode, auto, kept):
     from aoz_desktop.runtime.engine import ProfileRunner
 
     env = scoped_engine_env
     ph = env["phone_with_accounts"][0]
-    acc = env["p_service"].list_accounts_for_profile(ph.id)[0]
-    script = env["s_service"].create_script("Auto Gather Script")
-    env["s_service"].append_task_to_script(script.id, "gather_task")
-    env["s_service"].set_account_script_toggle(acc.id, script.id, enabled=True)
+    runner = ProfileRunner(profile_id=ph.id, profile_service=env["p_service"], script_service=env["s_service"],
+                           scheduler=env["scheduler"], device_adapter_factory=lambda _: MagicMock())
+    eff = {"schedule_mode": mode, "auto_schedule_enabled": auto}
+    with patch.object(env["s_service"], "resolve_effective_schedule", return_value=eff):
+        assert runner._follows_dynamic_schedule("acc", "script") is kept
 
-    runner = ProfileRunner(
-        profile_id=ph.id,
-        profile_service=env["p_service"],
-        script_service=env["s_service"],
-        scheduler=env["scheduler"],
-        device_adapter_factory=lambda _: MagicMock(),
-    )
-    runner._device_adapter = MagicMock()
-    runner._current_account_id = acc.id
 
-    with patch.object(runner, "_switch_to_account_if_needed", return_value=True), \
-         patch.object(runner, "_execute_single_task_with_recovery", return_value=True), \
-         patch.object(env["scheduler"], "requeue_after_completion") as mock_requeue:
-        runner._execute_script_pipeline(ph, acc.id, script.id, 0)
-        runner._execute_script_pipeline(ph, acc.id, script.id, 0)
+def test_refill_tries_are_counted_until_all_fleets_are_out(scoped_engine_env):
+    from aoz_desktop.runtime.engine import ProfileRunner
 
-    assert mock_requeue.call_count == 2
-    assert mock_requeue.call_args_list[0].kwargs["ignore_building_wake"] is False
-    assert mock_requeue.call_args_list[1].kwargs["ignore_building_wake"] is True
+    env = scoped_engine_env
+    ph = env["phone_with_accounts"][0]
+    runner = ProfileRunner(profile_id=ph.id, profile_service=env["p_service"], script_service=env["s_service"],
+                           scheduler=env["scheduler"], device_adapter_factory=lambda _: MagicMock())
+
+    def after(out, refill, fleets=()):
+        runner._remember_gather("acc", "script", {
+            "fleets_out": out, "fleet_count": 3, "refill_retry": refill, "fleets": list(fleets)})
+        return runner._gather_memory[("acc", "script")]
+
+    assert after(2, True, [{"travel": 4000}])["refills"] == 1
+    assert after(2, True)["refills"] == 2
+    assert after(2, False)["refills"] == 2                # still short: no third try in a row
+    assert after(3, False, [{"travel": 60}]) == {"refills": 0, "fleets": [{"travel": 60}]}
+
 

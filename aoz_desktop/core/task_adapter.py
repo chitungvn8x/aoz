@@ -241,36 +241,181 @@ class UnifiedTaskAdapter:
         else:
             return self._run_adr0005_standard_task(cfg)
 
-    def _read_gather_remaining_seconds(self, screenshot) -> Optional[int]:
-        """Longest remaining gather countdown among all marches on the World Map.
+    def _stop_requested(self) -> bool:
+        return self._stop_event.is_set() or self._cancel_event.is_set()
 
-        Reads the visible march bars; when more marches hide under
-        "X Nhiều hơn ▼" the list is expanded, read, and collapsed again.
+    def _pause(self, seconds: float) -> None:
+        """Sleep in short steps so that Stop works; the caller checks _stop_requested()."""
+        until = time.monotonic() + seconds
+        while not self._stop_requested():
+            left = until - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(1.0, left))
 
-        Never raises: an unexpected exception in a task marks the profile
-        BLOCKED, while an unread timer only means "no dynamic wake"
-        (the scheduler then uses its fallback interval).
-        """
+    def _read_march_rows_now(self) -> tuple:
+        """(rows, time of the reading). Never raises: an unread list only means no exact wake time."""
+        from fleet_tracker import close_broadcast
+        at = time.time()
         try:
-            return self._read_gather_remaining_seconds_unsafe(screenshot)
+            screen = self.device_adapter.capture_game_area()
+            for _ in range(2):
+                if not close_broadcast(self.device_adapter, screen):
+                    break
+                self._pause(1.0)
+                at = time.time()
+                screen = self.device_adapter.capture_game_area()
+            if screen is None or getattr(screen, "size", 0) == 0:
+                return [], at
+            return self._read_all_march_rows(screen, keep_open=True), at
+        except InterruptedError:
+            raise
         except Exception as e:
-            logger.warning("[GatherAdapter] Gather timer read failed (no dynamic wake): %s", e)
-            return None
+            logger.warning("[GatherAdapter] March list read failed: %s", e)
+            return [], at
 
-    def _read_gather_remaining_seconds_unsafe(self, screenshot) -> Optional[int]:
+    def _read_confirmed_march_rows(self) -> tuple:
+        """March list whose countdowns were seen going down in two readings (three when needed)."""
+        from gather_wake import OTHER, confirm_rows, march_kind
+
+        first, t1 = self._read_march_rows_now()
+        if not any(march_kind(r) != OTHER for r in first):
+            return first, t1
+        self._pause(2.0)
+        second, t2 = self._read_march_rows_now()
+        rows, at = confirm_rows(first, second, t2 - t1), t2
+        if not second or any(march_kind(r) != OTHER and not r["seconds"] for r in rows):
+            self._pause(2.0)
+            third, t3 = self._read_march_rows_now()
+            if third:
+                by_first = confirm_rows(first, third, t3 - t1)
+                by_second = confirm_rows(second, third, t3 - t2)
+                longer, other = sorted((by_first, by_second), key=len, reverse=True)
+                rows = [{**r, "seconds": r["seconds"] or (other[i]["seconds"] if i < len(other) else None)}
+                        for i, r in enumerate(longer)]
+                at = t3
+            elif not second:
+                rows, at = [{**r, "seconds": None} for r in first], t1
+        logger.info("[GatherAdapter] March list: %s", [(march_kind(r), r["seconds"], r["text"]) for r in rows])
+        return rows, at
+
+    def _wait_for_arrivals(self, dispatched: list) -> None:
+        """Wait for the fleets just sent that reach their mine within 3 minutes of setting out.
+
+        The march time comes from the formation screen: a fleet with a longer way is not waited for.
+        Only when it was not readable there, the march list is watched instead (it also fills in the trip).
+        """
+        from gather_wake import ARRIVAL_WAIT_S, TRAVELLING, arrival_pause, march_kind
+
+        deadline = time.monotonic() + ARRIVAL_WAIT_S
+        unread = [f for f in dispatched if not f.get("travel_read")]
+        near = [f for f in dispatched if f.get("travel_read") and f["travel_time"] <= ARRIVAL_WAIT_S]
+        if near:
+            pause = min(max(f["dispatch_timestamp"] + f["travel_time"] for f in near) + 5.0 - time.time(), ARRIVAL_WAIT_S)
+            if pause > 0 and not unread:
+                logger.info("[GatherAdapter] Waiting %.0fs for %d fleet(s) to reach the mine; march times %s s.",
+                            pause, len(near), [f["travel_time"] for f in dispatched])
+                self._pause(pause)
+        elif not unread:
+            logger.info("[GatherAdapter] All mines are more than 3 minutes away (march times %s s): no waiting.",
+                        [f["travel_time"] for f in dispatched])
+        first_look = True
+        while unread and not self._stop_requested():
+            rows, at = self._read_march_rows_now()
+            left = deadline - time.monotonic()
+            if not rows:
+                # List not readable on this layout: go by the travel times of the formation screen.
+                arrival = max(f.get("dispatch_timestamp", at) + f.get("travel_time", 60) for f in dispatched) + 5.0
+                self._pause(max(0.0, min(arrival - time.time(), left)))
+                break
+            if first_look:
+                first_look = False
+                on_road = [r["seconds"] for r in rows if march_kind(r) == TRAVELLING and r.get("seconds")]
+                for f in unread:
+                    f["travel_time"] = int(max(on_road, default=f.get("travel_time", 60)))
+            pause = arrival_pause(rows, left)
+            if pause is None:
+                break
+            logger.info("[GatherAdapter] Waiting %.0fs for a fleet to reach its mine (%.0fs of the wait left).",
+                        pause, left)
+            self._pause(pause)
+
+    def _gather_return_plan(self, dispatched: list, fleet_count: int, active: int, estimated_s: Optional[int],
+                            existing_due: Optional[float], known_fleets: Optional[list],
+                            refill_retries: int) -> Dict[str, Any]:
+        """When to run again: the first fleet that is home, or a new try to fill an empty slot."""
+        from gather_wake import (HOME_BUFFER_S, OTHER, REFILL_RETRY_MAX, REFILL_RETRY_S, UNREAD_GATHER_S,
+                                 fleets_seen, march_kind, merge_wakes, return_times, trips_of)
+
+        if dispatched and not estimated_s:
+            self._wait_for_arrivals(dispatched)
+        rows, at = self._read_confirmed_march_rows()
+        if len(rows) > 2:
+            self._fold_march_list()
+        known = list(known_fleets or []) + [
+            {"travel": f.get("travel_time"), "arrive_at": f.get("dispatch_timestamp", at) + f.get("travel_time", 60),
+             "ends_at": None} for f in dispatched]
+        fleets = [r for r in rows if march_kind(r) != OTHER]
+        if fleets:
+            trips = trips_of(fleets, at, known)
+            times = return_times(fleets, at, estimated_s, trips)
+            known = fleets_seen(fleets, at, trips)
+            out = len(fleets)
+            logger.info("[GatherAdapter] One-way march times: %s s.", trips)
+        else:
+            out = active + len(dispatched)
+            times = [float(existing_due)] if existing_due else []
+            left = None if estimated_s or not (dispatched or out > 0 and not times) else self._read_legacy_gather_seconds()
+            now = time.time()
+            for f in dispatched:
+                trip = f.get("travel_time", 60)
+                times.append(now + left + trip + HOME_BUFFER_S if left else
+                             f.get("dispatch_timestamp", at) + 2 * trip + (estimated_s or UNREAD_GATHER_S) + HOME_BUFFER_S)
+            if out > 0 and not times:
+                times.append(now + (left or estimated_s or UNREAD_GATHER_S) + HOME_BUFFER_S)
+
+        missing = max(0, fleet_count - out)
+        refill = missing > 0 and refill_retries < REFILL_RETRY_MAX
+        if refill:
+            times.append(time.time() + REFILL_RETRY_S)
+        wake = merge_wakes(times)
+        logger.info("[GatherAdapter] %d of %d gather fleet(s) out, home in %s min%s -> next run in %s min.",
+                    out, fleet_count, [round((t - time.time()) / 60) for t in sorted(times)],
+                    f" (incl. refill try {refill_retries + 1}/{REFILL_RETRY_MAX})" if refill else "",
+                    round((wake - time.time()) / 60) if wake else None)
+        return {"next_wake_at": wake, "fleets_out": out, "refill_retry": refill, "fleets": known}
+
+    def _read_legacy_gather_seconds(self) -> Optional[int]:
+        """Gather countdown through the older template path (layouts without readable march bars)."""
         from gather_scheduler import read_march_queue_gather_time
-
-        if screenshot is None or getattr(screenshot, "size", 0) == 0:
+        try:
+            return read_march_queue_gather_time(
+                self.device_adapter.capture_game_area(), default_fallback_seconds=None)
+        except InterruptedError:
+            raise
+        except Exception as e:
+            logger.warning("[GatherAdapter] Gather timer read failed: %s", e)
             return None
-        rows = self._read_all_march_rows(screenshot)
-        if not rows:  # legacy layouts / template path
-            return read_march_queue_gather_time(screenshot, default_fallback_seconds=None)
-        secs = [r["seconds"] for r in rows if r["gathering"] and r["seconds"]]
-        logger.info("[GatherAdapter] March list: %s -> gather timers %s", [r["text"] for r in rows], secs)
-        return max(secs) if secs else None
 
-    def _read_all_march_rows(self, screenshot) -> list:
-        """Every march bar; a list folded under "X Nhiều hơn" is opened and closed again."""
+    def _fold_march_list(self) -> None:
+        """Close the march list again when a reading left it open."""
+        from fleet_tracker import FleetTracker
+        try:
+            screen = self.device_adapter.capture_game_area()
+            toggle = FleetTracker().find_list_toggle(screen, expanded=True)
+            if toggle is not None and hasattr(self.device_adapter, "click"):
+                self.device_adapter.click(*toggle)
+                time.sleep(0.8)
+        except InterruptedError:
+            raise
+        except Exception as e:
+            logger.warning("[GatherAdapter] March list could not be closed: %s", e)
+
+    def _read_all_march_rows(self, screenshot, keep_open: bool = False) -> list:
+        """Every march bar; a list folded under "X Nhiều hơn" is opened and closed again.
+
+        keep_open: several readings follow, the caller closes it with _fold_march_list().
+        """
         from fleet_tracker import FleetTracker, read_march_rows
 
         rows = read_march_rows(screenshot)
@@ -284,6 +429,8 @@ class UnifiedTaskAdapter:
             rows2 = read_march_rows(expanded) if expanded is not None else []
             if len(rows2) > len(rows):
                 rows = rows2
+                if keep_open:
+                    return rows
             collapse = tracker.find_list_toggle(expanded, expanded=True) if expanded is not None else None
             if collapse is not None:
                 self.device_adapter.click(*collapse)
@@ -342,7 +489,7 @@ class UnifiedTaskAdapter:
         """Run GatherTask with unified fleet limit, proactive FleetTracker check, and dynamic wake extraction."""
         from gather_task import GatherTask, GatherConfig, GatherResult, GameState
         from fleet_tracker import FleetTracker, count_when_visible
-        from gather_scheduler import parse_time_to_seconds, read_march_queue_gather_time
+        from gather_scheduler import parse_time_to_seconds
 
         GATHER_RESOURCE_MAP = {
             "food": "farmstead",
@@ -376,6 +523,13 @@ class UnifiedTaskAdapter:
             and not isinstance(existing_due, bool)
             and float(existing_due) > (time.time() + 60.0)
         )
+        plan_args = {
+            "fleet_count": fleet_count,
+            "estimated_s": parsed_estimated_sec if parsed_estimated_sec and parsed_estimated_sec > 0 else None,
+            "existing_due": float(existing_due) if has_valid_existing else None,
+            "known_fleets": cfg.get("_gather_fleets"),
+            "refill_retries": int(cfg.get("_refill_retries") or 0),
+        }
 
         # Build the task before probing so its state detector/recovery owns the
         # MAIN_CITY -> WORLD_MAP_READY transition. FleetTracker is valid only on map.
@@ -460,16 +614,7 @@ class UnifiedTaskAdapter:
                 "GatherTask: All %d fleets already active on map (%d detected). Handing off to dynamic schedule.",
                 fleet_count, active_fleets
             )
-            next_wake_at = None
-            if has_valid_existing:
-                next_wake_at = float(existing_due)
-            else:
-                if sc_probe is not None and getattr(sc_probe, "size", 0) > 0:
-                    actual_sec = self._read_gather_remaining_seconds(sc_probe)
-                    if actual_sec is not None and actual_sec > 0:
-                        next_wake_at = time.time() + actual_sec + 120.0
-                if next_wake_at is None and parsed_estimated_sec is not None and parsed_estimated_sec > 0:
-                    next_wake_at = time.time() + parsed_estimated_sec + 120.0
+            plan = self._gather_return_plan([], active=active_fleets, **plan_args)
 
             return TaskExecutionResult(
                 task_key=self.canonical_key,
@@ -478,8 +623,11 @@ class UnifiedTaskAdapter:
                 result_type="QUEUE_FULL",
                 summary=f"Gather queue full ({active_fleets}/{fleet_count} active fleets on map). Next wake scheduled.",
                 elapsed_seconds=time.time() - self._start_time,
-                next_wake_at=next_wake_at,
+                next_wake_at=plan["next_wake_at"],
                 telemetry={
+                    "fleets_out": plan["fleets_out"],
+                    "refill_retry": plan["refill_retry"],
+                    "fleets": plan["fleets"],
                     "active_fleets": active_fleets,
                     "fleet_count": fleet_count,
                     "resource_type": mapped_res_type,
@@ -620,7 +768,8 @@ class UnifiedTaskAdapter:
         if isinstance(raw_dispatched, list):
             dispatched_fleets = [f for f in raw_dispatched if isinstance(f, dict)]
 
-        if not dispatched_fleets:
+        success = raw_res in (GatherResult.QUEUE_FULL, GatherResult.TEST_LIMIT_REACHED)
+        if not dispatched_fleets and success:
             last_t = getattr(self._task_instance, "last_travel_time_seconds", None)
             if isinstance(last_t, (int, float)) and last_t > 0:
                 dispatched_fleets = [{
@@ -629,111 +778,18 @@ class UnifiedTaskAdapter:
                     "dispatch_timestamp": self._start_time,
                 }]
 
-        next_wake_at = None
-        gather_mode = None
+        gather_mode = ("MODE_A_ESTIMATED" if plan_args["estimated_s"] else "MODE_B_REALTIME") if dispatched_fleets else None
+        plan = self._gather_return_plan(dispatched_fleets, active=active_fleets, **plan_args)
+        if self._stop_requested():
+            return TaskExecutionResult(
+                task_key=self.canonical_key,
+                success=False,
+                status="CANCELLED",
+                result_type="CANCELLED",
+                summary="GatherTask stopped while reading the fleets' gather times.",
+                elapsed_seconds=time.time() - self._start_time,
+            )
 
-        if dispatched_fleets and raw_res in (GatherResult.QUEUE_FULL, GatherResult.TEST_LIMIT_REACHED):
-            if parsed_estimated_sec is not None and parsed_estimated_sec > 0:
-                # MODE A: User provided estimated harvest time
-                gather_mode = "MODE_A_ESTIMATED"
-                now = time.time()
-                fleet_return_times = []
-                for fleet in dispatched_fleets:
-                    t_disp = fleet.get("dispatch_timestamp", now)
-                    t_travel = fleet.get("travel_time", 60)
-                    t_return = t_disp + (2 * t_travel) + parsed_estimated_sec + 120.0
-                    fleet_return_times.append(t_return)
-                if fleet_return_times:
-                    next_wake_at = max(fleet_return_times)
-                logger.info(
-                    "GatherTask [Mode A]: User estimated time = %ds. Next wake at %s (latest of %d fleets).",
-                    parsed_estimated_sec, str(next_wake_at), len(dispatched_fleets)
-                )
-            else:
-                # MODE B: User left time empty -> Wait for fleets to arrive at mines and read actual gather time
-                gather_mode = "MODE_B_REALTIME"
-                now = time.time()
-                arrival_times = [
-                    f.get("dispatch_timestamp", now) + f.get("travel_time", 60)
-                    for f in dispatched_fleets
-                ]
-                latest_arrival_ts = max(arrival_times) if arrival_times else (now + 60)
-                wait_until_ts = latest_arrival_ts + 5.0  # buffer for arrival animation
-
-                logger.info(
-                    "GatherTask [Mode B]: No estimated time provided. Waiting for all %d fleets to arrive at mines (until %.1f, ~%.1fs)...",
-                    len(dispatched_fleets), wait_until_ts, max(0.0, wait_until_ts - now)
-                )
-
-                wait_poll = 1.0
-                while time.time() < wait_until_ts:
-                    if self._stop_event.is_set() or self._cancel_event.is_set():
-                        logger.info("GatherTask [Mode B]: Stop received during wait for fleet arrival.")
-                        return TaskExecutionResult(
-                            task_key=self.canonical_key,
-                            success=False,
-                            status="CANCELLED",
-                            result_type="CANCELLED",
-                            summary="GatherTask stopped while waiting for fleets to arrive at mines.",
-                            elapsed_seconds=time.time() - self._start_time,
-                        )
-                    time.sleep(wait_poll)
-
-                # Fleets have arrived. Read actual gathering time remaining via OCR
-                sc_map = self.device_adapter.capture_game_area()
-                actual_gather_sec = self._read_gather_remaining_seconds(sc_map)
-
-                # Retry up to 3 times if first read returned None
-                attempts = 0
-                while actual_gather_sec is None and attempts < 3:
-                    if self._stop_event.is_set() or self._cancel_event.is_set():
-                        break
-                    time.sleep(2.0)
-                    sc_map = self.device_adapter.capture_game_area()
-                    actual_gather_sec = self._read_gather_remaining_seconds(sc_map)
-                    attempts += 1
-
-                if actual_gather_sec is not None and actual_gather_sec > 0:
-                    read_time = time.time()
-                    fleet_return_times = []
-                    for fleet in dispatched_fleets:
-                        t_travel = fleet.get("travel_time", 60)
-                        t_return = read_time + actual_gather_sec + t_travel + 120.0
-                        fleet_return_times.append(t_return)
-                    if fleet_return_times:
-                        next_wake_at = max(fleet_return_times)
-                    logger.info(
-                        "GatherTask [Mode B]: Read actual gather time = %ds. Next wake at %s (latest of %d fleets).",
-                        actual_gather_sec, str(next_wake_at), len(dispatched_fleets)
-                    )
-                else:
-                    logger.warning(
-                        "GatherTask [Mode B]: Could not read actual gather time via OCR. No artificial schedule set."
-                    )
-                    next_wake_at = None
-
-        if not dispatched_fleets and raw_res == GatherResult.QUEUE_FULL:
-            if parsed_estimated_sec is not None and parsed_estimated_sec > 0:
-                gather_mode = "MODE_A_ESTIMATED"
-                next_wake_at = time.time() + parsed_estimated_sec + 120.0
-                logger.info(
-                    "GatherTask [Mode A]: Queue full on map. Scheduled next wake at %s based on estimated time %ds.",
-                    str(next_wake_at), parsed_estimated_sec
-                )
-
-        success = raw_res in (GatherResult.QUEUE_FULL, GatherResult.TEST_LIMIT_REACHED)
-        if success:
-            new_due_at = next_wake_at
-            if has_valid_existing:
-                next_wake_at = (
-                    min(float(existing_due), float(new_due_at))
-                    if new_due_at is not None
-                    else float(existing_due)
-                )
-            else:
-                next_wake_at = new_due_at
-        elif has_valid_existing and next_wake_at is None:
-            next_wake_at = float(existing_due)
         res_str = raw_res.value if hasattr(raw_res, "value") else str(raw_res)
 
         return TaskExecutionResult(
@@ -743,8 +799,11 @@ class UnifiedTaskAdapter:
             result_type=res_str,
             summary=f"Gather completed with result: {res_str}",
             elapsed_seconds=elapsed,
-            next_wake_at=next_wake_at,
+            next_wake_at=plan["next_wake_at"],
             telemetry={
+                "fleets_out": plan["fleets_out"],
+                "refill_retry": plan["refill_retry"],
+                "fleets": plan["fleets"],
                 "travel_seconds": getattr(self._task_instance, "last_travel_time_seconds", None),
                 "resource_type": mapped_res_type,
                 "fleet_count": fleet_count,

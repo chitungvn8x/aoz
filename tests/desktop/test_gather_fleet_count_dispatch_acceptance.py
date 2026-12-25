@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from aoz_desktop.core.task_adapter import UnifiedTaskAdapter
-from gather_task import GatherTask, GatherConfig, GatherResult, calculate_fleet_ratio
+from gather_task import GatherTask, GatherConfig, GameState, GatherResult, calculate_fleet_ratio
 
 
 class MockAdapter:
@@ -40,6 +40,7 @@ def test_acceptance_fleet_count_3_zero_active_fleets():
          patch("fleet_tracker.FleetTracker") as MockTracker:
         MockTracker.return_value.count_active_fleets.return_value = 0
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.last_travel_time_seconds = 60
         mock_instance.run.return_value = GatherResult.TEST_LIMIT_REACHED
         mock_instance.dispatched_fleets = [
@@ -67,6 +68,7 @@ def test_acceptance_fleet_count_3_one_active_fleet():
          patch("fleet_tracker.FleetTracker") as MockTracker:
         MockTracker.return_value.count_active_fleets.return_value = 1
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.last_travel_time_seconds = 60
         mock_instance.run.return_value = GatherResult.TEST_LIMIT_REACHED
         mock_instance.dispatched_fleets = [
@@ -92,6 +94,7 @@ def test_acceptance_fleet_count_2_zero_active_fleets():
          patch("fleet_tracker.FleetTracker") as MockTracker:
         MockTracker.return_value.count_active_fleets.return_value = 0
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.last_travel_time_seconds = 60
         mock_instance.run.return_value = GatherResult.TEST_LIMIT_REACHED
         MockGather.return_value = mock_instance
@@ -111,6 +114,7 @@ def test_acceptance_all_fleets_active_no_additional_dispatches():
 
     with patch("gather_task.GatherTask") as MockGather, \
          patch("fleet_tracker.FleetTracker") as MockTracker:
+        MockGather.return_value._detect_state.return_value = GameState.WORLD_MAP_READY
         MockTracker.return_value.count_active_fleets.return_value = 3
 
         cfg = {"resource_type": "oil", "max_level": 1, "fleet_count": 3, "estimated_gather_time": "01:00:00"}
@@ -118,7 +122,7 @@ def test_acceptance_all_fleets_active_no_additional_dispatches():
 
         assert res.success is True
         assert res.result_type == "QUEUE_FULL"
-        assert not MockGather.called  # GatherTask NOT even instantiated!
+        MockGather.return_value.run.assert_not_called()
         assert res.next_wake_at is not None
         assert res.next_wake_at > time.time()
 
@@ -131,6 +135,7 @@ def test_acceptance_legacy_max_dispatches_never_throttles_gather():
          patch("fleet_tracker.FleetTracker") as MockTracker:
         MockTracker.return_value.count_active_fleets.return_value = 0
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.last_travel_time_seconds = 45
         mock_instance.run.return_value = GatherResult.TEST_LIMIT_REACHED
         MockGather.return_value = mock_instance
@@ -159,6 +164,7 @@ def test_acceptance_termination_conditions():
         adapter = UnifiedTaskAdapter("gather_task", MockAdapter())
         with patch("gather_task.GatherTask") as MockGather:
             mock_inst = MagicMock()
+            mock_inst._detect_state.return_value = GameState.WORLD_MAP_READY
             mock_inst.last_travel_time_seconds = None
             mock_inst.run.return_value = term_res
             MockGather.return_value = mock_inst

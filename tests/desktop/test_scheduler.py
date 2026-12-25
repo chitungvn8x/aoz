@@ -79,26 +79,25 @@ def test_get_gather_wake_returns_recorded_timestamp():
     assert scheduler.get_gather_wake("p1", "acc_1", "gather_loop") == pytest.approx(wake_time)
 
 
-def test_requeue_after_completion_ignore_building_wake():
+def test_building_wake_survives_every_cycle():
     scheduler = PriorityScheduler()
     now = time.time()
-    building_due = now + 120.0
-    gather_due = now + 3600.0
-
+    building_due, gather_due = now + 1200.0, now + 3600.0
     scheduler.record_gather_wake("p1", "acc_1", "auto_script", 0, gather_due)
     scheduler.record_building_wake("p1", "acc_1", "auto_script", 0, building_due)
+    for _ in range(3):
+        decision = scheduler.requeue_after_completion("p1", "acc_1", "auto_script", 0, schedule_mode="GATHER")
+        assert decision["selected_trigger_source"] == "BUILDING_UPGRADE"
+        assert decision["next_run_at"] == pytest.approx(building_due)
 
-    # Run 1 (ignore_building_wake=False): earliest deadline is BUILDING_UPGRADE
-    decision_1 = scheduler.requeue_after_completion(
-        "p1", "acc_1", "auto_script", 0, schedule_mode="GATHER", ignore_building_wake=False
-    )
-    assert decision_1["selected_trigger_source"] == "BUILDING_UPGRADE"
-    assert decision_1["next_run_at"] == pytest.approx(building_due)
 
-    # Run 2+ (ignore_building_wake=True): building wake is cleared, GATHER drives schedule
-    decision_2 = scheduler.requeue_after_completion(
-        "p1", "acc_1", "auto_script", 0, schedule_mode="GATHER", ignore_building_wake=True
-    )
-    assert decision_2["selected_trigger_source"] == "GATHER"
-    assert decision_2["building_due_at"] is None
-    assert decision_2["next_run_at"] == pytest.approx(gather_due)
+@pytest.mark.parametrize("gap,expected", [(300.0, 1500.0), (900.0, 1200.0)])
+def test_deadlines_close_together_share_one_run(gap, expected):
+    scheduler = PriorityScheduler()
+    now = time.time()
+    scheduler.record_gather_wake("p1", "acc_1", "auto_script", 0, now + 1200.0)
+    scheduler.record_building_wake("p1", "acc_1", "auto_script", 0, now + 1200.0 + gap)
+    decision = scheduler.requeue_after_completion("p1", "acc_1", "auto_script", 0, schedule_mode="GATHER")
+    assert decision["next_run_at"] == pytest.approx(now + expected)
+
+

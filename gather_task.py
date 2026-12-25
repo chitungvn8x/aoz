@@ -11,6 +11,7 @@ Usage:
 """
 
 import cv2
+import numpy as np
 import pickle
 import time
 import os
@@ -1023,17 +1024,35 @@ class GatherTask:
 
         # Read one-way travel time above Set Out button via gather_scheduler
         ocr_started_at = time.perf_counter()
+        travel_sec = None
         try:
-            travel_sec = gather_scheduler.read_formation_travel_time(screenshot)
-            self.last_travel_time_seconds = travel_sec
-            self._pending_fleet_travel_time = travel_sec
-            current_fleet = getattr(self, 'successful_dispatches', 0) + 1
-            print(f"[GatherTask] Fleet {current_fleet} travel time: {travel_sec}s (round-trip: {travel_sec * 2}s)")
+            # The ratio and preset steps above came after `screenshot` was taken.
+            try:
+                fresh = self._capture_screenshot()
+            except InterruptedError:
+                raise
+            except Exception:
+                fresh = None
+            if not isinstance(fresh, np.ndarray) or fresh.shape != screenshot.shape:
+                fresh = screenshot
+            button = None
+            tmpl = getattr(self, "set_out_button_vn", None)
+            if tmpl is not None:
+                score, _, (bx, by), _ = cv2.minMaxLoc(cv2.matchTemplate(fresh, tmpl, cv2.TM_SQDIFF_NORMED))
+                if score <= 0.12:
+                    button = (bx + tmpl.shape[1] // 2, by + tmpl.shape[0] // 2)
+            travel_sec = gather_scheduler.read_formation_travel_time(fresh, button, default_fallback_seconds=None)
+        except InterruptedError:
+            raise
         except Exception as e:
             print(f"[GatherTask] Could not read formation travel time: {e}")
-            travel_sec = 60
-            self.last_travel_time_seconds = travel_sec
-            self._pending_fleet_travel_time = travel_sec
+        self._travel_time_read = travel_sec is not None
+        travel_sec = travel_sec or 60
+        self.last_travel_time_seconds = travel_sec
+        self._pending_fleet_travel_time = travel_sec
+        current_fleet = getattr(self, 'successful_dispatches', 0) + 1
+        print(f"[GatherTask] Fleet {current_fleet} travel time: {travel_sec}s"
+              f"{'' if self._travel_time_read else ' (not readable, assumed)'}")
         print(
             f"[TIMING] Travel time OCR read -> elapsed: "
             f"{time.perf_counter() - ocr_started_at:.2f}s (travel_sec={travel_sec}s)"
@@ -1053,6 +1072,7 @@ class GatherTask:
         if not set_out_clicked:
             set_out_clicked = frame.click_box("set_out", self.adapter, screenshot)
         if set_out_clicked:
+            self._set_out_at = time.time()
             print(
                 f"[TIMING] Set Out button clicked -> total elapsed from formation "
                 f"complete: {time.perf_counter() - formation_complete_at:.2f}s"
@@ -1724,7 +1744,8 @@ class GatherTask:
             fleet_info = {
                 "fleet_index": self.successful_dispatches,
                 "travel_time": int(t_sec),
-                "dispatch_timestamp": time.time(),
+                "travel_read": bool(getattr(self, "_travel_time_read", False)),
+                "dispatch_timestamp": getattr(self, "_set_out_at", None) or time.time(),
             }
             if not hasattr(self, "dispatched_fleets") or self.dispatched_fleets is None:
                 self.dispatched_fleets = []

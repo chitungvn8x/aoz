@@ -129,7 +129,7 @@ def run_cycle(env, tasks, expansion_result="OUT_OF_SPEEDUPS", failing=(), cycles
     scheduler = PriorityScheduler()
     runner = ProfileRunner(profile_id=profile.id, profile_service=profiles, script_service=scripts,
                            scheduler=scheduler, device_adapter_factory=lambda _: MagicMock())
-    ran, ignored = [], []
+    ran = []
 
     def execute(_profile, _account, _script, _priority, key):
         ran.append(key)
@@ -141,11 +141,10 @@ def run_cycle(env, tasks, expansion_result="OUT_OF_SPEEDUPS", failing=(), cycles
     with patch.object(runner, "_run_account_creation_if_needed", return_value=None), \
             patch.object(runner, "_switch_to_account_if_needed", return_value=True), \
             patch.object(runner, "_execute_single_task_with_recovery", side_effect=execute), \
-            patch.object(scheduler, "requeue_after_completion",
-                         side_effect=lambda **kw: ignored.append(kw["ignore_building_wake"])):
+            patch.object(scheduler, "requeue_after_completion"):
         for _ in range(cycles):
             runner._execute_script_pipeline(profile, account.id, script.id, 0)
-    return ran, ignored
+    return ran
 
 
 MAIL, QUEST = "read_email_task", "quest_task"
@@ -153,8 +152,8 @@ NEW_ACCOUNT = [(EXPAND, True), (MAIL, True), (QUEST, True), (DEVELOP, True)]
 
 
 def test_expansion_runs_once_more_after_the_rewards(env):
-    assert run_cycle(env, NEW_ACCOUNT)[0] == [EXPAND, MAIL, QUEST, EXPAND, DEVELOP]
-    assert run_cycle(env, NEW_ACCOUNT, failing={QUEST})[0] == [EXPAND, MAIL, QUEST, EXPAND, DEVELOP]
+    assert run_cycle(env, NEW_ACCOUNT) == [EXPAND, MAIL, QUEST, EXPAND, DEVELOP]
+    assert run_cycle(env, NEW_ACCOUNT, failing={QUEST}) == [EXPAND, MAIL, QUEST, EXPAND, DEVELOP]
 
 
 @pytest.mark.parametrize("tasks,options", [
@@ -163,17 +162,12 @@ def test_expansion_runs_once_more_after_the_rewards(env):
     ([(MAIL, True), (QUEST, True), (EXPAND, True)], {}),         # thuong nam truoc khai pha
     ([(EXPAND, True), (DEVELOP, True)], {})])
 def test_expansion_is_not_repeated_without_a_reason(env, tasks, options):
-    assert run_cycle(env, tasks, **options)[0] == [k for k, _ in tasks]
+    assert run_cycle(env, tasks, **options) == [k for k, _ in tasks]
 
 
 def test_disabled_steps_do_not_count(env):
-    assert run_cycle(env, [(EXPAND, True), (MAIL, True), (QUEST, False)])[0] == [EXPAND, MAIL, EXPAND]
-    assert run_cycle(env, [(EXPAND, False), (MAIL, True)])[0] == [MAIL]
-
-
-def test_construction_time_is_kept_from_the_second_cycle_only_with_expansion(env):
-    assert run_cycle(env, NEW_ACCOUNT, cycles=3)[1] == [False, False, False]
-    assert run_cycle(env, [(MAIL, True)], cycles=3)[1] == [False, True, True]
+    assert run_cycle(env, [(EXPAND, True), (MAIL, True), (QUEST, False)]) == [EXPAND, MAIL, EXPAND]
+    assert run_cycle(env, [(EXPAND, False), (MAIL, True)]) == [MAIL]
 
 
 def test_repeating_expansion_does_not_forget_new_land(env):

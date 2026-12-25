@@ -778,8 +778,13 @@ class MonsterTask:
             match = None
             for candidate in candidates:
                 lines = reader.readtext(candidate, allowlist="0123456789/", detail=0)
-                text = "".join(str(line) for line in lines)
-                match = re.search(r"(\d+)\s*/\s*(\d+)", text)
+                # A broadcast fading over the counter gives pieces like "18", "10/62": joined they
+                # say 1810/62. A piece holding the whole counter counts before the joined text.
+                for text in (*map(str, lines), "".join(map(str, lines))):
+                    match = re.search(r"(\d+)\s*/\s*(\d+)", text)
+                    if match and int(match.group(1)) <= 100:
+                        break
+                    match = None
                 if match:
                     break
         except (ImportError, ModuleNotFoundError):

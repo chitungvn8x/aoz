@@ -49,6 +49,13 @@ class FakeReader:
     ("Thu tiap (ien hanh) | 3 | 05*41.17", 20477),  # live S10+ 2026-12-21
     ("Thu thap (Tien hanh) | 02.31348", None),    # garbled: no guess
     ("Thu thap (Tien hanh)", None),
+    # Farm log 2026-12-24: hours were dropped and 9h38m was taken for 9m38s.
+    ("Thu thap (Ilen hanh) | 09.38 28", 34708),
+    ("Thu thap (Tien hanh) | 08.18-11", 29891),
+    ("Thu thap (ien hanh) | 09*.43.58", 35038),
+    ("Thujtiap (len hanh) | 04.38 48", 16728),
+    ("Thu thap (Tien hanh) | 09.54.32 5 | 4", 35672),
+    ("Thutiap (ien hanh) | 11.26", 686),
 ])
 def test_parse_bar_timer(text, expected):
     assert _parse_bar_timer(text) == expected
@@ -86,7 +93,7 @@ def test_list_toggle_requires_more_label(monkeypatch):
     assert FleetTracker(ocr_reader=FakeReader(["1 Nhieu hon"])).find_list_toggle(img) == (64, 212)  # row bottom 183 + 2 + ty 23 + th//2 4
 
 
-def test_adapter_expands_hidden_marches_and_takes_longest(monkeypatch):
+def test_adapter_expands_hidden_marches(monkeypatch):
     from aoz_desktop.core import task_adapter as ta
 
     collapsed = _map_with_rows([124, 158])
@@ -115,7 +122,7 @@ def test_adapter_expands_hidden_marches_and_takes_longest(monkeypatch):
 
     adapter = ta.UnifiedTaskAdapter.__new__(ta.UnifiedTaskAdapter)
     adapter.device_adapter = Dev()
-    assert adapter._read_gather_remaining_seconds(collapsed) == 7200
+    assert [r["seconds"] for r in adapter._read_all_march_rows(collapsed)] == [600, 900, 7200]
     assert adapter.device_adapter.clicks == [(64, 210), (64, 300)]  # expand, then collapse
 
 
@@ -135,7 +142,7 @@ def test_adapter_no_toggle_uses_visible_rows(monkeypatch):
 
     adapter = ta.UnifiedTaskAdapter.__new__(ta.UnifiedTaskAdapter)
     adapter.device_adapter = Dev()
-    assert adapter._read_gather_remaining_seconds(img) == 3722
+    assert [r["seconds"] for r in adapter._read_all_march_rows(img)] == [3637, 3722]
 
 
 def test_adapter_timer_read_never_raises(monkeypatch):
@@ -150,29 +157,21 @@ def test_adapter_timer_read_never_raises(monkeypatch):
     monkeypatch.setattr(FleetTracker, "find_list_toggle", lambda self, s, expanded=False: (64, 212))
 
     class Dev:
+        def capture_game_area(self):
+            return img
+
         def click(self, x, y):
             raise RuntimeError("adb device offline")
 
     adapter = ta.UnifiedTaskAdapter.__new__(ta.UnifiedTaskAdapter)
     adapter.device_adapter = Dev()
-    assert adapter._read_gather_remaining_seconds(img) is None
-
-
-def test_no_gathering_rows_returns_none(monkeypatch):
-    """Marches still travelling to the mine or returning home: no timer, no exception."""
-    from aoz_desktop.core import task_adapter as ta
-
-    img = _map_with_rows([124])
-    monkeypatch.setattr(fleet_tracker, "read_march_rows", lambda s, ocr_reader=None: [
-        {"text": "Thu thap (Quay ve) | 14.21", "seconds": 861, "gathering": False},
-    ])
-    adapter = ta.UnifiedTaskAdapter.__new__(ta.UnifiedTaskAdapter)
-    adapter.device_adapter = object()
-    assert adapter._read_gather_remaining_seconds(img) is None
+    assert adapter._read_march_rows_now()[0] == []
 
 
 @pytest.mark.parametrize("text, gathering", [
     ("Thu thap (Tien hanh) | 01.45.58", True),
+    ("IThu thap (ien hanh) | 08.54*41", True),   # farm 2026-12-24
+    ("Tuiap (ien hanh) | 03.54-41", True),
     ("ThuUiap (iei lianh) | 01.3241", True),
     ("ThuUiap (ieihanh) | 01.45.58", True),
     ("Thujtiap (len hanh) | 02.59.48", True),

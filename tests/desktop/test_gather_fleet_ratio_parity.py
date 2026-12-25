@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from formation_ratio import calculate_fleet_ratio
-from gather_task import GatherConfig, GatherResult, GatherTask
+from gather_task import GatherConfig, GameState, GatherResult, GatherTask
 from aoz_desktop.core.task_registry import (
     TaskRegistry,
     FALLBACK_SCHEMAS,
@@ -202,6 +202,7 @@ def test_unified_task_adapter_gather_fleet_count_and_max_dispatches():
 
     with patch("gather_task.GatherTask") as MockGather:
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.last_travel_time_seconds = None
         mock_instance.run.return_value = GatherResult.QUEUE_FULL
         MockGather.return_value = mock_instance
@@ -246,6 +247,7 @@ def test_unified_task_adapter_gather_level_setting_flow(target_lvl, expected_plu
 
     with patch("gather_task.GatherTask") as MockGather:
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.last_travel_time_seconds = None
         mock_instance.run.return_value = GatherResult.QUEUE_FULL
         MockGather.return_value = mock_instance
@@ -287,6 +289,7 @@ def test_gather_task_active_fleets_queue_full_and_dynamic_wake():
 
     with patch("fleet_tracker.FleetTracker.count_active_fleets", return_value=2), \
          patch("gather_task.GatherTask") as MockGather:
+        MockGather.return_value._detect_state.return_value = GameState.WORLD_MAP_READY
         res = adapter.execute({"resource_type": "food", "fleet_count": 2, "estimated_gather_time": "01:30:00"})
         assert res.success is True
         assert res.result_type == "QUEUE_FULL"
@@ -294,8 +297,7 @@ def test_gather_task_active_fleets_queue_full_and_dynamic_wake():
         assert res.next_wake_at > 0
         assert res.telemetry["active_fleets"] == 2
         assert res.telemetry["fleet_count"] == 2
-        # GatherTask.run() must NOT have been called
-        MockGather.assert_not_called()
+        MockGather.return_value.run.assert_not_called()
 
 
 def test_gather_task_active_fleets_partial_dispatches():
@@ -305,6 +307,7 @@ def test_gather_task_active_fleets_partial_dispatches():
     with patch("fleet_tracker.FleetTracker.count_active_fleets", return_value=1), \
          patch("gather_task.GatherTask") as MockGather:
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.last_travel_time_seconds = None
         mock_instance.dispatched_fleets = []
         mock_instance.run.return_value = GatherResult.QUEUE_FULL
@@ -322,7 +325,7 @@ def test_gather_task_mode_a_user_estimated_time_latest_fleet():
     """
     Mode A: User specifies estimated_gather_time (e.g. '01:30:00' = 5400s).
     - Formula for each fleet: dispatch_ts + 2 * travel_time + estimated_sec + 120s buffer.
-    - Picks latest returning fleet among all dispatched fleets.
+    - Wakes for the first fleet home; fleets within 10 minutes share one wake.
     - Does NOT wait for fleets to reach mines; does NOT invoke OCR.
     """
     adapter = UnifiedTaskAdapter("gather_task", MockAdapter())
@@ -330,6 +333,7 @@ def test_gather_task_mode_a_user_estimated_time_latest_fleet():
     with patch("gather_task.GatherTask") as MockGather, \
          patch("gather_scheduler.read_march_queue_gather_time") as mock_ocr:
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.run.return_value = GatherResult.TEST_LIMIT_REACHED
         mock_instance.dispatched_fleets = [
             {"fleet_index": 1, "travel_time": 40, "dispatch_timestamp": 1000.0},
@@ -347,7 +351,7 @@ def test_gather_task_mode_a_user_estimated_time_latest_fleet():
         assert res.telemetry["gather_mode"] == "MODE_A_ESTIMATED"
         # Fleet 1 return: 1000.0 + (2 * 40) + 5400 + 120 = 6600.0
         # Fleet 2 return: 1020.0 + (2 * 50) + 5400 + 120 = 6640.0
-        # Must pick max: 6640.0
+        # 40s apart: one wake for both
         assert res.next_wake_at == 6640.0
         # OCR must not be called
         mock_ocr.assert_not_called()
@@ -360,7 +364,7 @@ def test_gather_task_mode_b_realtime_reading_latest_fleet():
     - Waits for all fleets to reach mines.
     - Reads remaining gathering time via read_march_queue_gather_time.
     - Return formula: read_time + gather_sec + travel_time + 120s buffer.
-    - Picks latest returning fleet.
+    - Fleets within 10 minutes share one wake, at the later time.
     """
     adapter = UnifiedTaskAdapter("gather_task", MockAdapter())
 
@@ -379,6 +383,7 @@ def test_gather_task_mode_b_realtime_reading_latest_fleet():
          patch("time.time", side_effect=mock_time), \
          patch("time.sleep"):
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.run.return_value = GatherResult.TEST_LIMIT_REACHED
         mock_instance.dispatched_fleets = [
             {"fleet_index": 1, "travel_time": 30, "dispatch_timestamp": now},
@@ -397,12 +402,12 @@ def test_gather_task_mode_b_realtime_reading_latest_fleet():
         assert res.next_wake_at is not None
         # Fleet 1 return: 5100 + 3600 + 30 + 120 = 8850
         # Fleet 2 return: 5100 + 3600 + 45 + 120 = 8865
-        # Must pick max: 8865
+        # 15s apart: one wake for both
         assert res.next_wake_at == (5100.0 + 3600 + 45 + 120.0)
 
 
-def test_gather_task_mode_b_ocr_failure_no_fake_schedule():
-    """When OCR fails to read gather time in Mode B, do NOT fallback to 5400s; set next_wake_at = None."""
+def test_gather_task_mode_b_ocr_failure_uses_four_hours():
+    """An unreadable gather time counts as 4 hours (user decision 2026-12-24)."""
     adapter = UnifiedTaskAdapter("gather_task", MockAdapter())
 
     now = 5000.0
@@ -420,6 +425,7 @@ def test_gather_task_mode_b_ocr_failure_no_fake_schedule():
          patch("time.time", side_effect=mock_time), \
          patch("time.sleep"):
         mock_instance = MagicMock()
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
         mock_instance.run.return_value = GatherResult.TEST_LIMIT_REACHED
         mock_instance.dispatched_fleets = [
             {"fleet_index": 1, "travel_time": 30, "dispatch_timestamp": now},
@@ -434,8 +440,7 @@ def test_gather_task_mode_b_ocr_failure_no_fake_schedule():
 
         assert res.success is True
         assert res.telemetry["gather_mode"] == "MODE_B_REALTIME"
-        # Must NOT invent 5400s or 7200s!
-        assert res.next_wake_at is None
+        assert res.next_wake_at == 5000.0 + 2 * 30 + 4 * 3600 + 120
 
 
 def test_gather_task_mode_b_cooperative_stop_during_arrival_wait():
@@ -444,15 +449,18 @@ def test_gather_task_mode_b_cooperative_stop_during_arrival_wait():
 
     with patch("gather_task.GatherTask") as MockGather:
         mock_instance = MagicMock()
-        mock_instance.run.return_value = GatherResult.TEST_LIMIT_REACHED
+        mock_instance._detect_state.return_value = GameState.WORLD_MAP_READY
+
+        def run_then_stop():
+            adapter._stop_event.set()
+            return GatherResult.TEST_LIMIT_REACHED
+
+        mock_instance.run.side_effect = run_then_stop
         now = 1000.0
         mock_instance.dispatched_fleets = [
             {"fleet_index": 1, "travel_time": 60, "dispatch_timestamp": now},
         ]
         MockGather.return_value = mock_instance
-
-        # Signal stop before execute wait loop begins
-        adapter._stop_event.set()
 
         res = adapter.execute({
             "resource_type": "food",

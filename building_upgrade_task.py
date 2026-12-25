@@ -315,6 +315,9 @@ class BuildingUpgradeConfig:
     verify_zone_swipes: Optional[bool] = None
 
 
+BUILD_DONE_BUFFER_S = 60.0
+
+
 @dataclass
 class BuildingUpgradeTaskResult:
     success: bool
@@ -324,6 +327,7 @@ class BuildingUpgradeTaskResult:
     error_code: Optional[str] = None
     recoverable: Optional[bool] = None
     recovery_action: Optional[str] = None
+    next_wake_at: Optional[float] = None      # when the running construction is finished
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -1413,6 +1417,8 @@ class BuildingUpgradeTask:
         self.upgrades_started_count: int = 0
         self._resource_replenish_confirmed: bool = False
         self.max_upgrade_started: int = getattr(self.config, "max_upgrade_started", 1)
+        self._upgrade_clock_s: Optional[int] = None      # clock above the Upgrade button
+        self._build_done_at: Optional[float] = None
 
     # -- Configuration Schema Reflection --------------------------------------
 
@@ -2403,6 +2409,61 @@ class BuildingUpgradeTask:
         debug_info["reason"] = "LOW_CONFIDENCE"
         return "UNKNOWN", None, debug_info
 
+    # -- Construction time (wake time of the auto schedule) ---------------------
+
+    def _read_upgrade_clock(self, screen: Optional[np.ndarray], button: Tuple[float, float, float]) -> None:
+        """Keep the build time shown above the Upgrade button; call before tapping it."""
+        if screen is None or self._upgrade_clock_s is not None:
+            return
+        from build_clock import read_upgrade_clock
+        h, w = screen.shape[:2]
+        self._upgrade_clock_s = read_upgrade_clock(screen, button[0] * w, button[1] * h)
+
+    def _read_team_panel_time(self) -> None:
+        """Open "Doi ngu xay dung" with the hammer icon, read the remaining time, close it.
+
+        Only the hammer is tapped: the panel also holds buttons that cost money.
+        Never fails the task; without a time the schedule uses its other wakes.
+        """
+        try:
+            from build_clock import read_team_clock
+            from city_expansion_task import find_build_team_icon
+
+            def hammer(frame):
+                # Bright only while nothing covers the city.
+                return find_build_team_icon(frame, .66) if frame is not None and frame.size else None
+
+            screen = self._capture_screen()
+            icon = hammer(screen)
+            if icon is None:
+                logger.info("[BUILD_CLOCK] Hammer icon not visible; remaining time not read.")
+                return
+            h, w = screen.shape[:2]
+            if not self._click_norm(icon[0] / w, icon[1] / h):
+                return
+            opened, seconds = False, None
+            for _ in range(3):
+                self.sleep_fn(1.2)
+                frame = self._capture_screen()
+                opened = frame is not None and hammer(frame) is None
+                seconds = read_team_clock(frame) if opened else None
+                if seconds:
+                    break
+            if seconds:
+                self._build_done_at = time.time() + seconds
+            for _ in range(2):
+                if not opened:
+                    break
+                self._press_esc(confirmed_overlay=True)
+                self.sleep_fn(.8)
+                opened = hammer(self._capture_screen()) is None
+            if opened:
+                logger.warning("[BUILD_CLOCK] Construction team panel did not close; exit recovery takes over.")
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            logger.warning("[BUILD_CLOCK] Construction team panel failed: %s", exc)
+
     def _has_queue_landmarks(self, screen: np.ndarray) -> bool:
         if screen is None:
             return False
@@ -2828,6 +2889,7 @@ class BuildingUpgradeTask:
                 self._result = BuildingUpgradeResult.QUEUE_BUSY
                 self._error_code = "ERR_QUEUE_BUSY"
                 self._report_progress("QUEUE_CHECK", "Construction queue is 1/1 busy. Safe stopping.")
+                self._read_team_panel_time()
                 return self._finalize_run()
             elif q_status == "UNKNOWN":
                 # Queue state ambiguous or unverified -> Safe Stop per policy
@@ -3062,8 +3124,10 @@ class BuildingUpgradeTask:
                 up_confirm_match = self._match_landmark(screen_confirm, "building_upgrade_free", threshold=.65)
 
             if up_confirm_match is not None:
+                self._read_upgrade_clock(screen_confirm, up_confirm_match)
                 self._click_norm(up_confirm_match[0], up_confirm_match[1])
                 self.sleep_fn(1.5)
+            started_at = time.time()
 
             # 8. Return to Main City and Verify Queue Transition (0/1 -> 1/1)
             self._set_state(BuildingUpgradeState.VERIFYING_QUEUE)
@@ -3142,6 +3206,11 @@ class BuildingUpgradeTask:
                 self._report_progress("ALLIANCE_HELP", "Alliance help sent successfully.")
             else:
                 self._report_progress("ALLIANCE_HELP", f"Alliance help status: {help_status}")
+
+            if self._upgrade_clock_s:
+                self._build_done_at = started_at + self._upgrade_clock_s
+            elif q_status_post == "BUSY":
+                self._read_team_panel_time()
 
             self.upgrades_started_count = 1
             self._result = BuildingUpgradeResult.SUCCESS
@@ -3981,6 +4050,7 @@ class BuildingUpgradeTask:
             up_confirm_match = self._match_landmark(screen, "building_upgrade_confirm")
 
         if up_confirm_match is not None:
+            self._read_upgrade_clock(screen, up_confirm_match)
             self._click_norm(up_confirm_match[0], up_confirm_match[1])
             self.sleep_fn(1.0)
 
@@ -4099,6 +4169,7 @@ class BuildingUpgradeTask:
             error_code=error_code,
             recoverable=recoverable,
             recovery_action=recovery_action,
+            next_wake_at=self._build_done_at + BUILD_DONE_BUFFER_S if self._build_done_at else None,
         )
 
         if success or self._result is BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
