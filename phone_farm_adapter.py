@@ -306,6 +306,8 @@ class PhoneFarmAdapter(DeviceAdapter):
         chuan hoa ve target_width=400 giu nguyen aspect ratio.
         TUYET DOI KHONG resize ve 400x652.
         """
+        if self.watch_game and time.monotonic() - self._game_checked_at >= self.GAME_CHECK_EVERY_S:
+            self._check_game_open()
         raw_bgr = self.capture_raw()
         h, w = raw_bgr.shape[:2]
 
@@ -377,6 +379,8 @@ class PhoneFarmAdapter(DeviceAdapter):
     def android_keyevent(self, keycode: int) -> None:
         """Gui Android keyevent (4 = BACK, 66 = ENTER, v.v.)."""
         if int(keycode) == 4:
+            self._check_game_open()
+        if int(keycode) == 4:
             print(f"[PhoneFarmAdapter] KEYEVENT keycode=4 (BACK/ESC) by {_caller_chain(4)}")
         else:
             print(f"[PhoneFarmAdapter] KEYEVENT keycode={keycode} by {_caller_chain(1)}")
@@ -389,6 +393,59 @@ class PhoneFarmAdapter(DeviceAdapter):
     def _shell_out(self, *args: str) -> str:
         res = self._run_adb_cmd(["shell", *args])
         return res.stdout.decode("utf-8", errors="ignore").strip()
+
+    # Bat boi ProfileRunner trong luc chay task: game tat thi dung task ngay bang GameClosedError.
+    watch_game = False
+    GAME_CHECK_EVERY_S = 15.0
+    _game_checked_at = 0.0
+
+    def get_current_package(self) -> Optional[str]:
+        """App dang o truoc; "android" = bang bao loi cua Android; None = khong biet (thanh thong bao, IME...)."""
+        out = self._shell_out("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
+        for key in ("mCurrentFocus", "mFocusedApp"):
+            for line in out.splitlines():
+                if key not in line or "=null" in line:
+                    continue
+                if "Application Error" in line or "Application Not Responding" in line:
+                    return "android"
+                m = re.search(r"\bu\d+ ([A-Za-z][\w.]*)/", line)
+                if m:
+                    return m.group(1)
+                if key == "mCurrentFocus":
+                    return None              # bang he thong dang che: chua ket luan duoc
+        return None
+
+    def _game_covered_by(self) -> Optional[str]:
+        front = self.get_current_package()
+        if front is None or "camelgames" in front:
+            return None
+        if front == "android" or "launcher" in front or self.running_game_package() is None:
+            return front
+        # Bang thanh toan / dang nhap Google nam tren game: game van con do.
+        return None if front.startswith(("com.android.vending", "com.google.android.")) else front
+
+    def game_closed(self) -> Optional[str]:
+        """App dang o cho cua game khi game da tat; None = game con mo hoac khong chac. Xem 2 lan."""
+        try:
+            if self._game_covered_by() is None:
+                return None
+            time.sleep(1.0)
+            return self._game_covered_by()
+        except InterruptedError:
+            raise
+        except Exception as e:
+            print(f"[PhoneFarmAdapter] Khong kiem tra duoc game con mo khong: {e}")
+            return None
+
+    def _check_game_open(self) -> None:
+        if not self.watch_game:
+            return
+        self._game_checked_at = time.monotonic()
+        front = self.game_closed()
+        if front:
+            from device_adapter import GameClosedError
+            print(f"[PhoneFarmAdapter] GAME DA TAT: dang hien {front}")
+            raise GameClosedError(front)
 
     def running_game_package(self) -> Optional[str]:
         """Package of the running AOZ game, or None."""

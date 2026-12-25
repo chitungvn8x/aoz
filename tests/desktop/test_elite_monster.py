@@ -267,3 +267,20 @@ def test_scheduled_runs_share_one_daily_attempt(tmp_path):
             assert runner._execute_single_task_with_recovery(profile, account, script.id, 0, "monster_task")
     assert elite.call_count == 2          # once for each account
     assert task.run_loop.call_count == 3
+
+
+@pytest.mark.parametrize("adverts,done", [(1, True), (99, False)])
+def test_advert_over_the_city_is_closed(adverts, done):
+    """Real advert of 2026-12-25: closing it uncovers the city, so the way back to the map is needed."""
+    game, left = FakeGame(), [adverts]
+    look = game.capture_game_area
+    advert = cv2.imread(os.path.join(os.path.dirname(FIX), "event_boss", "advert_over_city.jpg"))
+    game.capture_game_area = lambda: advert if left[0] else look()
+    cleared = []
+
+    def to_map():
+        cleared.append(1)
+        left[0] -= 1
+
+    result = play(game, to_map=to_map)
+    assert result.done is done and len(cleared) == min(adverts, 2)

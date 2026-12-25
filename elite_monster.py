@@ -159,8 +159,10 @@ class EliteMonster:
 
     def __init__(self, adapter, screenshot_dir: Optional[str] = None, max_runtime_s: float = 180.0,
                  settle_s: float = 1.2, sleep_fn: Callable[[float], None] = time.sleep,
-                 should_stop: Callable[[], bool] = lambda: False):
+                 should_stop: Callable[[], bool] = lambda: False, to_map: Optional[Callable[[], object]] = None):
         self.adapter = adapter
+        self.to_map = to_map
+        self._cleared = 0                # so lan da dong man hinh la
         self.screenshot_dir = screenshot_dir
         self.max_runtime_s, self.settle_s = max_runtime_s, settle_s
         self.sleep_fn, self.should_stop = sleep_fn, should_stop
@@ -187,6 +189,10 @@ class EliteMonster:
             page = classify(text) if text else Page.UNKNOWN
             if page == Page.UNKNOWN:
                 unknown += 1
+                # Dang cho ket qua tran thi khong dong: ESC co the bo do tran.
+                if unknown == 4 and before is None and self._clear_unknown():
+                    unknown = 0
+                    continue
                 if unknown >= 12:
                     self._save(img, "unknown")
                     return False, "Gap man hinh la (co the tai khoan chua co lien minh)"
@@ -288,6 +294,22 @@ class EliteMonster:
         self._log(f"TAP {tuple(point)} {why}")
         self.adapter.click(int(point[0]), int(point[1]) + self._top)
         self.sleep_fn(self.settle_s)
+
+    def _clear_unknown(self) -> bool:
+        """Man hinh la, thuong la quang cao game tu bat len: dong roi ve lai ban do (toi da 2 lan).
+
+        Phia sau quang cao co the la thanh pho, nen dung to_map (dong bang ESC, tranh bang
+        Thoat game, tu ra ban do) chu khong chi bam ESC.
+        """
+        if self._cleared >= 2:
+            return False
+        self._cleared += 1
+        if self.to_map is None:
+            self._esc("dong man hinh la (quang cao)")
+        else:
+            self._log("Man hinh la (quang cao?): dong va ve lai ban do")
+            self.to_map()
+        return True
 
     def _esc(self, why: str) -> None:
         self._log(f"ESC {why}")

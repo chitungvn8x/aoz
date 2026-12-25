@@ -838,7 +838,7 @@ class UnifiedTaskAdapter:
                 return f"; Mạt thế chủ mẫu: {reason}"
             from event_boss import EventBoss
             boss = EventBoss(
-                self.device_adapter, ledger=ledger, on_recall=hooks.get("on_recall") or (lambda: None),
+                self.device_adapter, to_map=self._task_instance._ensure_world_map, ledger=ledger, on_recall=hooks.get("on_recall") or (lambda: None),
                 screenshot_dir=screenshot_dir,
                 should_stop=lambda: self._stop_event.is_set() or self._cancel_event.is_set())
             on_map, _ = self._task_instance._ensure_world_map()
@@ -870,7 +870,7 @@ class UnifiedTaskAdapter:
                 return "; quái siêu cấp: đã đánh xong hôm nay"
             from elite_monster import EliteMonster
             elite = EliteMonster(
-                self.device_adapter, screenshot_dir=screenshot_dir,
+                self.device_adapter, to_map=self._task_instance._ensure_world_map, screenshot_dir=screenshot_dir,
                 should_stop=lambda: self._stop_event.is_set() or self._cancel_event.is_set())
             on_map, _ = self._task_instance._ensure_world_map()
             if not on_map:

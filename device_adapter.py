@@ -204,6 +204,14 @@ class DeviceAdapter(ABC):
             raise InterruptedError("Operation cancelled by user stop request.")
 
 
+class GameClosedError(BaseException):
+    """The game is no longer on screen (it closed itself, or the phone went to its home screen).
+
+    BaseException on purpose: tasks have many "except Exception" blocks that would swallow it and
+    keep pressing ESC on the home screen. Raised only while the runner sets watch_game, and caught there.
+    """
+
+
 class CancellableDeviceAdapter:
     """
     Transparent proxy wrapping any DeviceAdapter to enforce cooperative cancellation.

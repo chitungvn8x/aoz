@@ -389,8 +389,12 @@ class EventBoss(EliteMonster):
         if self._via == "calendar" and self._tab_done and text is not None and self._tabs(text):
             if self._miss("count") >= 5:
                 raise _End("NO_EVENT", "Bang Mat the chu mau khong co nut Cong")
-        elif self._miss("unknown") >= 12:
-            self._fail(img, "unknown", "Gap man hinh la")
+        else:
+            misses = self._miss("unknown")
+            if misses >= 12:
+                self._fail(img, "unknown", "Gap man hinh la")
+            if misses in (4, 8) and self._clear_unknown():
+                return
         self._wait(1)
 
     @staticmethod

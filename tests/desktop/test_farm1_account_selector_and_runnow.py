@@ -422,7 +422,7 @@ def test_05_preflight_switches_or_logs_in_to_aphrodite_before_monster_task(farm1
 
 def test_06_preflight_login_or_switch_failure_stops_immediately_marks_blocked_and_never_runs_monster_task(farm1_env):
     """
-    Criterion 6: If Login or SwitchAccountTask fails, ProfileRunner stops immediately,
+    Criterion 6: If Login or SwitchAccountTask still fails in the last allowed round, ProfileRunner stops immediately,
     marks Profile status as BLOCKED, disarms profile, and NEVER runs MonsterTask.
     """
     farm1_env["dash_bridge"].selectAccount(PROFILE_FARM1_ID, APHRODITE_ID)
@@ -456,6 +456,7 @@ def test_06_preflight_login_or_switch_failure_stops_immediately_marks_blocked_an
         startup_orchestrator=mock_orch,
         engine=farm1_env["engine"],
     )
+    runner.SWITCH_ROUNDS = 1              # the 5 min pauses are covered in test_game_closed_and_switch_retry
 
     def fake_switch_fail(self_sw):
         return SwitchAccountTaskResult(

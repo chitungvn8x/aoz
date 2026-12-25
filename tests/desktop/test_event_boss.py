@@ -447,3 +447,30 @@ def test_full_run_on_note10(way, above):
     game = Note10(2, way, outside=True)
     result, _ = play(game)
     assert (result.status, game.sent, game.recalls) == ("DONE", 2, 1)
+
+
+class AdvertGame(Game):
+    """Farm phone 01, 2026-12-25 12:16: an advert over the city, just before the event boss started."""
+
+    def __init__(self, adverts=1, **kw):
+        super().__init__(**kw)
+        self.adverts, self.cleared = adverts, 0
+
+    def capture_game_area(self):
+        return frame("advert_over_city") if self.adverts else super().capture_game_area()
+
+    def to_map(self):
+        self.adverts -= 1
+        self.cleared += 1
+
+
+def test_advert_is_closed_and_the_fights_go_on():
+    game = AdvertGame(left=2)
+    result, _ = play(game, to_map=game.to_map)
+    assert result.status == "DONE" and game.cleared == 1 and game.sent == 2
+
+
+def test_advert_that_never_goes_away_still_gives_up():
+    game = AdvertGame(adverts=99)
+    result = eb.EventBoss(game, sleep_fn=lambda s: None, to_map=game.to_map).run()
+    assert result.status == "FAILED" and game.cleared == 2 and game.sent == 0
