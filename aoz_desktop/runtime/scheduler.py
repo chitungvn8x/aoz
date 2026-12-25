@@ -76,6 +76,9 @@ class PriorityScheduler:
         # _dynamic_wakes remains an alias for dashboard/backward compatibility.
         self._gather_wakes: Dict[Tuple[str, str, str], float] = {}
         self._building_wakes: Dict[Tuple[str, str, str], float] = {}
+        # Extra run asked for by the event boss (its recall skill is ready). Not merged with the two above:
+        # it stays until a run starts at or after it, whatever the schedule mode is.
+        self._event_wakes: Dict[Tuple[str, str, str], float] = {}
         self._dynamic_wakes = self._gather_wakes
         # Tracking user recurring interval per script_id (seconds)
         self._recurring_intervals: Dict[str, float] = {}
@@ -98,7 +101,8 @@ class PriorityScheduler:
         for item in sorted(items, key=lambda i: (i.profile_id, i.due_timestamp, i.priority_index)):
             entry = {"profile_id": item.profile_id, "account_id": item.account_id, "script_id": item.script_id,
                      "priority": item.priority_index, "due": item.due_timestamp, "source": item.source}
-            for name, wakes in (("gather", self._gather_wakes), ("building", self._building_wakes)):
+            for name, wakes in (("gather", self._gather_wakes), ("building", self._building_wakes),
+                                ("event", self._event_wakes)):
                 if self._key(item) in wakes:
                     entry[name] = wakes[self._key(item)]
             entries.append(entry)
@@ -118,7 +122,8 @@ class PriorityScheduler:
         """Put saved entries back; overdue ones become due at once."""
         for entry in entries:
             key = (entry["profile_id"], entry["account_id"], entry["script_id"])
-            for name, wakes in (("gather", self._gather_wakes), ("building", self._building_wakes)):
+            for name, wakes in (("gather", self._gather_wakes), ("building", self._building_wakes),
+                                ("event", self._event_wakes)):
                 if entry.get(name) is not None:
                     wakes[key] = entry[name]
             self.schedule_script(*key, entry["priority"], entry["due"], entry["source"])
@@ -155,6 +160,8 @@ class PriorityScheduler:
         self._touched.add((profile_id, account_id, script_id))
         self._account_order.setdefault((profile_id, account_id), len(self._account_order))
         due = due_timestamp if due_timestamp is not None else time.time()
+        if source != "MANUAL":
+            due = self._with_event((profile_id, account_id, script_id), due)
         matching = [
             queued for queued in self._queue
             if (
@@ -260,6 +267,36 @@ class PriorityScheduler:
             account_id, script_id, next_wake_at, effective_next,
         )
 
+    def _with_event(self, wake_key: Tuple[str, str, str], due: Optional[float]) -> Optional[float]:
+        event = self._event_wakes.get(wake_key)
+        return due if event is None or due is None else min(due, event)
+
+    @saved
+    def record_event_wake(self, profile_id: str, account_id: str, script_id: str, priority_index: int, at: float):
+        """Run this script at `at` at the latest; the normal schedule goes on after that run."""
+        key = (profile_id, account_id, script_id)
+        self._event_wakes[key] = float(at)
+        queued = [q for q in self._queue if self._key(q) == key and q.source != "MANUAL" and q.priority_index >= 0]
+        if queued:
+            first = min(queued, key=lambda q: q.due_timestamp)
+            self.schedule_script(*key, first.priority_index, first.due_timestamp, first.source)
+        else:
+            self.schedule_script(*key, priority_index, at, "USER")
+
+    @saved
+    def forget_gather_wakes(self, profile_id: str, account_id: str) -> List[str]:
+        """Drop the gather return times of an account; returns the scripts that had one."""
+        keys = [k for k in self._gather_wakes if k[:2] == (profile_id, account_id)]
+        for key in keys:
+            self._gather_wakes.pop(key)
+        return [key[2] for key in keys]
+
+    def _start(self, profile_id: str, item: ScheduledItem, now: float) -> None:
+        self._inflight[profile_id] = item
+        event = self._event_wakes.get(self._key(item))
+        if event is not None and event <= now:
+            self._event_wakes.pop(self._key(item))
+
     def _effective_deadline(
         self, wake_key: Tuple[str, str, str], now: Optional[float] = None
     ) -> Optional[float]:
@@ -289,6 +326,7 @@ class PriorityScheduler:
         now: Optional[float] = None,
     ) -> Dict[str, Any]:
         current = time.time() if now is None else now
+        next_run_at = self._with_event(wake_key, next_run_at)
         telemetry = {
             "building_due_at": self._building_wakes.get(wake_key),
             "gather_due_at": self._gather_wakes.get(wake_key),
@@ -341,7 +379,7 @@ class PriorityScheduler:
             self._active_accounts[profile_id] = due_item.account_id
             key = (profile_id, due_item.account_id, due_item.script_id)
             self._cycle_due[key] = due_item.due_timestamp
-            self._inflight[profile_id] = due_item
+            self._start(profile_id, due_item, now)
             return due_item
 
         # 2. Routine AUTO items
@@ -359,7 +397,7 @@ class PriorityScheduler:
         heapq.heapify(self._queue)
         key = (profile_id, due_item.account_id, due_item.script_id)
         self._cycle_due[key] = due_item.due_timestamp
-        self._inflight[profile_id] = due_item
+        self._start(profile_id, due_item, now)
 
         return due_item
 
@@ -394,6 +432,7 @@ class PriorityScheduler:
             key = (profile_id, account_id, script_id)
             self._gather_wakes.pop(key, None)
             self._building_wakes.pop(key, None)
+            self._event_wakes.pop(key, None)
             return True
         return False
 
@@ -404,7 +443,7 @@ class PriorityScheduler:
         self._queue = [item for item in self._queue if item.profile_id != profile_id]
         heapq.heapify(self._queue)
         # Dynamic wakes are profile-scoped; cancellation must not affect another profile.
-        for wakes in (self._gather_wakes, self._building_wakes):
+        for wakes in (self._gather_wakes, self._building_wakes, self._event_wakes):
             for key in [key for key in wakes if key[0] == profile_id]:
                 wakes.pop(key, None)
 
@@ -631,5 +670,6 @@ class PriorityScheduler:
         self._queue.clear()
         self._gather_wakes.clear()
         self._building_wakes.clear()
+        self._event_wakes.clear()
         self._recurring_intervals.clear()
         self._last_requeue_telemetry.clear()

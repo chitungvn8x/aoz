@@ -154,6 +154,9 @@ class EliteResult:
 
 
 class EliteMonster:
+    TAG = "EliteMonster"
+    LOG_FOLDER = "elite_monster"
+
     def __init__(self, adapter, screenshot_dir: Optional[str] = None, max_runtime_s: float = 180.0,
                  settle_s: float = 1.2, sleep_fn: Callable[[float], None] = time.sleep,
                  should_stop: Callable[[], bool] = lambda: False):
@@ -294,7 +297,7 @@ class EliteMonster:
     def _save(self, img, name: str) -> None:
         if img is None:
             return
-        folder = self.screenshot_dir or os.path.join(_HERE, "logs", "elite_monster")
+        folder = self.screenshot_dir or os.path.join(_HERE, "logs", self.LOG_FOLDER)
         try:
             os.makedirs(folder, exist_ok=True)
             path = os.path.join(folder, f"{time.strftime('%Y%m%d_%H%M%S')}_{name}.png")
@@ -303,7 +306,6 @@ class EliteMonster:
         except OSError as exc:
             self._log(f"Khong luu duoc anh: {exc}")
 
-    @staticmethod
-    def _log(message: str) -> None:
-        logger.info("[EliteMonster] %s", message)
-        print(f"[EliteMonster] {message}")
+    def _log(self, message: str) -> None:
+        logger.info("[%s] %s", self.TAG, message)
+        print(f"[{self.TAG}] {message}")

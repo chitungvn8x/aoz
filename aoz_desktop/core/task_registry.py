@@ -758,6 +758,7 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
     "monster_task": [
         "configured_level",
         "fleet_count",
+        "enable_event_boss",
         "enable_elite_monster",
     ],
     "officer_recruit_task": [
@@ -1000,6 +1001,12 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "type": "boolean",
             "default": False,
             "description": "Chỉ tìm vị trí quái và định vị mục tiêu, không gửi quân tấn công",
+        },
+        "enable_event_boss": {
+            "title": "Đánh Mạt thế chủ mẫu (sự kiện, 10 lượt)",
+            "type": "boolean",
+            "default": False,
+            "description": "Sự kiện khoảng 7 ngày một lần, 10 lượt. Đánh trước quái siêu cấp và quái thường; tự dùng kỹ năng Triệu hồi toàn quân để gọi hết quân về. Ngày không có sự kiện thì bỏ qua.",
         },
         "enable_elite_monster": {
             "title": "Đánh quái siêu cấp (2 lượt/ngày)",
@@ -1966,6 +1973,7 @@ TASK_AUTHORITATIVE_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "configured_level": 8,
         "max_dispatches": 0,
         "fleet_count": 2,
+        "enable_event_boss": False,
         "enable_elite_monster": False,
         "search_only": False,
         "use_preset": True,

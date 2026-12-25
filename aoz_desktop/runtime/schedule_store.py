@@ -22,7 +22,7 @@ def entry_key(entry: Entry) -> Tuple[str, str, str]:
 
 def _clean(raw: Any) -> Entry:
     entry = {name: kind(raw[name]) for name, kind in FIELDS.items()}
-    for wake in ("gather", "building"):
+    for wake in ("gather", "building", "event"):
         if raw.get(wake) is not None:
             entry[wake] = float(raw[wake])
     return entry

@@ -118,6 +118,7 @@ FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     "use_preset": ("Tổng số quân các xe bằng nhau", ""),
     "override_preset": ("Tối ưu hóa tỷ lệ lính", "Tự động phân bổ lại tỷ lệ các loại lính tối ưu khi xuất trận"),
     "configured_level": ("Cấp độ quái mục tiêu", "Cấp bậc quái vật trên bản đồ thế giới cần tấn công (1 - 30)"),
+    "enable_event_boss": ("Đánh Mạt thế chủ mẫu (sự kiện, 10 lượt)", "Sự kiện khoảng 7 ngày một lần, 10 lượt. Đánh trước quái siêu cấp và quái thường; tự dùng kỹ năng Triệu hồi toàn quân để gọi hết quân về. Ngày không có sự kiện thì bỏ qua."),
     "enable_elite_monster": ("Đánh quái siêu cấp (2 lượt/ngày)", "Đánh hết 2 lượt Khiêu chiến Zombie siêu cấp của liên minh trước khi đánh quái thường. Mỗi ngày một lần, lượt mới lúc 7 giờ sáng."),
     "search_only": ("Chỉ tìm kiếm (Không đánh)", "Chỉ tìm vị trí quái và định vị, không gửi quân tấn công"),
     "enable_free_recruit": ("Chiêu mộ miễn phí", "Tự động nhận lượt chiêu mộ sĩ quan miễn phí hàng ngày nếu có"),

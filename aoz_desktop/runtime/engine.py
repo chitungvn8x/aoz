@@ -745,6 +745,35 @@ class ProfileRunner(QObject):
             profile_id=self.profile_id, account_id=account_id, script_id=script_id,
             priority_index=max(0, priority_index), next_wake_at=next_wake_at)
 
+    def _event_boss_hooks(self, account_id: str, script_id: str, priority_index: int) -> Dict[str, Any]:
+        from event_boss import EventBossLedger
+
+        def on_recall():
+            """All troops were called home: every gather return time of this account is void."""
+            memory = getattr(self, "_gather_memory", {})
+            for key in [k for k in memory if k[0] == account_id]:
+                memory.pop(key)
+            for other in self.scheduler.forget_gather_wakes(self.profile_id, account_id):
+                if other == script_id and getattr(self, "_gather_follows", False):
+                    continue                 # gathers again later in this very run
+                if self._follows_dynamic_schedule(account_id, other):
+                    self.scheduler.record_event_wake(self.profile_id, account_id, other, 0, time.time())
+            self._emit("log_emitted", "INFO", "SCHEDULER",
+                       "Đã triệu hồi toàn quân: bỏ giờ thu thập cũ, sẽ tính lại sau lần thu thập mới.")
+
+        def on_wait(at: float):
+            self.scheduler.record_event_wake(self.profile_id, account_id, script_id, priority_index, at)
+
+        return {"ledger": EventBossLedger(self.profile_service.storage, account_id),
+                "on_recall": on_recall, "on_wait": on_wait}
+
+    def _follows_dynamic_schedule(self, account_id: str, script_id: str) -> bool:
+        """True for "Lập lịch tự động"; fixed times and disabled schedules ignore the construction."""
+        eff = self.script_service.resolve_effective_schedule(
+            profile_id=self.profile_id, account_id=account_id, script_id=script_id)
+        return bool(eff.get("auto_schedule_enabled", True)) and str(
+            eff.get("schedule_mode") or "").upper() in ("GATHER", "AUTO", "AUTO_SCHEDULE")
+
     def _create_account(self, profile: Profile, acc, state: str, script_id: str, priority_index: int, guard) -> bool:
         account_id, storage = acc.id, self.profile_service.storage
         if self._device_adapter is None and self.device_adapter_factory:
@@ -1335,6 +1364,8 @@ class ProfileRunner(QObject):
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_monster_plan_size"] = getattr(self, "_monster_plan_size", None)
             elif task_key == "monster_task":
+                if cfg_copy.get("enable_event_boss"):
+                    cfg_copy["_event_boss"] = self._event_boss_hooks(account_id, script_id, priority_index)
                 if cfg_copy.get("enable_elite_monster"):
                     from elite_monster import EliteLedger
                     cfg_copy["_elite_ledger"] = EliteLedger(self.profile_service.storage, account_id)

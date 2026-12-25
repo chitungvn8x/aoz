@@ -146,6 +146,7 @@ class TestTaskUiSchemaFiltering:
         expected_keys = {
             "configured_level",
             "fleet_count",
+            "enable_event_boss",
             "enable_elite_monster",
         }
         assert set(schema.keys()) == expected_keys
