@@ -4689,13 +4689,22 @@ window.AOZApp = {
         const text = `${two(t.getHours())}:${two(t.getMinutes())} ${two(t.getDate())}/${two(t.getMonth() + 1)}`;
         return r.overdue ? `${text} · đã đến giờ, chạy bù ngay` : text;
       };
-      const list = rows.map(r => `
+      const who = (r) => `<b style="color: #e2e8f0;">${this.escapeHtml(r.account)}</b> <span style="color: #8da2bb;">${this.escapeHtml(r.profile)} · ${this.escapeHtml(r.script)}</span>`;
+      const list = rows.filter(r => !r.unscheduled).map(r => `
         <div style="display: flex; justify-content: space-between; gap: 12px;">
-          <span><b style="color: #e2e8f0;">${this.escapeHtml(r.account)}</b> <span style="color: #8da2bb;">${this.escapeHtml(r.profile)} · ${this.escapeHtml(r.script)}</span></span>
+          <span>${who(r)}</span>
           <span style="color: ${r.overdue ? '#fbbf24' : '#92baff'}; white-space: nowrap;">${when(r)}</span>
         </div>`).join('');
+      // Lịch cũ không có các tài khoản này nên sẽ bỏ qua, trừ khi được tick. Mới thêm (chưa chạy lần nào) thì tick sẵn.
+      const extra = rows.filter(r => r.unscheduled).sort((a, b) => b.never_ran - a.never_ran).map(r => `
+        <label style="display: flex; justify-content: space-between; gap: 12px; cursor: pointer;">
+          <span><input type="checkbox" class="schedule-extra" value="${this.escapeHtml(r.account_id)}" ${r.never_ran ? 'checked' : ''}> ${who(r)}</span>
+          <span style="color: ${r.never_ran ? '#34d399' : '#8da2bb'}; white-space: nowrap;">${r.to_create ? 'chưa tạo, sẽ tạo mới' : (r.never_ran ? 'mới thêm' : 'đã từng chạy')}</span>
+        </label>`).join('');
       const body = `
         <div class="modal-summary" style="max-height: 240px; overflow-y: auto;">${list}</div>
+        ${extra ? `<p style="margin: 8px 0 4px; color: #fbbf24; font-size: 12px;"><b>Chưa có trong lịch cũ.</b> Tick tài khoản muốn chạy ngay cùng lịch cũ, không tick thì bị bỏ qua:</p>
+        <div class="modal-summary" style="max-height: 180px; overflow-y: auto;">${extra}</div>` : ''}
         <p style="margin: 8px 0 0; color: #cbd5e1; font-size: 12px;"><b>Lịch cũ:</b> chạy tiếp đúng giờ đã hẹn, lượt nào lỡ thì chạy bù ngay. Máy chưa cắm vẫn được giữ lịch.</p>
         <p style="margin: 4px 0 0; color: #cbd5e1; font-size: 12px;"><b>Lịch mới:</b> bỏ các mốc trên, chạy mọi tài khoản từ đầu ngay bây giờ rồi hẹn giờ lại.</p>`;
       const scope = deviceType === 'PHONE' ? 'PHONE' : '';
@@ -4707,8 +4716,9 @@ window.AOZApp = {
   },
 
   resumeSchedule: function(deviceType) {
+    const extra = [...document.querySelectorAll('.schedule-extra:checked')].map(box => box.value);
     this.closeV6Dialog();
-    this.bridges.execution_bridge.resumeSchedule(deviceType, (resJson) => {
+    this.bridges.execution_bridge.resumeSchedule(deviceType, JSON.stringify(extra), (resJson) => {
       const res = JSON.parse(resJson);
       const parts = [];
       if (res.error) parts.push(`Lỗi: ${res.error}`);

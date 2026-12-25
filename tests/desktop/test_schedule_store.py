@@ -190,3 +190,40 @@ def test_a_refused_account_waits_instead_of_looping(open_app, monkeypatch, prior
     monkeypatch.setattr(runner, "_execute_script_pipeline", pipeline)
     runner._run_loop()
     assert runs == ["p1a"] and app.due() == {("p1a", "BUILDING_UPGRADE"): now + HOUR}
+
+
+def test_accounts_without_a_schedule_run_only_when_picked(open_app):
+    """2026-12-25: tai khoan moi them bi lich cu bo qua ma khong bao gi."""
+    first, now = open_app(), time.time()
+    first.scheduler.record_building_wake("p1", "p1a", "s", 0, now + HOUR)
+    old = first.storage.get_account("p2a")
+    old.creation_state = "CREATED"
+    first.storage.save_account(old)
+    second = open_app()
+    rows = {r["account"]: r["never_ran"] for r in second.engine.unscheduled_accounts()}
+    assert rows == {"p1b": True, "p2a": False, "p2b": True} and second.rows() == [("p1a", False)]
+    assert second.engine.unscheduled_accounts("LDPLAYER") == []
+    assert second.engine.resume_schedule(extra_accounts={"p1b", "p2b", "gone"})["started"] == ["p1", "p2"]
+    assert set(second.due()) == {("p1a", "BUILDING_UPGRADE"), ("p1b", "MANUAL"), ("p2b", "MANUAL")}
+    assert second.due()[("p1a", "BUILDING_UPGRADE")] == now + HOUR            # gio cu giu nguyen
+    assert second.scheduler.pop_due_script("p1").account_id == "p1b"
+    assert [r["account"] for r in open_app().engine.unscheduled_accounts()] == ["p2a"]
+
+
+def test_a_new_account_on_an_unplugged_phone_is_offered_again(open_app):
+    first = open_app()
+    first.scheduler.record_building_wake("p1", "p1a", "s", 0, time.time() + HOUR)
+    second = open_app(online=["p1"])
+    second.engine.resume_schedule(extra_accounts={"p2a"})
+    assert second.started == ["p1"] and "p2a" in [r["account"] for r in second.engine.unscheduled_accounts()]
+
+
+def test_bridge_lists_and_passes_the_picked_accounts(open_app):
+    from aoz_desktop.bridge.aoz_bridge import ExecutionBridge
+    app = open_app()
+    bridge = ExecutionBridge(engine=app.engine)
+    assert json.loads(bridge.getSavedSchedule("")) == []                     # khong co lich cu: chay tat ca nhu thuong
+    app.scheduler.record_building_wake("p1", "p1a", "s", 0, time.time() + HOUR)
+    rows = json.loads(bridge.getSavedSchedule(""))
+    assert [r["account"] for r in rows if r.get("unscheduled")] == ["p1b", "p2a", "p2b"]
+    assert json.loads(bridge.resumeSchedule("", '["p2b"]'))["started"] == ["p1", "p2"]

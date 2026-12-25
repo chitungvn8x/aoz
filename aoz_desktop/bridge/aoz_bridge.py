@@ -3558,18 +3558,24 @@ class ExecutionBridge(QObject):
 
     @Slot(str, result=str)
     def getSavedSchedule(self, device_type: str) -> str:
-        """Schedule of idle profiles that the user can continue ("" = every device type)."""
+        """Schedule of idle profiles that the user can continue ("" = every device type).
+
+        Accounts without any schedule follow, marked `unscheduled`: the user picks which ones run now.
+        """
         try:
-            return json.dumps(self.engine.saved_schedule(device_type or None), ensure_ascii=False)
+            rows = self.engine.saved_schedule(device_type or None)
+            if rows:
+                rows += self.engine.unscheduled_accounts(device_type or None)
+            return json.dumps(rows, ensure_ascii=False)
         except Exception as e:
             logger.error("ExecutionBridge getSavedSchedule error: %s", e)
             return "[]"
 
-    @Slot(str, result=str)
-    def resumeSchedule(self, device_type: str) -> str:
-        """Continue the old schedule."""
+    @Slot(str, str, result=str)
+    def resumeSchedule(self, device_type: str, extra_accounts_json: str = "[]") -> str:
+        """Continue the old schedule, plus the picked accounts that had none."""
         try:
-            result = self.engine.resume_schedule(device_type or None)
+            result = self.engine.resume_schedule(device_type or None, set(json.loads(extra_accounts_json or "[]")))
         except Exception as e:
             logger.exception("ExecutionBridge resumeSchedule failed")
             return json.dumps({"error": str(e)}, ensure_ascii=False)

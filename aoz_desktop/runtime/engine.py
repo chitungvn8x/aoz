@@ -2105,18 +2105,7 @@ class ExecutionEngine(QObject):
         if not self._device_available(profile):
             self.disarm_profile(profile_id)
             return False
-        profile_assignments = self.profile_service.get_profile_default_scripts(profile_id)
-        assigned_scripts = [
-            self.script_service.get_script(o.script_id)
-            for o in profile_assignments
-            if getattr(o, "enabled", True)
-        ]
-        # Backward-compatible legacy mode: before profiles had explicit script
-        # assignments, every saved script was eligible. Once any profile
-        # assignment exists, only those explicit assignments are considered.
-        if not profile_assignments:
-            assigned_scripts = self.script_service.list_scripts()
-        scripts = [s for s in assigned_scripts if s]
+        scripts = self._profile_scripts(profile_id)
         if not scripts:
             self.disarm_profile(profile_id)
             return False
@@ -2165,6 +2154,21 @@ class ExecutionEngine(QObject):
 
         return self._launch_runner(profile_id)
 
+    def _profile_scripts(self, profile_id: str) -> List[Any]:
+        """Scripts of a profile in priority order."""
+        profile_assignments = self.profile_service.get_profile_default_scripts(profile_id)
+        assigned_scripts = [
+            self.script_service.get_script(o.script_id)
+            for o in profile_assignments
+            if getattr(o, "enabled", True)
+        ]
+        # Backward-compatible legacy mode: before profiles had explicit script
+        # assignments, every saved script was eligible. Once any profile
+        # assignment exists, only those explicit assignments are considered.
+        if not profile_assignments:
+            assigned_scripts = self.script_service.list_scripts()
+        return [s for s in assigned_scripts if s]
+
     def _launch_runner(self, profile_id: str) -> bool:
         """Start the worker of an armed profile; the scheduler already holds its work."""
         runner = ProfileRunner(
@@ -2190,18 +2194,55 @@ class ExecutionEngine(QObject):
         return True
 
     # -- schedule left by the last session, or by profiles stopped in this one --------------------------------
+    def _is_idle_profile(self, profile: Any, device_type: Optional[str]) -> bool:
+        if not profile or not profile.enabled or profile.id in self._stopping_profiles \
+                or self.is_profile_running(profile.id):
+            return False
+        kind = getattr(profile.device_type, "value", profile.device_type)
+        return not device_type or str(kind).upper() == str(device_type).upper()
+
+    def _unscheduled_work(self, device_type: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+        """Per profile, a run-now entry for each account with nothing in the schedule: the old schedule skips it."""
+        planned = {(e["profile_id"], e["account_id"])
+                   for entries in self._idle_schedule(device_type).values() for e in entries}
+        found: Dict[str, List[Dict[str, Any]]] = {}
+        for profile in self.profile_service.list_profiles():
+            if not self._is_idle_profile(profile, device_type):
+                continue
+            for account in self.profile_service.list_accounts_for_profile(profile.id):
+                if not account.is_active or (profile.id, account.id) in planned:
+                    continue
+                for index, script in enumerate(self._profile_scripts(profile.id)):
+                    if self.script_service.is_script_assigned_enabled(profile.id, account.id, script.id):
+                        found.setdefault(profile.id, []).append({
+                            "profile_id": profile.id, "account_id": account.id, "script_id": script.id,
+                            "priority": index, "due": time.time(), "source": "MANUAL"})
+        return found
+
+    @synchronized
+    def unscheduled_accounts(self, device_type: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Accounts the old schedule would not run. `never_ran` ones were most likely just added."""
+        rows: Dict[str, Dict[str, Any]] = {}
+        for pid, entries in self._unscheduled_work(device_type).items():
+            for e in entries:
+                account = self.profile_service.storage.get_account(e["account_id"])
+                script = self.script_service.get_script(e["script_id"])
+                row = rows.setdefault(account.id, {
+                    "account_id": account.id, "account": account.account_name,
+                    "profile": self.profile_service.get_profile(pid).name, "script": script.name, "unscheduled": True,
+                    "never_ran": not account.resource_snapshot and account.creation_state != "CREATED",
+                    "to_create": account.creation_state == "PENDING"})
+                if script.name not in row["script"].split(", "):
+                    row["script"] += ", " + script.name
+        return list(rows.values())
+
     def _idle_schedule(self, device_type: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
         """Entries that wait for the user's choice, per profile. Entries that no longer match the setup are left out."""
         store = self.scheduler._store
-        wanted = str(device_type).upper() if device_type else None
         found: Dict[str, List[Dict[str, Any]]] = {}
         for entry in (list(store.previous) if store else []) + self.scheduler.snapshot():
             pid = entry["profile_id"]
-            profile = self.profile_service.get_profile(pid)
-            if not profile or not profile.enabled or pid in self._stopping_profiles or self.is_profile_running(pid):
-                continue
-            kind = getattr(profile.device_type, "value", profile.device_type)
-            if wanted and str(kind).upper() != wanted:
+            if not self._is_idle_profile(self.profile_service.get_profile(pid), device_type):
                 continue
             account = self.profile_service.storage.get_account(entry["account_id"])
             if not account or account.profile_id != pid or not account.is_active:
@@ -2238,10 +2279,19 @@ class ExecutionEngine(QObject):
                 for serial, state in discovery._get_all_adb_states(port=port).items() if state == "device"}
 
     @synchronized
-    def resume_schedule(self, device_type: Optional[str] = None) -> Dict[str, List[str]]:
-        """Continue the old schedule. An unplugged phone keeps its entries: starting it would only block it."""
+    def resume_schedule(self, device_type: Optional[str] = None,
+                        extra_accounts: Any = ()) -> Dict[str, List[str]]:
+        """Continue the old schedule and run `extra_accounts` (ids without a schedule) now.
+
+        An unplugged phone keeps its entries: starting it would only block it.
+        """
         result: Dict[str, List[str]] = {"started": [], "offline": [], "blocked": []}
         waiting = self._idle_schedule(device_type)
+        if extra_accounts:
+            for pid, entries in self._unscheduled_work(device_type).items():
+                picked = [e for e in entries if e["account_id"] in extra_accounts]
+                if picked:
+                    waiting.setdefault(pid, []).extend(picked)
         online = self._online_serials() if waiting else set()
         for pid, entries in waiting.items():
             profile = self.profile_service.get_profile(pid)
