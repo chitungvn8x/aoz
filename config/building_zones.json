@@ -231,7 +231,8 @@
         "building_steel_mill",
         "building_training_grounds",
         "building_medic_station",
-        "building_dispatch_center"
+        "building_dispatch_center",
+        "building_house"
       ],
       "calibration_status": "REVIEW_REQUIRED",
       "viewport_reference": {
@@ -417,7 +418,9 @@
         }
       ],
       "candidate_buildings": [
-        "building_mineral_mine"
+        "building_mineral_mine",
+        "building_steel_mill",
+        "building_house"
       ],
       "calibration_status": "REVIEW_REQUIRED",
       "viewport_reference": {

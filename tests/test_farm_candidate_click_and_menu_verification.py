@@ -239,7 +239,8 @@ def test_05_no_retry_after_menu_opened_when_up_not_matched(store):
     frame_post = frame_init.copy()
     # Menu opens (large change), but only shows Info "i" icon, NO UP arrow (e.g. max level or busy)
     cv2.circle(frame_post, (173, 400), 30, (255, 255, 255), -1)
-    cv2.putText(frame_post, "INFO", (155, 405), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1)
+    icon = store.get_template("building_action_detail")          # "Chi tiet", on the menu of every building
+    frame_post[385:385 + icon.shape[0], 100:100 + icon.shape[1]] = icon
 
     adapter.set_frames([
         frame_init,

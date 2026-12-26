@@ -115,6 +115,38 @@ BUILDING_NAMES_VI: Dict[str, str] = {
     BuildingType.HOUSE.value: "Nhà dân (House)",
 }
 
+# Names the game writes on top of the upgrade panel (no accents: OCR often gets those wrong).
+PANEL_TITLES: Dict[str, str] = {
+    "building_main_hall": "chu thanh", "building_garage": "xuong xe", "building_depot": "nha kho",
+    "building_hospital": "trung tam hau can", "building_academy": "trung tam khoa hoc",
+    "building_embassy": "trung tam ngoai giao", "building_recon_center": "trung tam tinh bao",
+    "building_city_wall": "tuong cach ly", "building_farm": "nong truong",
+    "building_oil_refinery": "xuong luyen dau", "building_steel_mill": "mo quang sat",
+    "building_training_grounds": "bai tap luyen", "building_mineral_mine": "mo dat hiem",
+    "building_medic_station": "can cu phuc hoi", "building_camp": "doanh trai dung si",
+    "building_factory": "xuong cong nghe", "building_workshop": "xuong co gioi",
+    "building_dispatch_center": "trung tam dieu hanh", "building_house": "khu dan cu",
+}
+
+
+def read_panel_building(img: np.ndarray) -> Tuple[Optional[str], float, str]:
+    """(building key, similarity 0-1, text read) from the title of an open upgrade panel."""
+    import re
+    import unicodedata
+    from difflib import SequenceMatcher
+    from screen_text import read_text
+
+    def plain(text):
+        text = unicodedata.normalize("NFD", text.lower().replace("\u0111", "d").replace("\u00f8", "o"))
+        return re.sub(r"[^a-z]", "", text)
+
+    title = " ".join(t for t, _ in read_text(img, (.2, 0, .8, .10), 4).line_texts()).strip()
+    if len(plain(title)) < 5:
+        return None, 0.0, title
+    score, key = max((SequenceMatcher(None, plain(title), plain(name)).ratio(), k) for k, name in PANEL_TITLES.items())
+    return key, score, title
+
+
 # Legacy alias translation map for old config inputs
 BUILDING_KEY_ALIASES: Dict[str, str] = {
     "building_alliance_city": "building_main_hall",
@@ -313,6 +345,9 @@ class BuildingUpgradeConfig:
     # Verify each zone swipe moved the camera and retry from shifted start points
     # when a world icon swallowed it. None = auto (on for PhoneFarmAdapter).
     verify_zone_swipes: Optional[bool] = None
+    # Players put buildings on different plots, so a type may stand outside its usual zones: go on through
+    # the remaining zones until one can be upgraded. None = auto (on for PhoneFarmAdapter).
+    search_other_zones: Optional[bool] = None
 
 
 BUILD_DONE_BUFFER_S = 60.0
@@ -539,6 +574,13 @@ class ZoneNavigator:
                 if zid not in self.building_to_zones[canon_b]:
                     self.building_to_zones[canon_b].append(zid)
 
+    def get_other_zones(self, building_key: str) -> List[str]:
+        """Zones where this building is not usually found; those with a neighbour of its kind come first."""
+        usual = self.get_zones_for_building(building_key)
+        kinds = {b for z in usual if z in self.zones for b in self.zones[z].candidate_buildings}
+        rest = [z for z in self.zones if z not in usual]
+        return sorted(rest, key=lambda z: -len(kinds & set(self.zones[z].candidate_buildings)))
+
     def get_zones_for_building(self, building_key: str) -> List[str]:
         """Return list of zone IDs containing the candidate building, prioritizing order in config."""
         canon_b = BUILDING_KEY_ALIASES.get(building_key, building_key)
@@ -710,6 +752,54 @@ class ZoneNavigator:
         return True
 
 
+def city_features(img: np.ndarray):
+    """ORB features of the city itself (the HUD bands left out), for camera_shift."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+    mask = np.zeros_like(gray)
+    mask[int(h * .14):int(h * .82), int(w * .12):int(w * .86)] = 255
+    keys, desc = cv2.ORB_create(3000).detectAndCompute(gray, mask)
+    return np.float32([k.pt for k in keys]).reshape(-1, 2), desc
+
+
+def camera_map(a, b, moved: bool = False) -> Optional[Callable[[float, float], Tuple[float, float]]]:
+    """Function taking a spot of the city on picture ``a`` to where it stands on ``b``; None if unsure.
+
+    The city is drawn in perspective: near and far buildings move by different amounts, so one offset
+    for the whole screen is off by a building or more. ``a``/``b``: pictures, or their city_features.
+    ``moved``: the camera surely moved, so whatever stood still is a HUD icon and must not count.
+    """
+    try:
+        (ka, da), (kb, db) = (x if isinstance(x, tuple) else city_features(x) for x in (a, b))
+        if da is None or db is None:
+            return None
+        pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(da, db, k=2)
+        good = [p[0] for p in pairs if len(p) == 2 and p[0].distance < .8 * p[1].distance]
+        src = np.float32([ka[m.queryIdx] for m in good]).reshape(-1, 2)
+        dst = np.float32([kb[m.trainIdx] for m in good]).reshape(-1, 2)
+        if moved:
+            keep = np.abs(dst - src).max(axis=1) > 5
+            src, dst = src[keep], dst[keep]
+        if len(src) < 25:
+            return None
+        H, inliers = cv2.findHomography(src, dst, cv2.RANSAC, 4.0, maxIters=5000)
+    except cv2.error:
+        return None
+    if H is None or int(inliers.sum()) < 25:
+        return None
+
+    def to_b(x: float, y: float) -> Tuple[float, float]:
+        u, v, w = H @ np.array([x, y, 1.0])
+        return float(u / w), float(v / w)
+
+    # A sane camera move keeps a small square of city about as big and the right way up.
+    x, y = np.median(src[inliers.ravel() == 1], axis=0)
+    (x0, y0), (x1, y1), (x2, y2) = to_b(x, y), to_b(x + 40, y), to_b(x, y + 40)
+    if not (24 < x1 - x0 < 64 and 24 < y2 - y0 < 64 and abs(y1 - y0) < 16 and abs(x2 - x0) < 16):
+        return None
+    return to_b
+
+
 # ---------------------------------------------------------------------------
 # City Scanner
 # ---------------------------------------------------------------------------
@@ -721,6 +811,7 @@ class CandidateRejectionReason(str, Enum):
     PANEL_OPEN_FAILED = "PANEL_OPEN_FAILED"
     NON_CITY_HALL_DEPENDENCY = "NON_CITY_HALL_DEPENDENCY"
     INSUFFICIENT_RESOURCES = "INSUFFICIENT_RESOURCES"
+    WRONG_BUILDING = "WRONG_BUILDING"
 
 
 @dataclass
@@ -808,8 +899,17 @@ class CityScanner:
     # Extra templates that also resemble pavement or roofs: false matches reach .65/.62 while real
     # buildings score .80+ (measured on pictures of 7 accounts, 2026-12-26).
     VARIANT_THRESHOLDS: Dict[str, float] = {
-        "building_medic_station_v2": 0.72,
+        "building_medic_station_v2": 0.76,        # a pier by the garage scores .72
         "building_recon_center_v2": 0.70,
+        # The other way round: whole buildings, cut out clean. Worst real one / best false one, measured on
+        # ten zones of a Lv.23 city: .58/.54, .59/.46, .65/.55, .57/.46, .56/.41, .54/.50.
+        "building_house_v2": 0.57,
+        "building_steel_mill_v3": 0.55,
+        "building_medic_station_v3": 0.60,
+        "building_training_grounds_v3": 0.53,
+        "building_farm_v3": 0.50,
+        "building_oil_refinery_v3": 0.56,
+        "building_mineral_mine_v3": 0.48,          # .57 against .38
     }
     VARIANT_MIN_THRESHOLD = 0.65
 
@@ -919,7 +1019,7 @@ class CityScanner:
                 scales = [1.0]
             else:                                           # extra looks were cut at phone scale
                 scales = [0.95, 1.0, 1.05] if variant else [1.0, 1.05, 1.10, 1.15, 1.20]
-            thresh = max(eff_thresh, self.VARIANT_THRESHOLDS.get(stem, self.VARIANT_MIN_THRESHOLD)) \
+            thresh = self.VARIANT_THRESHOLDS.get(stem, max(eff_thresh, self.VARIANT_MIN_THRESHOLD)) \
                 if variant else eff_thresh
             for s in scales:
                 ts = cv2.resize(template, None, fx=s, fy=s) if s != 1.0 else template
@@ -1380,6 +1480,11 @@ class BuildingUpgradeTask:
                 else type(self.adapter).__name__ == "PhoneFarmAdapter"
             ),
         )
+        self._phone_checks = any(c.__name__ == "PhoneFarmAdapter" for c in type(self.adapter).__mro__)
+        self._search_other_zones = (
+            self.config.search_other_zones if self.config.search_other_zones is not None
+            else self._phone_checks
+        )
         self.scanner = CityScanner(
             adapter=self.adapter,
             landmark_store=self.store,
@@ -1839,6 +1944,9 @@ class BuildingUpgradeTask:
         Intercept and dismiss accidental 'Thoát Game' modal dialogs safely.
         Always clicks 'Không' (Cancel). NEVER clicks 'Có' (Confirm Exit).
         """
+        # Its green "Nang cap" button sits where this handler would tap: an upgrade panel is no exit dialog.
+        if screenshot is not None and self._match_landmark(screenshot, "building_upgrade_panel", threshold=.70) is not None:
+            return False
         if screenshot is None or screenshot.size == 0:
             return False
 
@@ -2931,6 +3039,9 @@ class BuildingUpgradeTask:
             self._set_state(BuildingUpgradeState.CITY_SCANNING)
             target_key = BUILDING_KEY_ALIASES.get(self.config.target_building, self.config.target_building)
             target_zones = self.navigator.get_zones_for_building(target_key)
+            if self._search_other_zones and target_zones:
+                target_zones = target_zones + self.navigator.get_other_zones(target_key)
+            tried: List[Tuple[str, np.ndarray, float, float]] = []      # (zone, frame, x, y) of every candidate tapped
             self._report_progress("CITY_SCANNING", f"Navigating zones for target building: {target_key} (zones: {target_zones})...")
 
             candidate_found = False
@@ -2940,7 +3051,11 @@ class BuildingUpgradeTask:
 
             # Primary Path: Zone Navigator
             if target_zones:
+                usual = self.navigator.get_zones_for_building(target_key)
+                kinds = {b for z in usual if z in self.navigator.zones for b in self.navigator.zones[z].candidate_buildings}
                 for zid in target_zones:
+                    if tried and zid not in usual and not kinds & set(self.navigator.zones[zid].candidate_buildings):
+                        continue            # it stands where it should; more copies are only expected among its kind
                     if self._check_cancellation(cancel_token):
                         self._result = BuildingUpgradeResult.CANCELLED
                         return self._finalize_run()
@@ -2984,12 +3099,29 @@ class BuildingUpgradeTask:
                             return self._finalize_run()
 
                         candidates = self.scanner.scan_current_view(screen_zone, zone_id=zid)
+                        tapped_here = False
                         for cand in candidates:
                             cand.zone_id = zid
                             if self.scanner.is_visited_or_blacklisted(cand.norm_x, cand.norm_y, zone_id=zid):
                                 continue
+                            if self._search_other_zones:
+                                if self._already_tried(tried, zid, screen_zone, cand):
+                                    self._report_progress("CITY_SCANNING", f"{cand.candidate_id} was already tried from another zone. Skipping.")
+                                    continue
+                                spot = (zid, screen_zone, cand.screen_x, cand.screen_y)
+                            if self._phone_checks and tapped_here and not self._follow_camera(cand, screen_zone, zid):
+                                self._report_progress("CITY_SCANNING", f"{cand.candidate_id} is out of view now. Skipping.")
+                                continue
+                            if self._phone_checks and not self._clear_of_side_icons(cand, screen_zone, zid):
+                                self._report_progress("CITY_SCANNING", f"{cand.candidate_id} stays under the icons on the left edge. Skipping.")
+                                tapped_here = True              # the camera was moved
+                                continue
+                            tapped_here = True
 
                             viable, cand_res = self._evaluate_candidate(cand, zone_id=zid, cancel_token=cancel_token)
+                            if self._search_other_zones and cand.up_confirmed \
+                                    and cand.rejection_reason != CandidateRejectionReason.WRONG_BUILDING.value:
+                                tried.append(spot)          # a tap that missed may do better from another zone
                             evaluated_results.append(cand_res)
                             if cand_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
                                 blocked_by_city_hall_encountered = True
@@ -3248,6 +3380,145 @@ class BuildingUpgradeTask:
             self._result = BuildingUpgradeResult.TECHNICAL_FAILURE
             return self._finalize_run()
 
+    def _menu_open(self, screen: Optional[np.ndarray]) -> bool:
+        """True when a building's menu shows, whatever its buttons: "Chi tiet" is on every one of them."""
+        return screen is not None and self._match_landmark(screen, "building_action_detail", threshold=.76) is not None
+
+    def _close_to_city(self) -> None:
+        """Close the upgrade panel, the building menu below it and an exit dialog; never ESC on the bare city."""
+        for _ in range(4):
+            screen = self._capture_screen()
+            if screen is None:
+                return
+            if self._handle_exit_game_modal(screen):        # an ESC that found nothing to close opened it
+                continue
+            panel = self._match_landmark(screen, "building_upgrade_panel", threshold=.70)
+            if panel is None and self._match_up_menu(screen) is None:
+                return
+            self._press_esc(confirmed_overlay=True)
+            self.sleep_fn(.8)
+
+    # From the recognised point to UP, for the buildings that stand side by side: their menu has two buttons.
+    # Menus with more buttons fan out and put UP elsewhere. The steel mill's pictures have two different centres.
+    UP_OFFSETS = {BuildingType.STEEL_MILL.value: ((51, 69), (32, 60)), **{b.value: ((34, 56),) for b in (
+        BuildingType.HOUSE, BuildingType.FARM, BuildingType.OIL_REFINERY, BuildingType.MINERAL_MINE,
+        BuildingType.MEDIC_STATION, BuildingType.TRAINING_GROUNDS)}}
+
+    def _menu_of_tapped(self, cand, before, tap, up_match, sw, sh):
+        """The UP button of ``cand`` itself: taps again beside its middle while the menu is a neighbour's."""
+        for attempt in range(3):
+            screen = self._settled_screen()                             # opening a menu may pan the camera
+            up = self._match_up_menu(screen, cand=cand)
+            move = None if screen is None else camera_map(before, screen)
+            if up is None and attempt == 1 and move is not None and not self._menu_open(screen):
+                tap = move(*tap)                                        # the second tap got lost: once more
+                self._click_norm(tap[0] / sw, tap[1] / sh)
+                self.sleep_fn(1.0)
+                before = screen
+                continue
+            if up is None or move is None:
+                return up or (up_match if attempt == 0 else None)
+            here = np.array(move(*tap), dtype=float)
+            button = np.array((up[0] * sw, up[1] * sh))
+            usual = self.UP_OFFSETS.get(cand.building_type)
+            if usual is None:
+                return up
+            off = min((button - here - o for o in usual), key=lambda d: np.hypot(*d))
+            far = float(np.hypot(*off))
+            logger.info("UP offset of %s: (%.0f, %.0f), %.0f off", cand.candidate_id, *(button - here), far)
+            if far < 22 or attempt == 2:
+                return up
+            # Neighbour: lean away from it. A menu much farther off is just the old one: same spot again.
+            spot = here - off / far * (10 if attempt == 0 else 15) if far < 75 else here
+            self._report_progress("CITY_SCANNING", f"The menu belongs to another building ({far:.0f} px off); tapping {cand.candidate_id} again.")
+            buttons = (button, button - (76, 0))                        # UP and "Chi tiet" of that menu
+            if min(np.hypot(*(spot - b)) for b in buttons) < 32:
+                self._close_to_city()
+                now = self._settled_screen()
+                back = None if now is None else camera_map(screen, now)
+                if back is None:
+                    return None
+                spot, here, screen = np.array(back(*spot)), np.array(back(*here)), now
+            before, tap = screen, tuple(here)
+            self._click_norm(spot[0] / sw, spot[1] / sh)
+            self.sleep_fn(1.0)
+        return None
+
+    def _settled_screen(self) -> Optional[np.ndarray]:
+        """The city once the camera stands still: opening or closing a building makes the game pan by itself."""
+        last = self._capture_screen()
+        for _ in range(5):
+            self.sleep_fn(.4)
+            now = self._capture_screen()
+            if last is None or now is None:
+                return now
+            move = camera_map(last, now)
+            if move is not None and np.hypot(*np.subtract(move(200, 420), (200, 420))) < 2:
+                return now
+            last = now
+        return last
+
+    @staticmethod
+    def _under_side_icons(x: float, y: float, w: int, h: int) -> bool:
+        """The handle of the queue drawer and the event icons below it: a tap there never reaches the city."""
+        return x < .16 * w and .38 * h < y < .60 * h
+
+    def _clear_of_side_icons(self, cand: CandidateBuilding, frame: np.ndarray, zone_id: str) -> bool:
+        """Drag the city to the right when ``cand`` stands under the icons of the left edge."""
+        h, w = frame.shape[:2]
+        if not self._under_side_icons(cand.screen_x, cand.screen_y, w, h):
+            return True
+        self.navigator._swipe_with_icon_dodge("RIGHT", (int(.45 * w), h // 2), (int(.72 * w), h // 2), w, h)
+        return self._follow_camera(cand, frame, zone_id) \
+            and not self._under_side_icons(cand.screen_x, cand.screen_y, w, h)
+
+    def _follow_camera(self, cand: CandidateBuilding, frame: np.ndarray, zone_id: str) -> bool:
+        """Move the tap point of ``cand`` (found on ``frame``) to where the building is now.
+
+        ``norm_x/norm_y`` stay as found: they are its identity in the visited/blacklisted lists.
+        """
+        x0, y0 = cand.screen_x, cand.screen_y
+        self._close_to_city()
+        for attempt in range(2):
+            now = self._settled_screen()
+            if now is not None and self._match_up_menu(now) is not None:        # it can fade in again after the panel closed
+                self._close_to_city()
+                now = self._settled_screen()
+            move = None if now is None else camera_map(frame, now)
+            if move is not None:
+                h, w = now.shape[:2]
+                x, y = move(x0, y0)
+                if .07 * w < x < .90 * w and .15 * h < y < .82 * h:
+                    # Settle on the building itself when it is recognised again right there.
+                    seen = [(np.hypot(c.screen_x - x, c.screen_y - y), c.screen_x, c.screen_y)
+                            for c in self.scanner.scan_current_view(now, zone_id="FOLLOW_CAMERA")]
+                    near = min(seen, default=(99, 0, 0))
+                    if near[0] < 20:
+                        x, y = near[1:]
+                    cand.screen_x, cand.screen_y = int(round(x)), int(round(y))
+                    return True
+            if attempt == 0:
+                if not self.reset_to_main_zone():
+                    return False
+                h, w = frame.shape[:2]
+                self.navigator.navigate_to_zone(zone_id, viewport_w=w, viewport_h=h)
+                self._mark_zone00_verified(False, "UNKNOWN_ZONE")
+        return False
+
+    @staticmethod
+    def _already_tried(tried, zone_id: str, screen: np.ndarray, cand: CandidateBuilding) -> bool:
+        """True when this is a building tapped before, now seen from another zone."""
+        moves: Dict[int, Any] = {}
+        for zone, frame, x, y in tried:
+            if zone == zone_id:
+                continue
+            if id(frame) not in moves:
+                moves[id(frame)] = camera_map(frame, screen, moved=True)
+            move = moves[id(frame)]
+            if move and np.hypot(*np.subtract(move(x, y), (cand.screen_x, cand.screen_y))) < 20:
+                return True
+        return False
+
     def _measure_visual_response(
         self,
         screen_pre: Optional[np.ndarray],
@@ -3309,6 +3580,20 @@ class BuildingUpgradeTask:
         if screen is None or screen.size == 0:
             return None
 
+        # 0. The bare "UP" sign, also while the menu is still growing (.85 at 90% size; .54 at most without a menu).
+        sign, best = self.store.get_template("building_action_upgrade_v2"), None
+        if sign is not None and screen.ndim == 3:
+            sh, sw = screen.shape[:2]
+            for s in (.85, .9, .95, 1.0, 1.05, 1.1):
+                ts = cv2.resize(sign, None, fx=s, fy=s)
+                if ts.shape[0] > sh or ts.shape[1] > sw:
+                    continue
+                _, val, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(screen, ts, cv2.TM_CCOEFF_NORMED))
+                if best is None or val > best[0]:
+                    best = (float(val), x + ts.shape[1] / 2, y + ts.shape[0] / 2)
+            if best is not None and best[0] >= .72:
+                return best[1] / sw, best[2] / sh, best[0], "UP_SIGN"
+
         # 1. Tier 1: Primary full-template match
         primary_match = self._match_landmark(screen, "building_action_upgrade", threshold=threshold)
         if primary_match is not None:
@@ -3362,27 +3647,10 @@ class BuildingUpgradeTask:
 
         return None
 
-    BUBBLE_TYPES = {
-        BuildingType.FARM.value: "food", BuildingType.OIL_REFINERY.value: "oil",
-        BuildingType.STEEL_MILL.value: "steel", BuildingType.MINERAL_MINE.value: "mineral",
-    }
-
-    def _has_bubble(self, screen: Optional[np.ndarray], cand: CandidateBuilding) -> bool:
-        """True when a full resource bubble floats right above this mine (seen before it was tapped)."""
-        rtype = self.BUBBLE_TYPES.get(cand.building_type)
-        if rtype is None or not isinstance(screen, np.ndarray) or screen.size == 0:
-            return False
-        try:
-            from city_harvest_bubbles import BubbleDetector
-            detector = BubbleDetector(os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns", "CityHarvest"))
-            mineral = self.store.get_template("bubble_mineral")     # the harvest task does not visit these mines
-            if mineral is not None:
-                detector.templates.setdefault("mineral", []).append(mineral)
-            bubbles = detector.detect(screen).get(rtype, [])
-        except Exception as e:
-            logger.warning("Bubble check failed: %s", e)
-            return False
-        return any(abs(b.x - cand.screen_x) < 30 and 10 < cand.screen_y - b.y < 85 for b in bubbles)
+    BUBBLE_TYPES = frozenset({              # mines: a tap may only collect the bubble that floats above
+        BuildingType.FARM.value, BuildingType.OIL_REFINERY.value,
+        BuildingType.STEEL_MILL.value, BuildingType.MINERAL_MINE.value,
+    })
 
     def _evaluate_candidate(
         self,
@@ -3434,13 +3702,27 @@ class BuildingUpgradeTask:
                 self._press_esc()
                 return False, BuildingUpgradeResult.TECHNICAL_FAILURE
 
-        # A resource building with a full bubble spends the first tap on collecting it; the next tap opens the menu.
-        if up_match is None and cand.click_attempts == 1 and self._has_bubble(screen_pre, cand):
-            self._report_progress("CITY_SCANNING", f"First tap collected the bubble of {cand.candidate_id}; tapping again.")
-            cand.click_attempts = 2
-            self._click_norm(safe_nx, safe_ny)
-            self.sleep_fn(1.0)
-            up_match = self._match_up_menu(self._capture_screen(), cand=cand)
+        # A resource building with a full bubble spends the first tap on collecting it (and those of its whole row);
+        # the next tap opens the menu. The bubble itself may be missed at the screen edge, so do not depend on it.
+        if up_match is None and cand.click_attempts == 1 and cand.building_type in self.BUBBLE_TYPES:
+            shot = self._capture_screen()
+            up_match = self._match_up_menu(shot, cand=cand)                         # a slow menu needs no second tap
+            # One tap can get lost in the harvest effect. A menu without UP belongs to a building at work, and
+            # carries "speed up with gold" right below it: never tap there again.
+            while up_match is None and cand.click_attempts < 3 \
+                    and not (self._menu_open(screen_post) or self._menu_open(shot)) \
+                    and not (self._phone_checks and camera_map(screen_pre, shot) is None):      # no longer the city
+                self._report_progress("CITY_SCANNING", f"No menu on {cand.candidate_id}: the tap collected its bubble. Tapping again.")
+                cand.click_attempts += 1
+                self._click_norm(safe_nx, safe_ny)
+                self.sleep_fn(1.2)
+                shot = self._capture_screen()
+                up_match = self._match_up_menu(shot, cand=cand)
+
+        # A neighbour's tap area can cover part of this building, and the menu of the building tried before can
+        # still be up. UP always hangs at the same distance from the building it belongs to: check, and tap again.
+        if self._phone_checks and up_match is not None:
+            up_match = self._menu_of_tapped(cand, screen_pre, (safe_sx, safe_sy), up_match, sw, sh)
 
         # 5. Handle menu opened but UP not matched
         if up_match is None:
@@ -3482,6 +3764,17 @@ class BuildingUpgradeTask:
             self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y, zone_id=zone_id)
             return False, BuildingUpgradeResult.TECHNICAL_FAILURE
 
+        # The tap may have landed on a neighbour: go by the name on the panel before pressing anything on it.
+        if self._phone_checks:
+            key, score, title = read_panel_building(screen_panel)
+            if key is not None and score >= .75 and key != cand.building_type:
+                self._report_progress("CITY_SCANNING", f"Panel of {cand.candidate_id} says '{title}' ({key}). Closing it untouched.")
+                cand.rejection_reason = CandidateRejectionReason.WRONG_BUILDING.value
+                self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y, zone_id=zone_id)
+                self._rejected_candidates.append(cand)
+                self._close_to_city()
+                return False, BuildingUpgradeResult.TECHNICAL_FAILURE
+
         # 8. Dependency Resolver Loop
         self._set_state(BuildingUpgradeState.RESOLVING_DEPENDENCY)
         dep_res = self._resolve_dependencies(cancel_token)
@@ -3492,6 +3785,8 @@ class BuildingUpgradeTask:
             self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y, zone_id=zone_id)
             self._rejected_candidates.append(cand)
             self._report_progress("RESOLVING_DEPENDENCY", f"Candidate at ({cand.norm_x:.3f}, {cand.norm_y:.3f}) is blocked by City Hall. Skipping to next candidate...")
+            if self._phone_checks:
+                self._close_to_city()       # a panel left open is taken for a popup by the next step
             return False, BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
         elif dep_res != BuildingUpgradeResult.SUCCESS:
             cand.rejection_reason = CandidateRejectionReason.NON_CITY_HALL_DEPENDENCY.value
