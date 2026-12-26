@@ -720,37 +720,51 @@ class ProfileRunner(QObject):
 
     # A game that closed itself is reopened this many times per hour, then the profile is blocked.
     GAME_REOPENS_PER_HOUR = 3
+    _safe_skip_reason = ""                   # why the last return to the city ended
     _game_problem = ""                       # why the game could not be reopened, for the block message
     # Failed account switch: tried again at once, then twice more after these pauses, then blocked.
     SWITCH_ROUNDS = 3
     SWITCH_RETRY_S = 300.0
     _switch_retryable = False
 
-    def _reopen_game_if_closed(self, profile: Profile, account_id: str, switch: bool = True) -> bool:
-        """True = the game had closed and is open again on the city, with the right account when *switch*."""
+    def _restart_stuck_game(self, profile: Profile, account_id: str, reason: str) -> bool:
+        """The game runs but no way back to the city was found: restart it before giving the phone up.
+
+        Protected screens (login, purchase) are left alone. Limited together with the reopens of a closed game.
+        """
+        if reason != "MAX_STEPS_EXCEEDED" or not callable(getattr(self._device_adapter, "game_closed", None)):
+            return False
+        return self._reopen_game_if_closed(profile, account_id, stuck=True)
+
+    def _reopen_game_if_closed(self, profile: Profile, account_id: str, switch: bool = True,
+                               stuck: bool = False) -> bool:
+        """True = the game had closed and is open again on the city, with the right account when *switch*.
+        *stuck*: the game is open but does not leave its screen, so it is restarted."""
         check = getattr(self._device_adapter, "game_closed", None)
         try:
             front = check() if callable(check) else None
         except InterruptedError:             # stopped by the user
             return False
         self._game_problem = ""
-        if not isinstance(front, str) or not front or self._stop_event.is_set():
+        closed = isinstance(front, str) and bool(front)
+        if not (closed or stuck) or self._stop_event.is_set():
             return False
+        what = f"Game đã bị tắt (đang hiện {front})" if closed else "Game kẹt ở màn hình bot không thoát ra được"
         now = time.time()
         self._game_reopens = [t for t in self._game_reopens if now - t < 3600]
         if len(self._game_reopens) >= self.GAME_REOPENS_PER_HOUR:
-            self._game_problem = f"Game bị tắt liên tục, đã mở lại {len(self._game_reopens)} lần trong 1 giờ."
-            self._emit("log_emitted", "ERROR", "GAME", f"{self._game_problem} Đang hiện {front}, không mở nữa.")
+            self._game_problem = f"Game bị tắt hoặc kẹt liên tục, đã mở lại {len(self._game_reopens)} lần trong 1 giờ."
+            self._emit("log_emitted", "ERROR", "GAME", f"{what}. {self._game_problem} Không mở nữa.")
             return False
         self._game_reopens.append(now)
         self._emit("log_emitted", "WARNING", "GAME",
-                   f"Game đã bị tắt (đang hiện {front}). Mở lại, lần {len(self._game_reopens)}/{self.GAME_REOPENS_PER_HOUR} trong 1 giờ.")
+                   f"{what}. Mở lại, lần {len(self._game_reopens)}/{self.GAME_REOPENS_PER_HOUR} trong 1 giờ.")
         shown = ("_current_task_key", "_current_task_name")
         saved = {name: getattr(self, name, None) for name in shown}
         self._verified_account_id = None
         ok, problem = False, "không vào được tài khoản."
         try:
-            if front == "android":           # Android's own "app has stopped" box: the process may still be there
+            if front == "android" or not closed:   # Android's "app has stopped" box or stuck: the process is alive
                 self._startup_orchestrator.restart_game(
                     self._device_adapter, serial=getattr(self._device_adapter, "serial", None))
             started = self._startup_orchestrator.orchestrate_startup(
@@ -770,7 +784,7 @@ class ProfileRunner(QObject):
         if ok:
             self._emit("log_emitted", "INFO", "GAME", "Đã mở lại game, chạy tiếp.")
         else:
-            self._game_problem = f"Game bị tắt và mở lại không được: {problem}"
+            self._game_problem = f"Game bị {'tắt' if closed else 'kẹt'} và mở lại không được: {problem}"
             self._emit("log_emitted", "ERROR", "GAME", self._game_problem)
         return ok and not self._stop_event.is_set()
 
@@ -1771,7 +1785,9 @@ class ProfileRunner(QObject):
                 _t_skip = time.perf_counter()
                 self._reopen_game_if_closed(profile, account_id)
                 safe_ok = self._safe_skip_to_main_city()
-                if not safe_ok and self._reopen_game_if_closed(profile, account_id):
+                if not safe_ok and (
+                        self._reopen_game_if_closed(profile, account_id)
+                        or self._restart_stuck_game(profile, account_id, self._safe_skip_reason)):
                     safe_ok = self._safe_skip_to_main_city()
                 timing.record("safe_skip", time.perf_counter() - _t_skip)
                 if not safe_ok:
@@ -1825,6 +1841,16 @@ class ProfileRunner(QObject):
                         stop_event=self._stop_event
                     )
                     recovered_clean = exit_rec_ok and (final_exit_st == expected_exit)
+                    if not recovered_clean and self._restart_stuck_game(profile, account_id, exit_rec_reason):
+                        exit_rec_ok, final_exit_st, exit_rec_reason = recovery.safe_return_to_target(
+                            target_state=expected_exit,
+                            navigation_context={"task_key": task_key, "phase": "EXIT"},
+                            max_steps=4,
+                            stop_event=self._stop_event
+                        )
+                        recovered_clean = exit_rec_ok and (final_exit_st == expected_exit)
+                    if self._stop_event.is_set():
+                        return False
                     if recovered_clean:
                         self._emit("log_emitted", "INFO", "BOUNDARY",
                                    f"Task '{task_key}' EXIT successfully recovered to {final_exit_st.value} (reason={exit_rec_reason}).")
@@ -1931,6 +1957,7 @@ class ProfileRunner(QObject):
 
     def _safe_skip_to_target(self, profile=None, target_state=None, task_key: str = "") -> bool:
         """Bring game back to neutral target state safely. Returns True if successful, False otherwise."""
+        self._safe_skip_reason = ""
         if self._stop_event.is_set():
             logger.info("Safe-skip bypassed because stop is requested.")
             return False
@@ -1953,6 +1980,7 @@ class ProfileRunner(QObject):
                 "INFO", "RECOVERY",
                 f"Safe-skip return to {target_state.value}: {'SUCCESS' if rec_ok else 'FAILED'} (final={final_st.value}, reason={rec_reason})"
             )
+            self._safe_skip_reason = str(rec_reason)
             return bool(rec_ok)
         except Exception as e:
             self._emit("log_emitted", "WARNING", "RECOVERY", f"EntryRecovery safe-skip exception: {e}")
