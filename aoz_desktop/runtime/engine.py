@@ -1392,6 +1392,8 @@ class ProfileRunner(QObject):
                 self._task_status = "CANCELLED"
                 return
 
+            finished_for_good = self._script_finished_for_good(profile, account_id, script_id)
+
             # Resolve effective schedule for requeue
             eff_sched = self.script_service.resolve_effective_schedule(
                 profile_id=self.profile_id,
@@ -1402,17 +1404,20 @@ class ProfileRunner(QObject):
 
             self.scheduler._task_offsets.pop(cycle_key, None)
 
-            # Requeue script after completion
-            self.scheduler.requeue_after_completion(
-                profile_id=self.profile_id,
-                account_id=account_id,
-                script_id=script_id,
-                priority_index=max(0, priority_index),
-                source="MANUAL" if priority_index < 0 else "USER",
-                schedule_mode=eff_sched.get("schedule_mode", script.schedule_mode),
-                auto_schedule_enabled=auto_sched_enabled,
-                schedule_config=eff_sched.get("schedule_config"),
-            )
+            # Requeue script after completion, or switch it off once everything it was made for is done
+            if finished_for_good:
+                self._retire_script(profile, account_id, script_id)
+            else:
+                self.scheduler.requeue_after_completion(
+                    profile_id=self.profile_id,
+                    account_id=account_id,
+                    script_id=script_id,
+                    priority_index=max(0, priority_index),
+                    source="MANUAL" if priority_index < 0 else "USER",
+                    schedule_mode=eff_sched.get("schedule_mode", script.schedule_mode),
+                    auto_schedule_enabled=auto_sched_enabled,
+                    schedule_config=eff_sched.get("schedule_config"),
+                )
             self._emit("log_emitted", "INFO", "SCRIPT", f"Script '{script.name}' cycle finished for account '{account_id}'.")
             self._current_task_key = None
             self._current_task_name = None
@@ -1555,11 +1560,93 @@ class ProfileRunner(QObject):
         before = keys[:keys.index("city_development_task")]
         if "city_expansion_task" not in before:
             return False
+        if self.profile_service.city_task_done(account_id, "city_expansion_task"):
+            return not self.profile_service.city_development_due(account_id)
         state = self.script_service.resolve_effective_task_state(
             account_id=account_id, script_id=script_id,
             task_key=script.tasks[before.index("city_expansion_task")].task_key,
             profile_id=profile.id if profile else None)
         return state.get("enabled", True) and not self.profile_service.city_development_due(account_id)
+
+    # A script made only of these tasks exists to start a new account; any other script is never switched off.
+    STARTER_TASKS = ("city_expansion_task", "city_development_task", "seven_day_plan_task", "revival_plan_task",
+                     "read_email_task", "quest_task")
+    LIFECYCLE_TASKS = ("city_expansion_task", "city_development_task")
+
+    def _tell_user(self, title: str, message: str) -> None:
+        self._emit("log_emitted", "INFO", "MILESTONE", f"{title}: {message}")
+        try:
+            if self.telegram_service and hasattr(self.telegram_service, "milestone"):
+                self.telegram_service.milestone(title, message)
+        except Exception:
+            logger.exception("Milestone alert failed")
+
+    def _account_name(self, account_id: str) -> str:
+        account = self.profile_service.storage.get_account(account_id)
+        return account.account_name if account else account_id
+
+    def _tell_city_milestones(self, account_id: str, script_id: str, events: List[str], summary: str) -> None:
+        name = self._account_name(account_id)
+        script = self.script_service.get_script(script_id)
+        develops = any(self.script_service.registry.normalize_key(t.task_key) == "city_development_task"
+                       for t in (script.tasks if script else []))
+        for event in events:
+            if event == "expansion_done":
+                self._tell_user(f"{name}: khai phá xong", summary + (
+                    "\nChuyển sang xây dựng khu khai phá." if develops else "\nBot sẽ không chạy khai phá cho tài khoản này nữa."))
+            elif event == "no_plan":
+                self._tell_user(f"{name}: khai phá không tìm được đường đi tiếp",
+                                "Chủ thành chưa lên cấp đích mà không còn Kế hoạch giải cứu hay ô đất nào để đi. "
+                                "Bot vẫn thử lại ở các lượt sau, bạn nên mở game xem.")
+            elif event == "development_done":
+                self._tell_user(f"{name}: xây dựng khu khai phá xong", "Không còn biểu tượng tu sửa, chiếm đất hay ô trống nào.")
+            elif event == "development_stalled":
+                self._tell_user(f"{name}: xây dựng 3 ngày không tiến triển",
+                                "Vẫn còn việc nhưng bot không làm được (thường là quân yếu hơn địch). "
+                                "Bot vẫn thử tiếp. Nếu muốn bỏ qua, hãy tắt kịch bản này cho tài khoản.")
+
+    def _script_finished_for_good(self, profile: Profile, account_id: str, script_id: str) -> bool:
+        """Every City Expansion / Development step the account uses in this starter script is over."""
+        script = self.script_service.get_script(script_id)
+        if not script or script_id in self.profile_service.city_progress(account_id).get("retired_scripts", []):
+            return False                     # switched on again by the user: leave it alone
+        normalize = self.script_service.registry.normalize_key
+        finite = []
+        for item in script.tasks:
+            key = normalize(item.task_key)
+            state = self.script_service.resolve_effective_task_state(
+                account_id=account_id, script_id=script_id, task_key=item.task_key, profile_id=profile.id)
+            if not state.get("enabled", True):
+                continue
+            if key not in self.STARTER_TASKS:
+                return False
+            if key in self.LIFECYCLE_TASKS:
+                finite.append(key)
+        return bool(finite) and all(self.profile_service.city_task_done(account_id, key) for key in finite)
+
+    def _retire_script(self, profile: Profile, account_id: str, script_id: str) -> None:
+        """Switch a finished starter script off for this account only, and make sure its next script runs."""
+        self.script_service.set_account_script_toggle(account_id, script_id, False)
+        self.profile_service.mark_script_retired(account_id, script_id)
+        self.scheduler.remove_queued_item(profile.id, account_id, script_id)
+        following = [(index, o.script_id) for index, o in enumerate(self.profile_service.get_profile_default_scripts(profile.id))
+                     if o.script_id != script_id
+                     and self.script_service.is_script_assigned_enabled(profile.id, account_id, o.script_id)]
+        names, idle = [], []
+        for index, other in following:
+            automatic = self.script_service.resolve_effective_schedule(
+                profile_id=profile.id, account_id=account_id, script_id=other).get("auto_schedule_enabled", True)
+            queued = self.scheduler.has_queued_item(profile.id, account_id, other)
+            if automatic and not queued:
+                self.scheduler.schedule_script(profile.id, account_id, other, index, time.time(), "USER")
+            (names if automatic or queued else idle).append(self.script_service.get_script(other).name)
+        done = self.script_service.get_script(script_id)
+        self._tell_user(
+            f"{self._account_name(account_id)}: đã xong {done.name if done else script_id}",
+            "Đã tắt kịch bản này cho riêng tài khoản. " + (
+                f"Chuyển sang: {', '.join(names)}." if names
+                else f"Kịch bản {', '.join(idle)} đang tắt lịch tự động nên tài khoản sẽ nghỉ. Hãy vào app bật lịch." if idle
+                else "Tài khoản chưa có kịch bản nào khác nên sẽ nghỉ. Hãy vào app gán kịch bản tiếp theo."))
 
     def _execute_single_task_with_recovery_impl(
         self,
@@ -1574,9 +1661,15 @@ class ProfileRunner(QObject):
         from aoz_desktop.bridge.aoz_bridge import TASK_TITLE_MAP
         self._current_task_name = TASK_TITLE_MAP.get(task_key, task_key)
         city_key = self.script_service.registry.normalize_key(task_key)
+        reason = ""
         stuck_result = False                 # the task itself reported that it could not reach its first screen
-        if city_key == "city_development_task" and self._development_has_nothing_new(account_id, script_id, profile):
-            reason = "Bỏ qua: Chủ thành chưa lên cấp và chưa có khu đất mới từ lần xây dựng trước"
+        if city_key in self.LIFECYCLE_TASKS and self.profile_service.city_task_done(account_id, city_key):
+            reason = "Bỏ qua: tài khoản này đã làm xong hẳn tác vụ"
+        elif city_key == "city_development_task" and self._development_has_nothing_new(account_id, script_id, profile):
+            reason = ("Bỏ qua: lượt trước không thấy việc gì, chờ vài giờ để kiểm tra lại"
+                      if self.profile_service.city_progress(account_id).get("empty_last_at")
+                      else "Bỏ qua: Chủ thành chưa lên cấp và chưa có khu đất mới từ lần xây dựng trước")
+        if reason:
             self._task_status = "SKIPPED"
             self._emit("log_emitted", "INFO", "TASK", f"Task '{task_key}' skipped: {reason}")
             self.task_history.append({
@@ -1610,6 +1703,8 @@ class ProfileRunner(QObject):
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_run_while_waiting"] = getattr(self, "_run_while_waiting", None)
                     cfg_copy["_wait_home_at_end"] = False
+            if city_key == "city_expansion_task" and self.profile_service.city_progress(account_id).get("target_pressed"):
+                cfg_copy["target_pressed"] = True      # pressed last time, but the app stopped before it was confirmed
             adapter_wrapper = UnifiedTaskAdapter(
                 task_key=task_key,
                 adapter=self._device_adapter,
@@ -1936,9 +2031,10 @@ class ProfileRunner(QObject):
             # - OR Attempt 2 failed and safe_ok is True (Safe-Skip succeeded -> continue next enabled task)
             self._task_status = "SKIPPED" if skipped else ("SUCCESS" if res.success else "FAILED")
             if city_key in ("city_expansion_task", "city_development_task") and not skipped:
-                self.profile_service.record_city_progress(
+                self._tell_city_milestones(account_id, script_id, self.profile_service.record_city_progress(
                     account_id, city_key, bool(res.success), str(getattr(res, "result_type", "") or ""),
-                    dict(getattr(res, "telemetry", None) or {}))
+                    dict(getattr(res, "telemetry", None) or {}), getattr(res, "next_wake_at", None)),
+                    str(getattr(res, "summary", "") or ""))
             if not res.success:
                 self._last_task_error = getattr(res, "summary", "") or getattr(res, "error_code", "") or getattr(res, "result_type", "")
 

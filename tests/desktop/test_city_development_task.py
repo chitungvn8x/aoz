@@ -111,6 +111,7 @@ def test_plot_with_stronger_enemy_is_skipped_without_fighting():
     assert moves(game)[:4] == ["enemy>panel", "panel>confirm", "confirm>panel", "panel>ESC>enemy"], game.log
     assert moves(game).count("enemy>panel") == 1 and "confirm>battle" not in moves(game)
     assert task.stats["clear_skipped"] == 1 and task.stats["cleared"] == task.stats["clear_lost"] == 0
+    assert task.last_result().payload["icons"] >= 1              # van con viec: khong duoc tinh la da het
 
 
 def test_forced_event_then_build_and_never_pays_gold():
@@ -268,3 +269,9 @@ def test_picture_taken_after_a_drag_is_used_once(monkeypatch):
     task._track(a)
     assert task._pan(200, 0, 0) is not None and len(drags) == 1 and abs(task._pos[0] - 217) <= 12
     assert task._next_frame() is b and task._next_frame() is a and not shots
+
+
+def test_city_without_icons_reports_none():
+    game, task, result = play({"clean": ("dev_repaired", [(30, 179, 12, "team")], None), "team": ("team_busy", [], "clean")}, "clean")
+    assert result == ce.CityExpansionResult.COMPLETED and task.last_result().payload["icons"] == 0, game.log
+    assert task.last_result().payload["views"] >= 1

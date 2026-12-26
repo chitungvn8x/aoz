@@ -312,7 +312,8 @@ class CityDevelopmentTask(CityExpansionTask):
 
     def __init__(self, adapter=None, config: Optional[CityDevelopmentConfig] = None, **kwargs):
         super().__init__(adapter, config or CityDevelopmentConfig(), **kwargs)
-        self.stats = {k: 0 for k in ("repaired", "cleared", "clear_lost", "clear_skipped", "built", "free_upgrades", "views")}
+        self.stats = {k: 0 for k in ("repaired", "cleared", "clear_lost", "clear_skipped", "built", "free_upgrades", "views",
+                                     "icons")}       # icons: so bieu tuong viec can lam da thay, lam duoc hay khong
 
     def _reset_flow(self) -> None:
         super()._reset_flow()
@@ -331,6 +332,7 @@ class CityDevelopmentTask(CityExpansionTask):
         self._frontier: Set[Tuple[int, int]] = {(0, 0)}
         self._hints: List[Tuple[float, float]] = []       # muc tieu thay o ria man hinh, chua bam duoc
         self._hinted: List[Tuple[float, float]] = []
+        self._icons: List[Tuple[float, float]] = []
         self._anchor = ""                             # "" | GO (dang mo ke hoach) | WAIT (camera dang chay) | DONE
         self._closing = False
         self._opened_speedup = False
@@ -534,7 +536,13 @@ class CityDevelopmentTask(CityExpansionTask):
         self._track(img)
         if self._target is not None and self._work_on_target(img):
             return
-        targets = [t for t in self._targets(img) if self._wanted(t)]
+        seen = self._targets(img)
+        for t in seen:
+            spot = self._world(t.x, t.y)
+            if all(abs(spot[0] - q[0]) > 24 or abs(spot[1] - q[1]) > 24 for q in self._icons):
+                self._icons.append(spot)
+                self.stats["icons"] += 1
+        targets = [t for t in seen if self._wanted(t)]
         if targets:
             self._target, self._phase, self._tries = targets[0], "OPEN", 0
             self._won = self._built_here = False
@@ -548,6 +556,7 @@ class CityDevelopmentTask(CityExpansionTask):
                 return
             self._anchor = "DONE"
         if not self._next_view(img):
+            self.stats["icons"] += len(self._hints)       # thay o ria ma chua toi duoc: van la con viec
             self._closing = True
             self._tap(ce.find_build_team_icon(img, .66), "Doi ngu xay dung")
 

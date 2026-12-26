@@ -1705,6 +1705,26 @@ window.AOZApp = {
       `;
       scriptItem.appendChild(header);
 
+      // Outside the task list: that one is hidden once the finished script is switched off.
+      (s.tasks || []).filter(t => t.finished).forEach(t => {
+        const row = document.createElement('div');
+        row.className = 'acc-finished-task';
+        row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 12px; font-size:11px;';
+        const label = document.createElement('span');
+        label.textContent = `✓ ${this.getTaskDisplayName(t)}: đã xong`;
+        const again = document.createElement('button');
+        again.className = 'btn btn-secondary btn-sm';
+        again.textContent = 'Chạy lại';
+        again.title = 'Cho tác vụ này chạy lại trên tài khoản này và bật lại kịch bản';
+        again.onclick = (e) => {
+          e.stopPropagation();
+          again.disabled = true;
+          this.restartCityTask(s.script_id, t.task_key);
+        };
+        row.append(label, again);
+        scriptItem.appendChild(row);
+      });
+
       const tasksContainer = document.createElement('div');
       tasksContainer.className = 'acc-script-tasks-container';
       tasksContainer.id = `tasks-container-script-${s.script_id}`;
@@ -1798,6 +1818,19 @@ window.AOZApp = {
           AOZApp.reorderAccountScripts(reorderedIds);
         }
       });
+    });
+  },
+
+  restartCityTask: function(scriptId, taskKey) {
+    const accountId = this.currentOverrideAccountId;
+    if (!accountId || !this.bridges.profile_bridge) return;
+    this.bridges.profile_bridge.restartCityTask(accountId, scriptId, taskKey, (resJson) => {
+      const res = JSON.parse(resJson);
+      if (typeof showToast === 'function') {
+        showToast(res.success ? (res.scheduled ? 'Đã cho chạy lại ngay.' : 'Đã cho chạy lại. Tác vụ sẽ chạy ở lượt tới.')
+          : 'Lỗi: ' + res.error);
+      }
+      this.loadAccountEffectiveScripts(accountId);
     });
   },
 

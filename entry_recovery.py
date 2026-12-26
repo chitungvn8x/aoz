@@ -1477,7 +1477,7 @@ class EntryRecovery:
         """Close a full-screen real-money offer by its X; ESC does not work on it.
 
         Needs both the X of that offer and a price on the button below, and taps nothing but the X.
-        An event advert with a video background (button "Tim hieu", no X) is closed with one ESC.
+        An event advert with a video background is closed by its X when it has one, else with one ESC.
         """
         if screenshot is None or screenshot.size == 0 or screenshot.dtype != np.uint8 or screenshot.ndim != 3:
             return False
@@ -1496,8 +1496,13 @@ class EntryRecovery:
             print(f"[EntryRecovery] Paid offer check unavailable: {exc}")
             return False
         if seen == expansion.Screen.BANNER:
-            print("[EntryRecovery] Event advert detected -> closing it with one ESC")
-            self.press_esc()
+            cross = expansion.find_banner_close(screenshot)
+            if cross:                            # "Ghep tran tuc thi" ignores ESC
+                print(f"[EntryRecovery] Event advert detected -> tapping its X at {cross}")
+                self.click(*cross)
+            else:
+                print("[EntryRecovery] Event advert detected -> closing it with one ESC")
+                self.press_esc()
             self.sleep_fn(2.0)
             return True
         if seen != expansion.Screen.OFFER or close is None:

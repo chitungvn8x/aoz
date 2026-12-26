@@ -1715,6 +1715,31 @@ class ProfileBridge(QObject):
             logger.error("addFarmAccount error: %s", e)
             return json.dumps({"success": False, "error": str(e)})
 
+    @Slot(str, str, str, result=str)
+    def restartCityTask(self, account_id: str, script_id: str, task_key: str) -> str:
+        """"Chạy lại": a task that finished for good works again, and its script is switched back on."""
+        try:
+            account = self.profile_service.storage.get_account(account_id)
+            if not account or not self._is_script_in_profile(account.profile_id, script_id):
+                raise ValueError("Kịch bản này chưa được gán tại Profile.")
+            if not self.profile_service.restart_city_task(account_id, task_key):
+                raise ValueError("Tác vụ này không có trạng thái hoàn tất.")
+            self.script_service.set_account_script_toggle(account_id, script_id, True)
+            engine = getattr(self, "engine", None)
+            scheduled = False
+            if (engine and engine.is_armed(account.profile_id)
+                    and self.script_service.is_script_assigned_enabled(account.profile_id, account_id, script_id)
+                    and not engine.scheduler.has_queued_item(account.profile_id, account_id, script_id)):
+                order = [o.script_id for o in self.profile_service.get_profile_default_scripts(account.profile_id)]
+                engine.scheduler.schedule_script(account.profile_id, account_id, script_id,
+                                                 order.index(script_id), time.time(), "USER")
+                scheduled = True
+            self.profilesChanged.emit()
+            return json.dumps({"success": True, "scheduled": scheduled}, ensure_ascii=False)
+        except Exception as e:
+            logger.error("restartCityTask error: %s", e)
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
+
     @Slot(str, bool, result=str)
     def setAccountCreationPending(self, account_id: str, pending: bool) -> str:
         """Tick/untick "Chưa tạo". Refused once the account exists in game."""
@@ -2209,6 +2234,7 @@ class ProfileBridge(QObject):
                         "display_name": task_display_name,
                         "name_vi": task_display_name,
                         "enabled": t_state["enabled"],
+                        "finished": self.profile_service.city_task_done(account_id, t.task_key),
                         "is_overridden": t_state["is_overridden"],
                         "has_config_override": t_state["has_config_override"],
                         "has_profile_config_override": t_state["has_profile_config_override"],
@@ -3247,6 +3273,7 @@ class ScriptBridge(QObject):
                         "display_name": task_display_name,
                         "name_vi": task_display_name,
                         "enabled": t_state["enabled"],
+                        "finished": self.profile_service.city_task_done(account_id, t.task_key),
                         "is_overridden": t_state["is_overridden"],
                         "has_config_override": t_state["has_config_override"],
                         "has_profile_config_override": t_state["has_profile_config_override"],

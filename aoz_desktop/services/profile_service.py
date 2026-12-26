@@ -3,6 +3,7 @@ Profile Service: Manages Profiles and Farm Accounts business boundary.
 Acts as intermediary between Desktop UI and EncryptedLocalStorage.
 """
 
+import time
 from typing import List, Optional, Dict, Any
 from aoz_desktop.core.models import Profile, FarmAccount, ProfileScriptOverride, Device
 from aoz_desktop.core.storage import EncryptedLocalStorage
@@ -312,22 +313,114 @@ class ProfileService:
         acc.creation_state = state
         return self.storage.save_account(acc)
 
+    # City Development is over after this many runs in a row without any icon, spread over this long.
+    EMPTY_RUNS_NEEDED = 3
+    EMPTY_RUNS_SPAN_S = 6 * 3600.0
+    EMPTY_RUN_GAP_S = EMPTY_RUNS_SPAN_S / (EMPTY_RUNS_NEEDED - 1)
+    MIN_VIEWS = 10                   # a scan of fewer views did not see the whole city (a full one has about 23)
+    STALLED_AFTER_S = 3 * 86400.0    # icons left but nothing could be done: tell the user
+
+    def city_progress(self, account_id: str) -> Dict[str, Any]:
+        return dict(getattr(self.storage.get_account(account_id), "city_progress", None) or {})
+
     def city_development_due(self, account_id: str) -> bool:
-        """False only when City Development finished and nothing new was opened since."""
+        """False when City Development finished and nothing new was opened since.
+
+        After the last Main Hall upgrade nothing announces new work, so it runs until enough empty runs
+        prove the city is done; they are spaced out instead of repeated every cycle.
+        """
+        state = self.city_progress(account_id)
+        now = time.time()
+        if state.get("expansion_done") and now >= float(state.get("hall_done_at") or 0):
+            last = state.get("empty_last_at")
+            return last is None or not 0 <= now - last < self.EMPTY_RUN_GAP_S
+        return bool(state.get("development_due", True))
+
+    def city_task_done(self, account_id: str, task_key: str) -> bool:
+        flag = {"city_expansion_task": "expansion_done", "city_development_task": "development_done"}.get(task_key)
+        return bool(flag and self.city_progress(account_id).get(flag))
+
+    def restart_city_task(self, account_id: str, task_key: str) -> bool:
+        """The user wants a finished task to work again on this account."""
         acc = self.storage.get_account(account_id)
-        return bool((getattr(acc, "city_progress", None) or {}).get("development_due", True))
+        if not acc or task_key not in ("city_expansion_task", "city_development_task"):
+            return False
+        state = dict(acc.city_progress or {})
+        drop = ["development_done", "empty_runs", "empty_since", "empty_last_at", "stalled_since", "stalled_told",
+                "retired_scripts"]
+        if task_key == "city_expansion_task":
+            drop += ["expansion_done", "hall_done_at", "target_pressed", "no_plan_told"]
+        for key in drop:
+            state.pop(key, None)
+        state["development_due"] = True
+        acc.city_progress = state
+        self.storage.save_account(acc)
+        return True
+
+    def mark_script_retired(self, account_id: str, script_id: str) -> None:
+        acc = self.storage.get_account(account_id)
+        if acc:
+            state = dict(acc.city_progress or {})
+            state["retired_scripts"] = sorted({*state.get("retired_scripts", []), script_id})
+            acc.city_progress = state
+            self.storage.save_account(acc)
+
+    def _record_development(self, state: Dict[str, Any], completed: bool, payload: Dict[str, Any], now: float) -> List[str]:
+        """Life cycle of City Development once the expansion and its last Main Hall upgrade are over."""
+        if not state.get("expansion_done") or state.get("development_done") or now < float(state.get("hall_done_at") or 0):
+            return []
+        worked = sum(int(payload.get(k) or 0) for k in ("repaired", "cleared", "built", "free_upgrades")) > 0
+        empty = completed and not worked and payload.get("icons") == 0 and int(payload.get("views") or 0) >= self.MIN_VIEWS
+        if worked or empty:
+            state.pop("stalled_since", None)
+            state.pop("stalled_told", None)
+        if empty:
+            state["empty_runs"] = int(state.get("empty_runs") or 0) + 1
+            state.setdefault("empty_since", now)
+            state["empty_last_at"] = now
+            if state["empty_runs"] >= self.EMPTY_RUNS_NEEDED and now - state["empty_since"] >= self.EMPTY_RUNS_SPAN_S:
+                state["development_done"] = True
+                return ["development_done"]
+            return []
+        if completed:                # a run that broke off saw only a part: it proves nothing either way
+            for key in ("empty_runs", "empty_since", "empty_last_at"):
+                state.pop(key, None)
+        if not worked:
+            state.setdefault("stalled_since", now)
+            if now - state["stalled_since"] >= self.STALLED_AFTER_S and not state.get("stalled_told"):
+                state["stalled_told"] = True
+                return ["development_stalled"]
+        return []
 
     def record_city_progress(self, account_id: str, task_key: str, success: bool, result_type: str,
-                             payload: Dict[str, Any]) -> None:
-        """Remember whether City Expansion opened something City Development can work on."""
+                             payload: Dict[str, Any], next_wake_at: Optional[float] = None) -> List[str]:
+        """Remember what City Expansion / City Development reached. Returns the milestones to tell the user:
+        expansion_done, no_plan, development_done, development_stalled (each reported once)."""
         acc = self.storage.get_account(account_id)
         if not acc:
-            return
+            return []
+        now = time.time()
+        events: List[str] = []
         state = {"development_due": True, "hall_building": False, **(acc.city_progress or {})}
         if task_key == "city_development_task":
             if success and result_type == "COMPLETED":
                 state["development_due"] = False
+            events = self._record_development(state, bool(success and result_type == "COMPLETED"), payload, now)
         else:
+            if payload.get("target_pressed"):
+                state["target_pressed"] = True
+            elif "target_pressed" in payload:
+                state.pop("target_pressed", None)
+            if payload.get("target_reached") and not state.get("expansion_done"):
+                state["expansion_done"] = True
+                state["hall_done_at"] = float(next_wake_at or 0) if payload.get("hall_building") else 0.0
+                events.append("expansion_done")
+            if success and result_type == "NO_RESCUE_PLAN" and not state.get("expansion_done"):
+                if not state.get("no_plan_told"):
+                    state["no_plan_told"] = True
+                    events.append("no_plan")
+            elif success:
+                state.pop("no_plan_told", None)
             count = lambda *keys: sum(int(payload.get(k) or 0) for k in keys)
             plots = count("battles_won", "battles_skipped")
             hall_done = count("hall_upgraded") > 0
@@ -340,6 +433,7 @@ class ProfileService:
         if state != acc.city_progress:
             acc.city_progress = state
             self.storage.save_account(acc)
+        return events
 
     def delete_farm_account(self, account_id: str) -> bool:
         """Delete a farm account."""

@@ -145,6 +145,13 @@ class PhoneAlertService:
                       PRIORITY_URGENT, "rotating_light")
         return True
 
+    def milestone(self, title: str, message: str) -> bool:
+        """Something finished for good or needs a decision: sent whenever alerts are on, not only with on_cycle."""
+        if not self.enabled:
+            return False
+        self._enqueue(title, message, PRIORITY_NORMAL, "checkered_flag")
+        return True
+
     def should_alert(self, event_type: str) -> bool:
         return self.enabled and self.on_cycle and event_type == "CYCLE_COMPLETE"
 

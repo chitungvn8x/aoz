@@ -16,6 +16,12 @@ FIX = os.path.join(os.path.dirname(__file__), "fixtures", "city_expansion")
 S, R = ce.Screen, ce.CityExpansionResult
 
 
+@pytest.fixture(autouse=True)
+def no_hall_peek(monkeypatch):
+    """Di tim Chu thanh can ca ban do that; cac thanh pho gia lap o day chi co vai anh."""
+    monkeypatch.setattr(ce.CityExpansionTask, "_peek_hall_level", lambda self: None)
+
+
 def frame(name):
     path = os.path.join(FIX, name)
     img = cv2.imread(path + (".jpg" if os.path.exists(path + ".jpg") else ".png"))
@@ -325,6 +331,36 @@ def test_without_plan_or_locked_plot_it_stops_after_two_camera_resets():
     assert game.log == ["away>world", "world>away"] * 2
 
 
+@pytest.mark.parametrize("level,expected", [(23, R.TARGET_LEVEL_REACHED), (13, R.TARGET_LEVEL_REACHED), (12, R.NO_RESCUE_PLAN)])
+def test_fully_opened_city_is_judged_by_its_hall_level(monkeypatch, level, expected):
+    """Thu that S10+ 2026-12-26: Chu thanh Lv.23, khong con o dat khoa nao dan toi bang Chu thanh."""
+    monkeypatch.setattr(ce.CityExpansionTask, "_peek_hall_level", lambda self: level)
+    toggle = (30, 799, 12)
+    game, task, result = play({"away": ("after_away", [(*toggle, "world")], None),
+                               "world": ("after_world", [(*toggle, "away")], None)}, "away")
+    done = task.last_result()
+    assert result == expected and done.payload["target_reached"] == (level >= 13) and f"Lv.{level}" in done.summary
+
+
+def test_peeking_at_the_hall_reads_the_level_and_never_upgrades(monkeypatch):
+    import building_upgrade_task as bu
+    monkeypatch.undo()
+    monkeypatch.setattr(bu.BuildingUpgradeTask, "_capture_screen", lambda self: frame("up_needs_training"))
+    seen = {}
+
+    def run(self, cancel_token=None):
+        seen.update(target=self.config.target_building, result=self._resolve_dependencies(), stopped=self._cancelled)
+    monkeypatch.setattr(bu.BuildingUpgradeTask, "run", run)
+    task = ce.CityExpansionTask(FakeGame({}, ""), sleep_fn=lambda s: None)
+    assert task._peek_hall_level() == 8
+    assert seen == {"target": "building_main_hall", "result": bu.BuildingUpgradeResult.BLOCKED_BY_CITY_HALL, "stopped": True}
+
+
+def test_event_advert_that_ignores_esc_is_closed_by_its_x():
+    game, task, result = play({"ad": ("event_match", [(345, 152, 10, "busy_city")], None), **SPEEDUP_STATES}, "ad")
+    assert game.log[0] == "ad>busy_city", game.log
+
+
 def test_locked_plot_that_never_opens_the_hall_is_reported_as_stuck():
     toggle = (30, 799, 12)
     game, task, result = play({"base": ("after_base", [(209, 406, 40, "base"), (*toggle, "world")], None),
@@ -415,3 +451,162 @@ def test_island_guide_is_followed_back_to_the_city():
 def test_island_that_never_lets_go_is_reported():
     game, task, result = play({"island": ("island", [], None)}, "island")
     assert result == R.STUCK and len(game.log) <= 10, game.log
+
+
+# -- khai pha ket thuc khi Chu thanh len cap dich ------------------------------
+@pytest.mark.parametrize("name,level", [
+    ("up_days_note10", 17), ("up_forward", 6), ("up_free", 1), ("up_needs_training", 8), ("up_paid", 4),
+    ("up_science", 5), ("dev_up_gold", 4)])
+def test_level_on_the_upgrade_panel(name, level):
+    assert ce.read_upgrade_level(frame(name)) == level
+
+
+def test_level_needs_both_numbers():
+    img = frame("up_paid")
+    img[:, int(.5 * img.shape[1]):] = 0                     # chi con so ben trai
+    assert ce.read_upgrade_level(img) is None
+    assert ce.read_team_hall_level(frame("team_busy")) == 5
+    assert ce.read_team_hall_level(frame("team_idle")) is None
+
+
+HALL_PANEL = {**covered_states("panel"), "panel": ("up_needs_training", [(358, 580, 20, "BAD")], "c")}      # Lv.8 > Lv.9
+
+
+def test_hall_already_at_the_target_ends_without_pressing():
+    for goal in (8, 5):
+        game, task, result = play(HALL_PANEL, "c", target_hall_level=goal)
+        assert result == R.TARGET_LEVEL_REACHED and game.log[-1] == "panel>ESC>c", (task.last_result(), game.log)
+        assert task.last_result().success and task.last_result().payload["target_reached"]
+
+
+def press_target(monkeypatch, level=12, **states):
+    """Chu thanh Lv.12 > Lv.13 bam duoc nut Nang cap; chi so cap la gia, con lai la anh that."""
+    monkeypatch.setattr(ce, "read_upgrade_level", lambda img: level)
+    monkeypatch.setattr(ce, "read_panel_title", lambda img: "chu thanh")
+    real, title = ce.ScreenText.find, (.3, 0, .7, .12)
+    monkeypatch.setattr(ce.ScreenText, "find", lambda self, phrase, region=None, threshold=.76:
+                        ce.Hit(1.0, (0, 0, 1, 1)) if (phrase, region) == ("chu thanh", title)
+                        else real(self, phrase, region, threshold))
+    return play({**SPEEDUP_STATES, **covered_states("panel"),
+                 "panel": ("up_paid", [(301, 807, 25, "busy_city")], "c"), **states}, "c")
+
+
+def test_target_pressed_and_out_of_speedups_is_finished(monkeypatch):
+    game, task, result = press_target(monkeypatch)
+    done = task.last_result()
+    assert result == R.TARGET_LEVEL_REACHED and "panel>busy_city" in game.log, (done, game.log)
+    assert task.stats["speedups_used"] == 2 and done.payload["hall_building"] and done.next_wake_at
+
+
+def test_a_lower_level_is_not_the_target(monkeypatch):
+    for level in (11, None):
+        game, task, result = press_target(monkeypatch, level)
+        assert result == R.OUT_OF_SPEEDUPS and not task.last_result().payload["target_pressed"], (level, game.log)
+
+
+def test_free_finish_after_speedups_is_finished(monkeypatch):
+    game, task, result = press_target(
+        monkeypatch, team=("team_busy", [(317, 360, 20, "free")], "busy_city"),
+        free=("speed_free", [(326, 377, 15, "team_idle")], None), team_idle=("team_idle", [], "end"),
+        end=("city", [], None))
+    assert result == R.TARGET_LEVEL_REACHED and task.last_result().payload["hall_upgraded"] == 1, game.log
+
+
+def test_missed_tap_on_upgrade_is_not_a_finish(monkeypatch):
+    """Doi xay 0/1 ma khong co bang chung nao: chua phai la xong."""
+    monkeypatch.setattr(ce, "build_team_is_idle", lambda img, icon: True)
+    game, task, result = press_target(
+        monkeypatch, panel=("up_paid", [(301, 807, 25, "idle")], "c"),
+        idle=("after_away", [(30, 179, 12, "team_idle"), (30, 799, 12, "world")], None),
+        team_idle=("team_idle", [], "idle"), world=("after_world", [(30, 799, 12, "idle")], None))
+    assert result == R.NO_RESCUE_PLAN and task.last_result().payload["target_pressed"], game.log
+
+
+def test_press_is_remembered_by_the_next_run():
+    game, task, result = play(SPEEDUP_STATES, "busy_city", target_pressed=True)      # app tat giua chung
+    assert result == R.TARGET_LEVEL_REACHED, game.log
+    game, task, result = play(SPEEDUP_STATES, "busy_city", target_hall_level=5)      # bang doi xay ghi Lv. 5
+    assert result == R.TARGET_LEVEL_REACHED, game.log
+
+
+HALL, RECON, OIL, DEPOT = "building_main_hall", "building_recon_center", "building_oil_refinery", "building_depot"
+
+
+class DependencyCity:
+    """Phone 4, 2026-12-26: Chu thanh can Trung tam tinh bao, no can Xuong luyen dau, nhung bam giua man hinh lai
+    trung nha ben canh; nha do doi Chu thanh. Chi ten bang va dong dieu kien la gia lap, thao tac la cua task that."""
+    NEXT = {HALL: RECON, RECON: OIL, DEPOT: HALL}
+
+    def __init__(self, monkeypatch, oil_spot, readable, wrong_can_upgrade=False):
+        import building_upgrade_task as bu
+        self.oil_spot, self.at, self.panel, self.log = oil_spot, HALL, None, []
+        self.wrong_can_upgrade, self.upgraded = wrong_can_upgrade, []
+        city, up = frame("plot_centered"), frame("up_forward")
+        text = read_text(city)
+        task = self.task = ce.CityExpansionTask(None, sleep_fn=lambda s: None)
+        task._next_frame = lambda: up if self.panel else city
+        task._recognise = lambda img: (text, S.UPGRADE if self.panel else S.CITY)
+        task._upgrade_menu = lambda img: (1, 1) if self.menu else None
+        task._tap, task._esc = self.tap, self.esc
+        task._continue_after_plan = lambda img: self.restart()
+        self.menu = None
+        monkeypatch.setattr(ce, "find_rescue_icon", lambda img: None)
+        monkeypatch.setattr(ce, "find_titan_icon", lambda img: None)
+        monkeypatch.setattr(ce, "find_beacon", lambda img: None)
+        monkeypatch.setattr(ce, "find_guide_hand", lambda img: None)
+        monkeypatch.setattr(ce, "build_team_is_idle", lambda img, icon: True)
+        monkeypatch.setattr(ce, "read_upgrade_level", lambda img: 9)
+        monkeypatch.setattr(ce, "read_dependency_names",
+                            lambda img, f: [bu.PANEL_TITLES[self.NEXT[self.panel]].replace(" ", "")] if readable else ["cicht"])
+        monkeypatch.setattr(bu, "read_panel_building", lambda img: (self.panel, 1.0, bu.PANEL_TITLES[self.panel]))
+        monkeypatch.setattr(ce, "read_upgrade", lambda img: ce.UpgradeView(
+            forward=None if self.can_upgrade() else (358, 554), upgrade=(301, 824) if self.can_upgrade() else None, free=None))
+
+    def can_upgrade(self):
+        return self.panel == OIL or (self.panel == DEPOT and self.wrong_can_upgrade)
+
+    def restart(self):
+        self.at, self.menu, self.task._hop = HALL, None, None
+        self.task._expect, self.task._target_try = "TARGET", 0
+
+    def tap(self, point, why):
+        if point == (1, 1):
+            self.panel, self.menu = self.menu, None
+        elif why.startswith("Chuyen tiep"):
+            self.at, self.panel = self.NEXT[self.panel], None
+        elif why == "Nang cap":
+            self.upgraded.append(self.panel)
+            raise ce._Stop(R.COMPLETED, "xong")
+        else:
+            self.log.append((round(point[0]), round(point[1])))
+            self.menu = self.at if self.at != OIL else (OIL if self.oil_spot and abs(point[0] - self.oil_spot[0]) < 12
+                                                        and abs(point[1] - self.oil_spot[1]) < 12 else DEPOT)
+
+    def esc(self, why):
+        self.panel = self.menu = None
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_neighbour_opened_instead_of_the_needed_building_is_left(monkeypatch, readable):
+    game = DependencyCity(monkeypatch, (164, 405), readable)
+    result = game.task.run()
+    assert result == R.COMPLETED and game.upgraded == [OIL], (game.task.last_result(), game.log)
+    assert len(game.log) < 25, game.log
+
+
+def test_a_readable_wrong_panel_is_never_upgraded(monkeypatch):
+    game = DependencyCity(monkeypatch, (164, 405), True, wrong_can_upgrade=True)
+    assert game.task.run() == R.COMPLETED and game.upgraded == [OIL], game.log
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_dependency_that_cannot_be_opened_stops_instead_of_circling(monkeypatch, readable):
+    game = DependencyCity(monkeypatch, None, readable)
+    assert game.task.run() == R.STUCK and not game.upgraded and len(game.log) < 60, (game.task.last_result(), len(game.log))
+
+
+def test_needed_building_is_named_only_when_the_text_is_clear():
+    assert ce.needed_building(["xuongluyendaulv9", "xubngluyendau"]) == OIL
+    assert ce.needed_building(["baitopluyen", "baltapluyen"]) == "building_training_grounds"
+    assert ce.needed_building(["cicht", "citht", "tuogcich"]) == "building_city_wall"
+    assert ce.needed_building(["cicht", "citht"]) is None and ce.needed_building([]) is None

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+import math
 import os
 import re
 import time
@@ -73,6 +74,7 @@ class CityExpansionResult(str, Enum):
     NO_RESCUE_PLAN = "NO_RESCUE_PLAN"
     PROTECTION_LIMIT = "PROTECTION_LIMIT"
     COMPLETED = "COMPLETED"
+    TARGET_LEVEL_REACHED = "TARGET_LEVEL_REACHED"    # Chu thanh da / dang len cap dich: khai pha xong han
     TIME_LIMIT = "TIME_LIMIT"
     CANCELLED = "CANCELLED"
     STUCK = "STUCK"
@@ -87,6 +89,7 @@ _OK_RESULTS = {
     CityExpansionResult.NO_RESCUE_PLAN,
     CityExpansionResult.PROTECTION_LIMIT,
     CityExpansionResult.COMPLETED,
+    CityExpansionResult.TARGET_LEVEL_REACHED,
     CityExpansionResult.TIME_LIMIT,
 }
 
@@ -99,6 +102,8 @@ class CityExpansionConfig:
     poll_s: float = 1.0
     max_same_screen: int = 6         # bam mai ma van dung man hinh do -> coi la ket
     accept_protection_loss: bool = True    # len Lv.9 la mat bao ve; nguoi dung dong y 2026-12-23
+    target_hall_level: int = 13      # khai pha ket thuc khi Chu thanh duoc nang len cap nay (nguoi dung chon 2026-12-26)
+    target_pressed: bool = False     # lan chay truoc da bam nang len cap dich nhung chua kip xac nhan
     dry_run: bool = False            # chi ghi log, khong bam
 
 
@@ -280,7 +285,26 @@ def find_banner_button(img: np.ndarray) -> Optional[Tuple[int, int]]:
     hits = [menu.find(name, threshold=.72)
             for name in ("chuan bi quan nhu", "khieu chien tuyen", "dai gioi han", "dai huu han")]
     hits = [h for h in hits if h]
-    return hits[0].center if len(hits) >= 2 else None
+    if len(hits) >= 2:
+        return hits[0].center
+    # "Ghep tran tuc thi, quyet chien sa truong" (nut Tiep tuc o giua): lua chay lien tuc nen khong cho no dung yen.
+    title = read_text(img, (.10, .66, .90, .78), 3)
+    go = read_text(img, (.30, .78, .70, .87), 3).find("tiep tuc", threshold=.7)
+    if go and (title.find("ghep tran tuc thi", threshold=.7) or title.find("chien sa truong", threshold=.7)):
+        return go.center
+    return None
+
+
+def find_banner_close(img: np.ndarray, threshold: float = .75) -> Optional[Tuple[int, int]]:
+    """Dau X xanh trang cua quang cao su kien. Co loai (Ghep tran tuc thi) ESC khong dong duoc, phai bam X."""
+    h, w = img.shape[:2]
+    tpl = cv2.imread(os.path.join(_HERE, "patterns", "Shared", "close_x_blue_white.png"), cv2.IMREAD_GRAYSCALE)
+    x0, y0 = int(.70 * w), int(.06 * h)
+    area = cv2.cvtColor(img[y0:int(.35 * h), x0:], cv2.COLOR_BGR2GRAY)
+    _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(area, tpl, cv2.TM_CCOEFF_NORMED))
+    if score < threshold:
+        return None
+    return x0 + loc[0] + tpl.shape[1] // 2, y0 + loc[1] + tpl.shape[0] // 2
 
 
 def find_rescue_icon(img: np.ndarray) -> Optional[Tuple[int, int]]:
@@ -446,9 +470,37 @@ def read_dependency_names(img: np.ndarray, forward: Tuple[int, int]) -> List[str
     return sorted(names)
 
 
+def needed_building(names: List[str]) -> Optional[str]:
+    """Loai cong trinh ma dong dieu kien ghi; None khi chu doc qua meo hoac giong hai loai."""
+    from building_upgrade_task import PANEL_TITLES
+    scores = sorted(((max((difflib.SequenceMatcher(None, re.sub(r"[^a-z]", "", n), title.replace(" ", "")).ratio()
+                           for n in names), default=0.0), key) for key, title in PANEL_TITLES.items()), reverse=True)
+    return scores[0][1] if scores[0][0] >= .72 and scores[0][0] - scores[1][0] >= .10 else None
+
+
 def read_panel_title(img: np.ndarray) -> str:
     lines = [fold(t).strip() for s in (3, 4) for t, _ in read_text(img, (.25, .05, .75, .09), s).line_texts()]
     return max(lines, key=len, default="")
+
+
+def read_upgrade_level(img: np.ndarray) -> Optional[int]:
+    """Cap hien tai tren dong 'Lv.12 > Lv.13'. Chi tin khi doc duoc ca hai so va chung lien nhau."""
+    for scale in (4, 3, 5):
+        row = " ".join(t for t, _ in read_text(img, (.3, .36, .7, .44), scale).line_texts())
+        hits = [int(n.replace("l", "1").replace("I", "1")) for n in re.findall(r"[Ll][vVyY][.,: ]*([\dlI]{1,2})(?![\dlI])", row)]
+        if len(hits) == 2 and hits[1] == hits[0] + 1:
+            return hits[0]
+    return None
+
+
+def read_team_hall_level(img: np.ndarray) -> Optional[int]:
+    """So cap trong dong 'Chu thanh Lv. 5 dang duoc thang cap' cua bang Doi ngu xay dung."""
+    for scale in (3, 4, 5):
+        for line, _ in read_text(img, (.10, .30, 1, .45), scale).line_texts():
+            hit = re.search(r"thanh\W*lv[.,: ]*(\d{1,2})(?!\d)", fold(line))
+            if hit:
+                return int(hit.group(1))
+    return None
 
 
 def same_building(a: str, b: str) -> bool:
@@ -629,6 +681,9 @@ class _Stop(Exception):
 class CityExpansionTask:
     # Diem bam quanh tam man hinh: sau khi game dua camera toi muc tieu, no nam o giua.
     _TARGET_OFFSETS = ((0, 0), (0, .035), (.035, -.02), (-.035, .02))
+    # Diem thu them khi cong trinh ben canh che mat muc tieu (phone 4, 2026-12-26: can Xuong luyen dau, mo ra nha ben canh).
+    _WIDE_OFFSETS = _TARGET_OFFSETS + ((-.09, 0), (0, -.045), (.09, 0), (-.08, .04), (.08, .04), (-.08, -.04), (.08, -.04), (0, .07))
+    _MAX_FORWARDS = 40                   # so lan Chuyen tiep lien tiep ma khong nang duoc gi
 
     def __init__(self, adapter=None, config: Optional[CityExpansionConfig] = None,
                  entry_recovery: Optional[Any] = None, sleep_fn: Callable[[float], None] = time.sleep,
@@ -654,11 +709,23 @@ class CityExpansionTask:
         self._just_built = False
         self._hall_building = False          # Chu thanh dang nang (task Xay dung can biet co gi moi khong)
         self._hall_upgraded = 0
+        self._goal_pressed = bool(getattr(self.config, "target_pressed", False))
+        self._goal_building = False          # bang doi xay xac nhan Chu thanh dang len cap dich
+        self._goal_done = False
+        self._level_misses = 0
         self._target_try = 0
         self._skipped: Set[Tuple[int, bool]] = set()
         self._last_tile: Optional[SpeedupTile] = None
         self._needed: Optional[List[str]] = None  # ten cong trinh phu thuoc dang di toi
         self._wrong_builds = 0
+        self._hop: Optional[Tuple[str, str]] = None        # (dang o bang nao, can loai nao) cua lan Chuyen tiep vua bam
+        self._chain: List[Tuple[str, Optional[Tuple[str, str]]]] = []      # cac bang da mo tu lan tien trien gan nhat
+        self._chain_progress: Tuple = ()
+        self._bad_taps: Dict[Tuple[str, str], int] = {}    # so diem bam da biet la mo nham, theo tung buoc
+        self._hop_used: Dict[Tuple[str, str], int] = {}    # so diem da dung khi bang cua buoc do mo ra
+        self._spot_tried: Set[Tuple[str, str]] = set()
+        self._menu_tapped = False
+        self._forwards = 0
         self._bad_reads = 0
         self._formation_tries = 0
         self._no_plan = 0
@@ -723,7 +790,9 @@ class CityExpansionTask:
         ok = result in _OK_RESULTS
         self._last_result = CityExpansionTaskResult(
             ok, result.value, summary,
-            {**self.stats, "hall_upgraded": self._hall_upgraded, "hall_building": self._hall_building}, None if ok else f"ERR-CE-{result.value}",
+            {**self.stats, "hall_upgraded": self._hall_upgraded, "hall_building": self._hall_building,
+             "target_pressed": self._goal_pressed,
+             "target_reached": result == CityExpansionResult.TARGET_LEVEL_REACHED}, None if ok else f"ERR-CE-{result.value}",
             self._wake_at if ok else None)
         self._log("DONE", f"{result.value}: {summary} {self.stats}")
         return result
@@ -763,15 +832,18 @@ class CityExpansionTask:
                 adapter=self._raw_adapter, pattern_dir=os.path.join(_HERE, "patterns"), sleep_fn=self.sleep_fn)
         return self._entry_recovery
 
+    @staticmethod
+    def _building_config():
+        from building_upgrade_task import BuildingUpgradeConfig
+        return BuildingUpgradeConfig(landmark_dir=os.path.join(_HERE, "screenshots", "building_upgrade"),
+                                     zones_config_path=os.path.join(_HERE, "config", "building_zones.json"))
+
     def _upgrade_menu(self, img: np.ndarray) -> Optional[Tuple[int, int]]:
         """Nut Nang cap tren menu cong trinh (dung lai bo nhan dien cua building_upgrade_task)."""
         if self._menu_finder is None:
-            from building_upgrade_task import BuildingUpgradeConfig, BuildingUpgradeTask
+            from building_upgrade_task import BuildingUpgradeTask
             self._menu_finder = BuildingUpgradeTask(
-                self._raw_adapter, BuildingUpgradeConfig(
-                    landmark_dir=os.path.join(_HERE, "screenshots", "building_upgrade"),
-                    zones_config_path=os.path.join(_HERE, "config", "building_zones.json")),
-                entry_recovery=self._recovery())
+                self._raw_adapter, self._building_config(), entry_recovery=self._recovery())
         found = self._menu_finder._match_up_menu(img)
         if found is None:
             return None
@@ -805,7 +877,7 @@ class CityExpansionTask:
             Screen.BUILD_NEW: self._on_build_new,
             Screen.CHEST: self._on_chest,
             Screen.OFFER: self._on_offer, Screen.CONQUER: self._on_conquer,
-            Screen.BANNER: lambda i, t: self._esc("dong quang cao su kien"),
+            Screen.BANNER: lambda i, t: self._close_banner(i),
             Screen.PROTECTION: self._on_protection, Screen.FEATURE: self._on_feature,
             Screen.ISLAND: self._on_island,
         }
@@ -902,7 +974,7 @@ class CityExpansionTask:
     def _on_conquer(self, img, text) -> None:
         rows = read_text(img, (.76, .56, 1, .88), 3).find_all("chuyen tiep", threshold=.66)
         if rows:
-            self._expect, self._target_try = "TARGET", 0
+            self._expect, self._target_try, self._hop = "TARGET", 0, None
             self._tap(rows[0].center, "Chuyen tiep (dieu kien cong chiem)")
             self._wait(self.config.settle_s)
             return
@@ -921,6 +993,13 @@ class CityExpansionTask:
             self._tap(close, "Dong quang cao tra tien (dau X)")
         else:
             self._esc("quang cao tra tien khong thay dau X")
+
+    def _close_banner(self, img) -> None:
+        close = find_banner_close(img)
+        if close:
+            self._tap(close, "Dong quang cao su kien (dau X)")
+        else:
+            self._esc("dong quang cao su kien")
 
     def _on_event(self, img, text) -> None:
         """ESC khong dong man su kien nay; mui ten quay lai nam cung hang voi tieu de."""
@@ -1023,6 +1102,12 @@ class CityExpansionTask:
 
     def _on_city(self, img, text) -> None:
         self._formation_tries = 0
+        if self._goal_building and not self._goal_done:      # tang toc het gio thi doi xay ve 0/1, khong con gi de doc
+            self._goal_done = build_team_is_idle(img, find_build_team_icon(img, .66))
+        if self._goal_done:
+            self._hall_upgraded += self._hall_building
+            self._hall_building = False
+            raise self._goal_stop("Chu thanh da nang xong")
         if self._finish is not None:
             raise self._finish
         h, w = img.shape[:2]
@@ -1031,15 +1116,27 @@ class CityExpansionTask:
         if self._expect in ("TARGET", "MENU") or (self._expect == "PLOT" and self._target_try):
             menu = self._upgrade_menu(img)
             if menu:
+                if self._expect == "PLOT":
+                    self._hop = None
+                if self._hop:
+                    self._hop_used[self._hop] = self._bad_taps.get(self._hop, 0) + self._target_try
+                self._menu_tapped = True
                 self._expect, self._target_try = "PANEL", 0
                 self._tap(menu, "Nang cap (menu cong trinh)")
                 return
         if self._expect in ("TARGET", "MENU"):
-            if self._target_try < len(self._TARGET_OFFSETS):
-                dx, dy = self._TARGET_OFFSETS[self._target_try]
-                self._target_try += 1
+            bad = self._bad_taps.get(self._hop, 0) if self._hop else 0
+            offsets = self._WIDE_OFFSETS[bad:] if bad else self._TARGET_OFFSETS
+            if self._target_try < len(offsets):
+                spot = None
+                if bad and self._hop not in self._spot_tried:
+                    self._spot_tried.add(self._hop)
+                    spot = self._recognised_target(img)
+                dx, dy = offsets[self._target_try]
+                self._target_try += spot is None
                 self._expect = "MENU"
-                self._tap(((.5 + dx) * w, (.48 + dy) * h), "Cong trinh o giua man hinh")
+                self._tap(spot or ((.5 + dx) * w, (.48 + dy) * h),
+                          "Cong trinh dang can, nhan ra gan giua man hinh" if spot else "Cong trinh o giua man hinh")
                 return
             self._log("RETRY", "Khong mo duoc menu cong trinh, quay lai ke hoach giai cuu")
             self._expect = None
@@ -1056,7 +1153,7 @@ class CityExpansionTask:
                     (self._titan and find_plot_center(img)) or (fx * w, fy * h)
                 self._tap(spot, "O dat bi khoa" if locked else "O dat ke tiep")
                 if locked:
-                    self._expect, self._target_try = "TARGET", 0
+                    self._expect, self._target_try, self._hop = "TARGET", 0, None
                 return
         if self._expect == "PANEL":
             self._expect = None
@@ -1093,6 +1190,10 @@ class CityExpansionTask:
         self._by_beacon = False
         self._tap(icon, "Ke hoach giai cuu")
 
+    def _goal_stop(self, why: str) -> _Stop:
+        return _Stop(CityExpansionResult.TARGET_LEVEL_REACHED,
+                     f"Khai pha xong: Chu thanh len Lv.{self.config.target_hall_level} ({why})")
+
     def _continue_after_plan(self, img) -> None:
         """Het ke hoach giai cuu: o dat ke tiep doi Chu thanh cap cao hon, nen nang Chu thanh.
 
@@ -1105,7 +1206,7 @@ class CityExpansionTask:
         label = find_lock_label(img)
         if label and self._label_taps < 3:
             self._label_taps += 1
-            self._expect, self._target_try = "TARGET", 0
+            self._expect, self._target_try, self._hop = "TARGET", 0, None
             self._tap(label, "O dat bi khoa: di nang Chu thanh")
             self._wait(self.config.settle_s)
             return
@@ -1115,8 +1216,40 @@ class CityExpansionTask:
             return
         if label:
             raise _Stop(CityExpansionResult.STUCK, "Bam o dat bi khoa nhung khong mo duoc bang nang Chu thanh")
+        # Thanh pho da mo het dat (nguoi choi tu nang tu truoc) cung vao day: doc cap Chu thanh roi moi ket luan.
+        level = self._peek_hall_level()
+        if level is not None and level >= self.config.target_hall_level:
+            self._goal_pressed = True
+            raise self._goal_stop(f"Chu thanh dang Lv.{level}, khong con o dat nao de khai pha")
         raise _Stop(CityExpansionResult.NO_RESCUE_PLAN,
-                    "Het Ke hoach giai cuu va khong con o dat nao doi nang Chu thanh")
+                    "Het Ke hoach giai cuu va khong con o dat nao doi nang Chu thanh"
+                    + (f" (Chu thanh Lv.{level})" if level is not None else ""))
+
+    def _peek_hall_level(self) -> Optional[int]:
+        """Mo bang nang cap cua Chu thanh bang bo dinh vi cua task Xay dung, chi doc cap roi dong, khong bam gi tren bang."""
+        from building_upgrade_task import BuildingUpgradeResult, BuildingUpgradeTask
+        found: List[int] = []
+
+        class Peek(BuildingUpgradeTask):
+            def _resolve_dependencies(self, cancel_token=None, target_key=None):
+                for _ in range(3):                 # hieu ung sang co the che so trong giay lat
+                    img = self._capture_screen()
+                    level = read_upgrade_level(img) if img is not None else None
+                    if level is not None:
+                        found.append(level)
+                        self.cancel()              # da co cau tra loi: dong bang roi thoi, khong di tim ban khac
+                        break
+                    self.sleep_fn(1.0)
+                return BuildingUpgradeResult.BLOCKED_BY_CITY_HALL     # nhanh nay dong bang ma khong bam nang cap
+
+        self._log("HALL", "Khong con duong di tiep: mo bang Chu thanh de doc cap")
+        config = self._building_config()
+        config.search_other_zones = False          # Chu thanh luon dung mot cho
+        peek = Peek(self._raw_adapter, config, entry_recovery=self._recovery(), sleep_fn=self._wait)
+        peek.run()
+        self._wait(0)                              # nguoi dung bam dung giua chung
+        self._log("HALL", f"Chu thanh Lv.{found[0]}" if found else "Khong doc duoc cap Chu thanh")
+        return found[0] if found else None
 
     def _reset_view(self, img) -> None:
         """Ra ban do the gioi roi vao lai thanh pho de camera ve moc chuan."""
@@ -1132,7 +1265,7 @@ class CityExpansionTask:
                         break
                 else:
                     if now is not None and find_banner_button(now):
-                        self._esc("dong quang cao su kien")
+                        self._close_banner(now)
                     continue
                 break
             else:
@@ -1144,7 +1277,12 @@ class CityExpansionTask:
         speed = text.find("tang toc", (.68, .36, 1, .48), .7)
         if speed and self._finish is None:
             self._expect = "BUILD"
-            self._hall_building |= bool(text.find("chu thanh lv", (.18, .32, .70, .41), .8))
+            hall = bool(text.find("chu thanh lv", (.18, .32, .70, .41), .8))
+            self._hall_building |= hall
+            if hall and not self._goal_building:
+                # Khong ro so tren bang la cap cu hay cap moi, nen ngoai lan da bam thi chi tin khi so >= cap dich.
+                self._goal_building = self._goal_pressed or \
+                    (read_team_hall_level(img) or 0) >= self.config.target_hall_level
             self._skipped.clear()
             self._used_at = None
             self._tap(speed.center, "Tang toc")
@@ -1168,6 +1306,7 @@ class CityExpansionTask:
             self.stats["free_finishes"] += 1
             self._hall_upgraded += self._hall_building
             self._hall_building = False
+            self._goal_done = self._goal_done or self._goal_building
             self._bad_reads = 0
             self._expect = "PLAN"
             self._tap(view.free, "Mien phi")
@@ -1195,6 +1334,9 @@ class CityExpansionTask:
             self._wake_at = wake_time(view.remaining_s)
             self._finish = _Stop(CityExpansionResult.OUT_OF_SPEEDUPS,
                                  f"Khong con tang toc dung duoc ma khong lang phi; cong trinh con {minutes} phut")
+            if self._goal_building:
+                self._wake_at = time.time() + view.remaining_s + 60      # khong ai bam Mien phi nua: doi xay xong han
+                self._finish = self._goal_stop(f"dang nang, con {minutes} phut, het tang toc phu hop")
             self._esc("het tang toc phu hop")
             return
         self._last_tile = tile
@@ -1234,6 +1376,77 @@ class CityExpansionTask:
         self._expect, self._needed = None, None
         self._wait(self.config.settle_s)
 
+    def _recognised_target(self, img) -> Optional[Tuple[int, int]]:
+        """Diem bam cua cong trinh dang can (dung mau cua task Xay dung), chi khi no dung gan giua man hinh."""
+        kind = self._hop[1] if self._hop else ""
+        if not kind or self._menu_finder is None:
+            return None
+        scanner = self._menu_finder.scanner
+        keep, scanner.target_building = scanner.target_building, kind
+        try:
+            found = scanner.scan_current_view(img)
+        finally:
+            scanner.target_building = keep
+        h, w = img.shape[:2]
+        spots = [c.get_safe_click_point(w, h)[2:] for c in found]
+        away = lambda p: math.hypot(p[0] - .5 * w, p[1] - .48 * h)
+        best = min(spots, key=away, default=None)
+        return best if best and away(best) <= 75 else None
+
+    def _reject_hop(self, hop: Tuple[str, str], why: str) -> None:
+        """Buoc Chuyen tiep nay da mo nham cong trinh: lan sau bam cho khac. Het cho thi bao, khong di vong."""
+        used = self._hop_used.get(hop, self._bad_taps.get(hop, 0) + 1)
+        self._bad_taps[hop] = used
+        self._log("WRONG", f"{why}; lan sau thu diem bam {used + 1}/{len(self._WIDE_OFFSETS)}")
+        if used >= len(self._WIDE_OFFSETS):
+            self._finish = _Stop(CityExpansionResult.STUCK,
+                                 f"Chuyen tiep tu {hop[0]} toi {hop[1] or 'cong trinh phu thuoc'}: diem nao cung mo nham")
+
+    def _check_opened(self, img) -> bool:
+        """So bang vua mo voi cong trinh dang can. False: bang nham, da dong hoac dang dong.
+
+        Cong trinh phu thuoc khong bao gio vong lai cong trinh dang cho no, nen gap lai mot bang da di qua
+        nghia la mot buoc truoc do da bam nham nha ben canh.
+        """
+        from building_upgrade_task import read_panel_building
+        progress = tuple(self.stats.values())
+        if progress != self._chain_progress:
+            self._chain_progress, self._chain, self._forwards = progress, [], 0
+            self._bad_taps = {hop: n for hop, n in self._bad_taps.items() if hop[1]}     # khong ro can gi: lan sau co the la nha khac
+        if not self._menu_tapped:
+            return True
+        self._menu_tapped = False
+        key, score, title = read_panel_building(img)
+        if key is None or score < .75:
+            return True
+        hop = self._hop
+        self._log("PANEL", f"{title} ({key})" + (f", dang can {hop[1] or 'khong doc ro'}" if hop else ""))
+        if hop and hop[1] and hop[1] != key:
+            self._reject_hop(hop, f"Can {hop[1]} nhung bang mo ra la '{title}'")
+            self._expect, self._hop, self._chain = None, None, []
+            self._label_taps = self._view_resets = 0         # duoc di lai tu dau; so lan thu do _bad_taps gioi han
+            self._close_wrong_panel()
+            return False
+        if hop is None:
+            self._chain = []
+        names = [k for k, _ in self._chain]
+        if hop and key in names:
+            at = names.index(key)
+            hops = [q for _, q in self._chain[at + 1:] if q] + [hop]
+            if len(hops) > 1:                      # buoc cuoi chi dua ve bang cu; nguoi bam nham la mot buoc truoc no
+                hops.pop()
+            self._chain = self._chain[:at + 1]
+            self._reject_hop(min(reversed(hops), key=lambda q: self._bad_taps.get(q, 0)), f"Di vong tro lai '{title}'")
+            if self._finish is not None:
+                self._close_wrong_panel()
+                return False
+        else:
+            self._chain.append((key, hop))
+        return True
+
+    def _close_wrong_panel(self) -> None:
+        self._esc("bang nham cong trinh, khong nang")
+
     def _on_upgrade(self, img, text) -> None:
         if self._finish is not None:
             self._esc("dong bang nang cap")
@@ -1243,15 +1456,40 @@ class CityExpansionTask:
             raise _Stop(CityExpansionResult.STUCK, "Bang nang cap khong thay doi sau nhieu lan bam")
         view = read_upgrade(img)
         is_hall = bool(text.find("chu thanh", (.3, 0, .7, .12), .8))
+        level = read_upgrade_level(img) if is_hall else None
+        if is_hall and level is None and self._level_misses < 3:      # hieu ung sang co the che so trong giay lat
+            self._level_misses += 1
+            self._wait(self.config.poll_s)
+            return
+        self._level_misses = 0
+        goal = self.config.target_hall_level
+        if level is not None and level >= goal:
+            self._goal_pressed = True
+            self._finish = self._goal_stop(f"bang nang cap ghi Lv.{level}")
+            self._esc("Chu thanh da dat cap dich, khong nang tiep")
+            return
+        if level is not None:                      # chua dat: moi dau hieu 'da xong' truoc do la bam truot
+            self._goal_done = self._goal_building = self._goal_pressed = False
+        if not self._check_opened(img):
+            return
         if view.forward:
+            self._forwards += 1
+            if self._forwards > self._MAX_FORWARDS:
+                self._finish = _Stop(CityExpansionResult.STUCK, "Chuyen tiep qua nhieu lan ma khong nang duoc cong trinh nao")
+                self._esc("di vong qua lau")
+                return
             self._expect, self._target_try = "TARGET", 0
             self._needed = read_dependency_names(img, view.forward)
+            here = self._chain[-1][0] if self._chain else ""
+            self._hop = (here, needed_building(self._needed) or "")
             self._tap(view.forward, "Chuyen tiep toi cong trinh phu thuoc")
             self._wait(self.config.settle_s)       # cho camera chay toi noi
             return
         if view.free:
             self.stats["upgrades"] += 1
             self._hall_upgraded += is_hall
+            self._goal_done = level == goal - 1
+            self._goal_pressed |= self._goal_done
             self._expect = "PLAN"
             self._tap(view.free, "Mien phi (nang cap ngay)")
             return
@@ -1259,6 +1497,7 @@ class CityExpansionTask:
             self.stats["upgrades"] += 1
             self._expect = None
             self._hall_building = is_hall
+            self._goal_pressed |= level == goal - 1
             self._just_built = True                # so tren bieu tuong co the chua kip doi sang 1/1
             self._tap(view.upgrade, "Nang cap")
             return
