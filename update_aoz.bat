@@ -52,6 +52,7 @@ if errorlevel 2 exit /b 1
     if exist "%AOZ_ROOT%.venv\Scripts\python.exe" (
         echo [AOZ Update] Updating Python dependencies...
         "%AOZ_ROOT%.venv\Scripts\python.exe" -m pip install -r "%AOZ_ROOT%requirements.txt"
+        "%AOZ_ROOT%.venv\Scripts\python.exe" "%AOZ_ROOT%adb_tools.py"
         git log --oneline -1
         pause
         exit /b 0
@@ -96,6 +97,7 @@ rem Single ( ) block: "git pull" may rewrite this .bat file while it runs.
         )
         echo.
         echo [AOZ Update] Update complete! Current version:
+        "%AOZ_ROOT%.venv\Scripts\python.exe" "%AOZ_ROOT%adb_tools.py"
         git log --oneline -1
         pause
         exit /b 0

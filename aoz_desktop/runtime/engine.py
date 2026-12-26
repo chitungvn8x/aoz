@@ -309,6 +309,12 @@ class ProfileRunner(QObject):
             with timing.timed("startup", profile=self.profile_id) as t_extra:
                 startup_res = self._startup_orchestrator.orchestrate_startup(**startup_kwargs)
                 t_extra["result"] = "OK" if getattr(startup_res, "success", False) else f"FAIL:{getattr(startup_res, 'stage', '?')}"
+        except Exception as exc:             # e.g. no adb: say why instead of a silently dead worker
+            if self._stop_event.is_set():
+                return
+            logger.exception("Startup of %s failed", profile.name)
+            self._mark_profile_blocked(profile, f"Không khởi động được: {exc}", error_code="ERR_STARTUP_FAILED")
+            return
         finally:
             self._is_starting_up = False
 

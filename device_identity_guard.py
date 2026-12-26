@@ -8,6 +8,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
+from adb_tools import find_adb
+
 
 class DeviceIdentityError(Exception):
     """Base error for device identity failures."""
@@ -62,7 +64,7 @@ class DeviceIdentityGuard:
         self,
         requested_profile: str,
         requested_serial: str,
-        adb_path: str = r"D:\xiaowei_android\tools\adb.exe",
+        adb_path: Optional[str] = None,
         ports: Optional[List[int]] = None,
         registry: Optional[Dict[str, str]] = None,
     ):
@@ -73,7 +75,7 @@ class DeviceIdentityGuard:
 
         self.requested_profile = str(requested_profile).strip()
         self.requested_serial = str(requested_serial).strip()
-        self.adb_path = os.path.abspath(adb_path)
+        self.adb_path = os.path.abspath(adb_path or find_adb() or "adb.exe")
         self.ports = ports or [5037, 5038]
         self.registry = registry if registry is not None else FARM_PROFILE_REGISTRY
 

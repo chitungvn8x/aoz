@@ -15,6 +15,7 @@ import threading
 from typing import List, Optional, Tuple
 
 import wifi_devices
+from adb_tools import OWN_ADB
 from aoz_desktop.core.device_descriptor import DeviceDescriptor, DeviceKind, ConnectionState
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,7 @@ def _find_adb() -> Optional[str]:
         if os.path.isfile(ld_adb):
             return ld_adb
     candidates = [
+        OWN_ADB,
         r"D:\LDPlayer\LDPlayer9\adb.exe",
         r"C:\LDPlayer\LDPlayer9\adb.exe",
         r"D:\xiaowei_android\tools\adb.exe",

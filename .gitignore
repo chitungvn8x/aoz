@@ -25,3 +25,6 @@ logs/
 
 # Ban ghi thao tac nguoi choi (tools/action_recorder.py)
 recordings/
+
+# adb rieng cua app (adb_tools.py tai ve)
+/platform-tools*/

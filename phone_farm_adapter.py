@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 import wifi_devices
+from adb_tools import find_adb
 from device_adapter import DeviceAdapter
 
 try:  # Timing instrumentation (measurement only); no-op if unavailable.
@@ -97,11 +98,14 @@ class PhoneFarmAdapter(DeviceAdapter):
     def __init__(
         self,
         serial: str,
-        adb_path: str = r"D:\xiaowei_android\tools\adb.exe",
+        adb_path: Optional[str] = None,
         ports: Optional[List[int]] = None,
         target_width: int = 400,
     ):
         self.serial = str(serial).strip()
+        adb_path = adb_path or find_adb()
+        if not adb_path:
+            raise FileNotFoundError("Máy tính không có adb. Hãy chạy setup_windows.bat để cài lại, rồi mở lại app.")
         self.adb_path = os.path.abspath(adb_path)
         self.ports = ports or [5037, 5038]
         self.target_width = int(target_width)

@@ -39,11 +39,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
-where adb >nul 2>nul
-if errorlevel 1 (
-    echo [WARNING] ADB ^(adb.exe^) was not found in PATH yet.
-    echo           Please ensure Android Platform-Tools is installed or configured before running device tasks.
-)
+echo [AOZ Setup] Installing the app's own ADB ^(platform-tools^)...
+"%~dp0.venv\Scripts\python.exe" "%~dp0adb_tools.py"
 
 echo [AOZ Setup] Creating Desktop shortcut...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $ws = New-Object -ComObject WScript.Shell; $sc = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\AOZ Desktop.lnk'); $sc.TargetPath = '%~dp0run_desktop.bat'; $sc.WorkingDirectory = '%~dp0'; $sc.Save() } catch { }" >nul 2>nul
