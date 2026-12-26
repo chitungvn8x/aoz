@@ -1,105 +1,186 @@
 """Offline resource scanning, ownership, deadlines, and non-preemption gates."""
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
+import cv2
 import numpy as np
 import pytest
 
-from resource_scanner import RESOURCE_ROIS, parse_resource_value, resource_roi, scan_resources
+from resource_scanner import RESOURCE_NAMES, parse_resource_value, read_resource_bar, scan_resources
 from entry_recovery import EntryState
 from aoz_desktop.core.models import FarmAccount, Profile
 from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.runtime.engine import ProfileRunner
 from aoz_desktop.bridge.aoz_bridge import extract_account_resources, refresh_account_resources
 
+FIXTURES = Path(__file__).parent / "fixtures" / "resources"
+LOCKED, UNREAD = "NOT_UNLOCKED", "UNKNOWN"
+
 
 @pytest.mark.parametrize("text,expected", [
-    ("558,0K", 558000), ("3.0M", 3000000), ("1570.7k", 1570700),
-    ("3943", 3943), ("666", 666), ("429.1K", 429100), ("1,0m", 1000000),
-    ("59.2k", 59200), ("12,345", 12345), ("12.345", 12345), ("0", 0),
-    (" 3.0 M ", 3000000), ("", None), ("garbage", None), ("-4", None),
-    ("1.2.3k", None), ("1B", None), ("3.5Tr", None), ("12foo34", None),
-    # OCR dropped the HUD decimal point: K/M values always carry one decimal.
-    ("12M", 1200000), ("114M", 11400000), ("4783K", 478300), ("5M", 5000000),
+    ("558.0K", 558000), ("3.0M", 3000000), ("11.4M", 11400000), ("999.9K", 999900), ("1.1K", 1100),
+    ("3943", 3943), ("666", 666), ("0", 0),
+    # A K/M number without its decimal is cut or misread. It is never repaired.
+    ("12M", None), ("107M", None), ("5M", None), ("4783K", None), ("558,0K", None),
+    ("12.345", None), ("12,345", None), ("01.2M", None), ("007", None), ("4159.65K", None),
+    ("", None), (None, None), ("garbage", None), ("-4", None), ("1.2.3K", None), ("1.0B", None),
 ])
 def test_numeric_parser(text, expected):
     assert parse_resource_value(text) == expected
 
 
-@pytest.mark.parametrize("height", [652, 822])
-def test_top_anchor_and_uranium_exclusion(height):
-    assert set(RESOURCE_ROIS) == {"gold", "food", "oil", "steel", "mineral"}
-    for name, (x1, y1, x2, y2) in RESOURCE_ROIS.items():
-        assert resource_roi(name, 400, height) == ((x1, y1), (x2, y2))
-        assert x2 <= 340  # uranium text starts at ~353
+def hud_frame(fixture):
+    """Full frame with one real resource bar, cut out from x=105 and 28 px above the icons."""
+    crop = cv2.imread(str(FIXTURES / f"{fixture}.png"))
+    height = int(fixture[:3])
+    y = {822: 33, 844: 73, 805: 34, 736: 60}[height] - 28
+    frame = np.zeros((height, 400, 3), dtype=np.uint8)
+    frame[y:y + crop.shape[0], 105:400] = crop
+    return frame
 
 
-def scan(state=EntryState.MAIN_CITY, texts=None, **kwargs):
-    reader = MagicMock()
-    reader.readtext.side_effect = texts or [["3943"], ["558,0K"], ["3.0M"], ["1570.7k"], ["429.1K"]]
+# Expected values were read by eye from enlarged pictures. The comment shows what the OCR scanner reported.
+BARS = [
+    ("822_gain_over_steel", 3959, 6500000, 3100000, UNREAD, LOCKED),              # steel 54,080 (phone 5, "+54000")
+    ("822_uranium_in_mineral_slot", 3644, 7400000, 5300000, 636000, LOCKED),      # mineral 88
+    ("822_food_8m", 3675, 4800000, 1800000, 1600000, LOCKED),                     # food 8M, mineral 88
+    ("822_steel_1M", 3312, 8500000, 5700000, 1100000, LOCKED),                    # steel 1M
+    ("822_steel_7749", 4906, 10700000, 4100000, 749400, LOCKED),                  # food 1M, steel 7.7M
+    ("822_steel_48m", 2369, 4100000, 1100000, 1300000, LOCKED),                   # steel 4.8M
+    ("822_food_834M", 480, 834, 606, LOCKED, LOCKED),                             # food 83.4M
+    ("822_oil_1150", 100, 168300, 150600, LOCKED, LOCKED),                        # oil 1,150.6K
+    ("822_number_shifting", 3195, 6600000, UNREAD, 264100, LOCKED),               # mineral 88
+    ("844_oil_4159", 210, 160200, 159600, LOCKED, LOCKED),                        # oil 4,159.6K
+    ("844_food_439", 100, 139200, 122600, LOCKED, LOCKED),                        # food 439.2K
+    ("844_steel_10861", 283, 1700000, 1200000, 10800000, 9800000),                # steel 10,861
+    ("844_s10_native", 1733, 4800000, 1200000, 11400000, 10000000),
+    ("844_dimmed", 100, 139200, 122600, LOCKED, LOCKED),
+    ("844_steel_partly_covered", 1369, 1900000, 2500000, UNREAD, 187800),
+    ("844_steel_icon_covered", 1369, 1900000, UNREAD, UNREAD, 187800),
+    ("844_ring_over_empty_slot", UNREAD, 139200, 89900, UNREAD, UNREAD),
+    ("805_all_five", 854, 296400, 648700, 8900000, 9700000),
+    ("736_steel_invented", UNREAD, 15800, 24000, LOCKED, LOCKED),                 # steel 110
+]
+
+
+@pytest.mark.parametrize("fixture,gold,food,oil,steel,mineral", BARS, ids=[b[0] for b in BARS])
+def test_real_bars(fixture, gold, food, oil, steel, mineral):
+    fields = read_resource_bar(hud_frame(fixture))
+    expected = dict(gold=gold, food=food, oil=oil, steel=steel, mineral=mineral)
+    assert {name: value if status == "VALID" else status for name, (value, status, _) in fields.items()} == expected
+    assert all(value is None for value, status, _ in fields.values() if status != "VALID")
+
+
+def test_bar_is_found_at_any_inset_and_width():
+    frame = hud_frame("805_all_five")
+    expected = {name: field[:2] for name, field in read_resource_bar(frame).items()}
+    for inset in (0, 20, 55):
+        moved = np.vstack([np.zeros((inset, 400, 3), np.uint8), frame])
+        assert {name: field[:2] for name, field in read_resource_bar(moved).items()} == expected
+    wide = cv2.resize(frame, (1080, round(805 * 2.7)), interpolation=cv2.INTER_CUBIC)
+    assert {name: field[:2] for name, field in read_resource_bar(wide).items()} == expected
+
+
+def test_uranium_right_after_oil_is_not_steel():
+    frame = hud_frame("822_uranium_in_mineral_slot")
+    frame[30:50, 225:282] = frame[30:50, 282:339].copy()          # steel locked: uranium moves into its slot
+    frame[30:50, 282:339] = frame[30:50, 341:398].copy()
+    fields = read_resource_bar(frame)
+    assert fields["steel"][:2] == fields["mineral"][:2] == (None, LOCKED)
+    assert fields["oil"][0] == 5300000
+
+
+def test_a_covered_digit_is_never_read_as_another_digit():
+    """Slide a narrow patch over the steel number: it may cost the reading, never change it.
+
+    (A flat patch hiding exactly ".0K" and nothing else leaves a perfect "636"; one picture cannot tell.)
+    """
+    clean, seen = hud_frame("822_uranium_in_mineral_slot"), set()
+    for colour in ((25, 25, 25), (235, 235, 235), (0, 220, 220), (30, 30, 220)):
+        for width in (2, 4, 7):
+            for x in range(238, 272, 2):
+                frame = clean.copy()
+                frame[34:47, x:x + width] = colour
+                value, status, _ = read_resource_bar(frame)["steel"]
+                assert value == 636000 or (value is None and status == UNREAD), (colour, width, x, value)
+                seen.add(value)
+    assert seen == {636000, None}
+
+
+def test_no_bar_no_values():
+    assert read_resource_bar(np.zeros((822, 400, 3), np.uint8)) is None
+    noise = np.random.default_rng(0).integers(0, 255, (822, 400, 3), dtype=np.uint8)
+    assert read_resource_bar(noise) is None
+
+
+def scan(state=EntryState.MAIN_CITY, fixture="805_all_five", **kwargs):
     recovery = MagicMock()
     recovery.detect_state.return_value = (state, .1)
-    result = scan_resources(np.zeros((822, 400, 3), dtype=np.uint8), account_id="a", profile_id="p",
-                            reader=reader, recovery=recovery, **({"city_level": 20} | kwargs))
-    return result, reader
+    return scan_resources(hud_frame(fixture), account_id="a", profile_id="p", recovery=recovery, **kwargs)
 
 
 @pytest.mark.parametrize("state", [EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY])
 def test_entry_allowed(state):
-    result, reader = scan(state)
-    assert result["city_resources"] == dict(gold=3943, food=558000, oil=3000000, steel=1570700, mineral=429100)
-    assert result["metadata"]["entry_state"] in ("MAIN_CITY", "WORLD_MAP")
-    assert reader.readtext.call_count == 5
-
-
-def test_unknown_entry_blocks_ocr():
-    result, reader = scan(EntryState.UNKNOWN)
-    assert result is None
-    reader.readtext.assert_not_called()
-
-
-def test_not_unlocked_is_none_and_does_not_ocr_background():
-    result, reader = scan(city_level=2)
-    assert result["city_resources"]["steel"] is None
-    assert result["city_resources"]["mineral"] is None
-    assert result["field_status"]["steel"] == "NOT_UNLOCKED"
+    result = scan(state)
+    assert result["city_resources"] == dict(gold=854, food=296400, oil=648700, steel=8900000, mineral=9700000)
     assert result["metadata"]["status"] == "FRESH"
-    assert reader.readtext.call_count == 3
+    assert result["metadata"]["entry_state"] in ("MAIN_CITY", "WORLD_MAP")
 
 
-def test_hud_badge_level_never_marks_fields_locked():
-    # The HUD "Lv.0" badge label is not the city level; steel/mineral are still read.
-    result, reader = scan(city_level=None)
-    assert reader.readtext.call_count == 5
-    assert result["field_status"]["steel"] == "VALID"
-    assert result["field_status"]["mineral"] == "VALID"
+def test_unknown_entry_is_not_read():
+    assert scan(EntryState.UNKNOWN) is None
 
 
-def test_worker_uses_caller_viewport_insets():
+def test_locked_resources_do_not_make_the_scan_partial():
+    result = scan(fixture="822_uranium_in_mineral_slot")
+    assert result["field_status"]["mineral"] == LOCKED
+    assert result["city_resources"]["mineral"] is None
+    assert result["metadata"]["status"] == "FRESH"
+
+
+def test_unread_field_is_partial_and_logged(caplog):
+    caplog.set_level("INFO")
+    result = scan(fixture="822_gain_over_steel")
+    assert result["city_resources"]["steel"] is None
+    assert result["field_status"]["steel"] == UNREAD
+    assert result["metadata"]["status"] == "PARTIAL"
+    assert "RESOURCE_FIELDS_UNREAD" in caplog.text and "steel" in caplog.text
+
+
+def test_bar_not_found_leaves_everything_unread():
+    recovery = MagicMock()
+    recovery.detect_state.return_value = (EntryState.MAIN_CITY, .1)
+    result = scan_resources(np.zeros((822, 400, 3), np.uint8), account_id="a", profile_id="p", recovery=recovery)
+    assert result["city_resources"] == dict.fromkeys(RESOURCE_NAMES)
+    assert result["metadata"]["status"] == "PARTIAL"
+
+
+def test_state_check_uses_caller_viewport_insets():
     import roi_adapter
     roi_adapter.set_viewport_insets(844, 40, 0)
+    seen = []
+    recovery = MagicMock()
+    recovery.detect_state.side_effect = lambda _: (seen.append(roi_adapter.get_viewport_insets(844)), (EntryState.MAIN_CITY, .1))[1]
     try:
-        reader = MagicMock()
-        reader.readtext.return_value = ["1"]
-        recovery = MagicMock()
-        recovery.detect_state.return_value = (EntryState.MAIN_CITY, .1)
-        frame = np.zeros((844, 400, 3), dtype=np.uint8)
-        assert scan_resources(frame, account_id="a", profile_id="p", reader=reader, recovery=recovery, city_level=20)
-        heights = {call.args[0].shape[0] for call in reader.readtext.call_args_list}
-        assert heights == {18 * 3}
-        # boxes were shifted by the caller's 40px inset, not the legacy 39
-        assert resource_roi("food", 400, 844) == ((125, 72), (168, 90))
+        assert scan_resources(hud_frame("844_dimmed"), account_id="a", profile_id="p", recovery=recovery)
+        assert seen == [(40, 0)]
     finally:
         roi_adapter.clear_viewport_insets()
 
 
-def test_unknown_is_none_without_proof_of_lock():
-    result, _ = scan(texts=[["3943"], ["?"], ["3.0M"], [], []])
-    assert result["city_resources"]["food"] is None
-    assert result["field_status"]["steel"] == "UNKNOWN"
-    assert result["metadata"]["status"] == "PARTIAL"
+def test_phones_scanning_together_wait_instead_of_skipping():
+    results = {}
+    def one(name):
+        recovery = MagicMock()
+        recovery.detect_state.side_effect = lambda _: (time.sleep(.1), (EntryState.MAIN_CITY, .1))[1]
+        results[name] = scan_resources(hud_frame("805_all_five"), account_id=name, profile_id="p", recovery=recovery)
+    threads = [threading.Thread(target=one, args=(str(n),)) for n in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert {name: r["metadata"]["account_id"] for name, r in results.items()} == {str(n): str(n) for n in range(4)}
 
 
 def test_deadline_and_no_late_work(caplog):
@@ -122,27 +203,6 @@ def test_deadline_and_no_late_work(caplog):
         with resource_scanner._worker_lock:
             pass
     recovery.detect_state.assert_not_called()
-
-
-def test_default_deadline_allows_ocr_beyond_three_seconds():
-    reader = MagicMock()
-    first_read = True
-
-    def readtext(*args, **kwargs):
-        nonlocal first_read
-        if first_read:
-            first_read = False
-            time.sleep(3.1)
-        return ["123"]
-
-    reader.readtext.side_effect = readtext
-    recovery = MagicMock()
-    recovery.detect_state.return_value = (EntryState.MAIN_CITY, .1)
-    result = scan_resources(np.zeros((822, 400, 3), dtype=np.uint8),
-                            account_id="a", profile_id="p", reader=reader,
-                            recovery=recovery, city_level=20)
-    assert result is not None
-    assert result["city_resources"] == dict.fromkeys(RESOURCE_ROIS, 123)
 
 
 @pytest.fixture
@@ -182,10 +242,26 @@ def test_partial_merge_and_account_isolation(storage):
 def runner(storage):
     service = SimpleNamespace(storage=storage, get_profile=storage.get_profile)
     obj = ProfileRunner("p", service, MagicMock(), MagicMock(), startup_orchestrator=MagicMock())
-    obj._current_account_id = "Aphrodite"
+    obj._current_account_id = obj._verified_account_id = obj._name_read = "Aphrodite"
     obj._device_adapter = MagicMock()
     obj.isRunning = lambda: True
     return obj
+
+
+@pytest.mark.parametrize("field,value", [("_verified_account_id", None), ("_name_read", None), ("_name_read", "Hermes")])
+def test_numbers_are_not_saved_until_the_city_name_was_read(runner, storage, monkeypatch, field, value):
+    scanner = MagicMock(return_value=snapshot("Aphrodite"))
+    monkeypatch.setattr("aoz_desktop.core.resource_scanner.scan_resources", scanner)
+    setattr(runner, field, value)
+    assert runner._scan_resources_safe("Aphrodite", force=True) is None
+    assert runner.request_resource_refresh("Aphrodite")["status"] == "QUEUED"
+    runner._resource_safe_point("Aphrodite")
+    scanner.assert_not_called()
+    assert storage.get_account_resources("Aphrodite") is None
+
+    setattr(runner, field, "Aphrodite")                  # name read at last: the queued refresh runs
+    runner._resource_safe_point("Aphrodite")
+    assert storage.get_account_resources("Aphrodite")["city_resources"]["gold"] == 3943
 
 
 def test_idle_refresh_executes_immediately(runner):
@@ -233,6 +309,7 @@ def test_successful_startup_scans_before_scheduler(runner):
     runner._startup_orchestrator.orchestrate_startup.return_value = SimpleNamespace(
         success=True, account_id="Aphrodite", adapter=runner._device_adapter)
     runner._scan_resources_safe = MagicMock()
+    runner.scheduler.peek_next_script.return_value = None
     def stop_at_scheduler(_):
         runner._scan_resources_safe.assert_called_once_with("Aphrodite", force=False)
         runner._stop_event.set()
@@ -287,21 +364,30 @@ def test_successful_task_scans_at_post_task_boundary(runner, monkeypatch):
     wrapper = MagicMock()
     wrapper.execute.return_value = SimpleNamespace(success=True, result_type="SUCCESS", next_wake_at=None)
     monkeypatch.setattr("aoz_desktop.runtime.engine.UnifiedTaskAdapter", MagicMock(return_value=wrapper))
+    detector = MagicMock()
+    detector.detect_state.return_value = (EntryState.WORLD_MAP_READY, .1)
+    detector.is_modal_container_confirmed.return_value = (False, "")
+    monkeypatch.setattr("entry_recovery.EntryRecovery", MagicMock(return_value=detector))
+    monkeypatch.setattr(runner, "_reopen_game_if_closed", MagicMock())
     runner._scan_resources_safe = MagicMock()
     assert runner._execute_single_task_with_recovery(runner.profile_service.get_profile("p"), "Aphrodite", "s", 0, "gather_task")
     runner._scan_resources_safe.assert_called_once_with("Aphrodite", force=False)
 
 
-def test_successful_switch_scans_target_account(runner, monkeypatch):
+@pytest.mark.parametrize("name_read,scans", [("IDENTITY_MATCH", 1), ("IDENTITY_UNAVAILABLE", 0)])
+def test_switch_scans_only_when_the_new_name_was_read(runner, monkeypatch, name_read, scans):
+    from aoz_desktop.runtime import engine as eng
     runner.profile_service.storage.get_account_password = lambda _: "test"
     runner.profile_service.update_profile = MagicMock()
     switch = MagicMock()
     switch.run.return_value = SimpleNamespace(success=True)
     monkeypatch.setattr("switch_account_task.SwitchAccountTask", MagicMock(return_value=switch))
+    runner._verify_in_game_account_identity = MagicMock(
+        side_effect=[eng.IDENTITY_MISMATCH, *[getattr(eng, name_read)] * 20])
     runner._scan_resources_safe = MagicMock()
     assert runner._switch_to_account_if_needed(runner.profile_service.get_profile("p"), "Hermes")
     assert runner._current_account_id == "Hermes"
-    runner._scan_resources_safe.assert_called_once_with("Hermes", force=False)
+    assert runner._scan_resources_safe.call_args_list == [call("Hermes", force=False)] * scans
 
 
 def test_runner_scanner_cooldown_identity_and_zero_controls(runner, monkeypatch):
@@ -318,12 +404,11 @@ def test_runner_scanner_cooldown_identity_and_zero_controls(runner, monkeypatch)
 
 
 def test_readonly_capture_only():
-    adapter, detector, reader = MagicMock(), MagicMock(), MagicMock()
-    adapter.capture.return_value = np.zeros((822, 400, 3), dtype=np.uint8)
+    adapter, detector = MagicMock(), MagicMock()
+    adapter.capture.return_value = hud_frame("805_all_five")
     detector.detect_state.return_value = (EntryState.MAIN_CITY, .1)
-    reader.readtext.return_value = ["666"]
     assert scan_resources(account_id="a", profile_id="p", capture_fn=adapter.capture,
-                          recovery=detector, reader=reader, city_level=20)
+                          recovery=detector)
     assert [call[0] for call in adapter.mock_calls] == ["capture"]
 
 
@@ -345,8 +430,19 @@ def test_bridge_active_idle_runner_forces_refresh(storage, runner):
     runner.request_resource_refresh.assert_called_once_with("Aphrodite", force=True)
 
 
+def test_bridge_direct_scan_refuses_when_several_accounts_share_the_phone(storage, monkeypatch):
+    factory = MagicMock()
+    monkeypatch.setattr("aoz_desktop.bridge.aoz_bridge.DeviceAdapterFactory.create_for_profile", factory)
+    assert refresh_account_resources("p", "Aphrodite", engine=None, storage=storage)["status"] == "NOT_READY"
+    factory.assert_not_called()
+
+
 @pytest.fixture
-def direct_scan(monkeypatch):
+def direct_scan(monkeypatch, storage):
+    for name in ("Hermes", "new"):                       # one account on the phone: no doubt whose numbers these are
+        account = storage.get_account(name)
+        account.profile_id = "other-phone"
+        storage.save_account(account)
     adapter = MagicMock()
     frame = np.zeros((822, 400, 3), dtype=np.uint8)
     adapter.capture_screenshot.return_value = frame

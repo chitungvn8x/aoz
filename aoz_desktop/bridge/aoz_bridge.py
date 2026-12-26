@@ -246,6 +246,8 @@ def refresh_account_resources(profile_id, account_id, *, engine, storage):
     runner = getattr(engine, "_runners", {}).get(profile_id) if engine else None
     if runner and runner.isRunning():
         return runner.request_resource_refresh(account_id, force=True)
+    if len(storage.list_accounts(profile_id)) > 1:       # nobody checked which of them is logged in
+        return {"status": "NOT_READY", "message": "Hãy chạy thiết bị để bot xác nhận đúng tài khoản trước khi làm mới"}
 
     try:
         from entry_recovery import EntryRecovery, EntryState

@@ -161,15 +161,23 @@ class ProfileRunner(QObject):
             self.wake()
             return {"status": "QUEUED", "message": "Đang chạy tác vụ, sẽ làm mới khi hoàn thành"}
         try:
+            if not self._city_name_confirmed(account_id):
+                with self._resource_requests_lock:
+                    self._resource_refresh_pending.add(account_id)
+                return {"status": "QUEUED", "message": "Sẽ làm mới khi bot vào và xác nhận đúng tài khoản này"}
             snapshot = self._scan_resources_safe(account_id, force=force)
             return ({"status": snapshot["metadata"]["status"], "resources": snapshot} if snapshot else
                     {"status": "OFFLINE", "message": "Thiết bị chưa sẵn sàng"})
         finally:
             self._resource_control_lock.release()
 
+    def _city_name_confirmed(self, account_id) -> bool:
+        """The city name on screen was read and belongs to this account: only then are the numbers its own."""
+        return bool(account_id) and self._current_account_id == self._verified_account_id == self._name_read == account_id
+
     def _scan_resources_safe(self, account_id, force=False):
         try:
-            if self._stop_event.is_set() or self._device_adapter is None or self._current_account_id != account_id:
+            if self._stop_event.is_set() or self._device_adapter is None or not self._city_name_confirmed(account_id):
                 return None
             storage = self.profile_service.storage
             account = storage.get_account(account_id)
@@ -206,6 +214,8 @@ class ProfileRunner(QObject):
         return None
 
     def _resource_safe_point(self, account_id, automatic=False):
+        if not self._city_name_confirmed(account_id):
+            return None                          # a queued refresh waits for the name check
         with self._resource_requests_lock:
             forced = account_id in self._resource_refresh_pending
             self._resource_refresh_pending.discard(account_id)
