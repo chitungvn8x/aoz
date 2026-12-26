@@ -297,3 +297,20 @@ def test_milestone_needs_only_the_main_switch():
     assert service.milestone("t", "m")
     service._queue.join()
     assert sent[0]["title"] == "t" and sent[0]["message"].startswith("m")
+
+
+def test_side_job_times_are_kept_until_they_pass(env, clock):
+    record(env, EXPAND, "INSUFFICIENT_RESOURCES", side_job_until=clock.now + HOUR, side_wait_until=0.0)
+    state = env[1].city_progress(env[4][0].id)
+    assert state["side_job_until"] == clock.now + HOUR and "side_wait_until" not in state
+    clock.now += 2 * HOUR
+    record(env, EXPAND, "OUT_OF_SPEEDUPS", side_job_until=clock.now - HOUR)
+    assert "side_job_until" not in env[1].city_progress(env[4][0].id)
+
+
+def test_tap_points_are_kept_for_the_next_run(env):
+    points = {"building_recon_center>building_oil_refinery": 2}
+    record(env, EXPAND, "OUT_OF_SPEEDUPS", tap_points=points)
+    assert env[1].city_progress(env[4][0].id)["tap_points"] == points
+    record(env, EXPAND, "OUT_OF_SPEEDUPS", tap_points={})
+    assert "tap_points" not in env[1].city_progress(env[4][0].id)

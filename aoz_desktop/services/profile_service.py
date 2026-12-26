@@ -349,7 +349,8 @@ class ProfileService:
         drop = ["development_done", "empty_runs", "empty_since", "empty_last_at", "stalled_since", "stalled_told",
                 "retired_scripts"]
         if task_key == "city_expansion_task":
-            drop += ["expansion_done", "hall_done_at", "target_pressed", "no_plan_told"]
+            drop += ["expansion_done", "hall_done_at", "target_pressed", "no_plan_told",
+                     "side_job_until", "side_wait_until"]
         for key in drop:
             state.pop(key, None)
         state["development_due"] = True
@@ -411,6 +412,16 @@ class ProfileService:
                 state["target_pressed"] = True
             elif "target_pressed" in payload:
                 state.pop("target_pressed", None)
+            for key in ("side_job_until", "side_wait_until"):          # the build team's filler job (side_upgrade)
+                if float(payload.get(key) or 0) > now:
+                    state[key] = float(payload[key])
+                else:
+                    state.pop(key, None)
+            if "tap_points" in payload:          # which tap opened the right building after 'Chuyen tiep'
+                if payload["tap_points"]:
+                    state["tap_points"] = dict(payload["tap_points"])
+                else:
+                    state.pop("tap_points", None)
             if payload.get("target_reached") and not state.get("expansion_done"):
                 state["expansion_done"] = True
                 state["hall_done_at"] = float(next_wake_at or 0) if payload.get("hall_building") else 0.0

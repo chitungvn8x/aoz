@@ -249,3 +249,21 @@ def test_upgrade_button_is_tapped_below_a_raised_rescue_banner():
 def test_star_up_never_uses_shared_pieces():
     task, res = finished([*GO, ("star_none", ESC), ("star_other", ESC)], _plan_done=True, **STAR)
     assert task.stats["officer_stars"] == 0 and "chua du manh rieng" in res.summary
+
+
+def test_zombie_quest_is_left_out_because_it_needs_the_world_map(monkeypatch):
+    """Phone 4, 2026-12-26: "Tiep tuc" dua ra ban do the gioi, task dung cho toi khi bao loi."""
+    real = rp.read_row
+    seen = []
+
+    def read(img, y, done):
+        row = real(img, y, done)
+        seen.append(row.label)
+        return type(row)(**{**row.__dict__, "label": "tleudietzombielv11lin"})
+    monkeypatch.setattr(rp, "read_row", read)
+    task = rp.RevivalPlanTask(None, sleep_fn=lambda s: None, config=rp.RevivalPlanConfig(dry_run=True))
+    taps = []
+    task._tap = lambda point, why: taps.append(why)
+    img = frame("plan_train")
+    task._on_plan(img, rp.read_text(img))
+    assert seen and not any(t.startswith("Tiep tuc") for t in taps) and task._blocked

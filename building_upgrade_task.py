@@ -904,6 +904,7 @@ class CityScanner:
         # The other way round: whole buildings, cut out clean. Worst real one / best false one, measured on
         # ten zones of a Lv.23 city: .58/.54, .59/.46, .65/.55, .57/.46, .56/.41, .54/.50.
         "building_house_v2": 0.57,
+        "building_embassy_v2": 0.60,               # .63 against .54, also in cities of other accounts
         "building_steel_mill_v3": 0.55,
         "building_medic_station_v3": 0.60,
         "building_training_grounds_v3": 0.53,
@@ -3647,9 +3648,10 @@ class BuildingUpgradeTask:
 
         return None
 
-    BUBBLE_TYPES = frozenset({              # mines: a tap may only collect the bubble that floats above
+    # A tap may only spend the badge that floats above: a mine's bubble, or the alliance's call for help on the embassy.
+    BUBBLE_TYPES = frozenset({
         BuildingType.FARM.value, BuildingType.OIL_REFINERY.value,
-        BuildingType.STEEL_MILL.value, BuildingType.MINERAL_MINE.value,
+        BuildingType.STEEL_MILL.value, BuildingType.MINERAL_MINE.value, BuildingType.EMBASSY.value,
     })
 
     def _evaluate_candidate(

@@ -545,6 +545,10 @@ class RevivalPlanTask(CityExpansionTask):
                 self._blocked[row.label] = "can nguoi choi chon lien minh"
                 self._log("SKIP", f"{row.label}: can nguoi choi chon lien minh")
                 continue
+            if "zomb" in row.label or "ombie" in row.label:      # game dua ra ban do the gioi, bat bam radar tim quai
+                self._blocked[row.label] = "can danh zombie ngoai ban do"
+                self._log("SKIP", f"{row.label}: can danh zombie ngoai ban do, task nay khong danh")
+                continue
             self._tried[key] = self._tried.get(key, 0) + 1
             self._quest = row
             if self._tried[key] > self.MAX_TRIES:

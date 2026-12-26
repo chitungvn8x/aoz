@@ -605,6 +605,36 @@ def test_dependency_that_cannot_be_opened_stops_instead_of_circling(monkeypatch,
     assert game.task.run() == R.STUCK and not game.upgraded and len(game.log) < 60, (game.task.last_result(), len(game.log))
 
 
+def test_next_run_starts_with_the_tap_that_opened_the_right_building(monkeypatch):
+    """Phone 4: moi lan chay deu mo nham Can cu phuc hoi 2 lan roi moi trung Xuong luyen dau."""
+    first = DependencyCity(monkeypatch, (214, 396), True)
+    assert first.task.run() == R.COMPLETED
+    points = first.task.last_result().payload["tap_points"]
+    assert points == {f"{RECON}>{OIL}": 2}
+    second = DependencyCity(monkeypatch, (214, 396), True)
+    second.task.config.tap_points = points
+    assert second.task.run() == R.COMPLETED and second.upgraded == [OIL]
+    assert len(second.log) < len(first.log) and second.log[-1] == first.log[-1], second.log
+    assert second.task.last_result().payload["tap_points"] == points
+
+
+def test_remembered_tap_that_no_longer_fits_is_forgotten(monkeypatch):
+    game = DependencyCity(monkeypatch, (200, 413), True)
+    game.task.config.tap_points = {f"{RECON}>{OIL}": 9}
+    assert game.task.run() == R.COMPLETED and game.upgraded == [OIL], game.log
+    assert game.task.last_result().payload["tap_points"] == {}
+
+
+def test_wrong_building_leaves_two_pictures(monkeypatch):
+    import aoz_desktop.core.debug_frames as df
+    saved = []
+    monkeypatch.setattr(df, "save_debug_frame", lambda img, p, task, tag: saved.append(tag))
+    game = DependencyCity(monkeypatch, (200, 443), True)
+    game.task.config.save_frames = True
+    assert game.task.run() == R.COMPLETED
+    assert saved == [f"before_{OIL}", f"wrong_for_{OIL}"]
+
+
 def test_needed_building_is_named_only_when_the_text_is_clear():
     assert ce.needed_building(["xuongluyendaulv9", "xubngluyendau"]) == OIL
     assert ce.needed_building(["baitopluyen", "baltapluyen"]) == "building_training_grounds"

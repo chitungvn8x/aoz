@@ -1794,8 +1794,11 @@ class ProfileRunner(QObject):
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_run_while_waiting"] = getattr(self, "_run_while_waiting", None)
                     cfg_copy["_wait_home_at_end"] = False
-            if city_key == "city_expansion_task" and self.profile_service.city_progress(account_id).get("target_pressed"):
-                cfg_copy["target_pressed"] = True      # pressed last time, but the app stopped before it was confirmed
+            if city_key == "city_expansion_task":
+                # target_pressed: pressed last time, but the app stopped before it was confirmed
+                progress = self.profile_service.city_progress(account_id)
+                cfg_copy.update({k: progress[k] for k in ("target_pressed", "side_job_until", "side_wait_until", "tap_points") if progress.get(k)})
+                cfg_copy["save_frames"] = True
             adapter_wrapper = UnifiedTaskAdapter(
                 task_key=task_key,
                 adapter=self._device_adapter,

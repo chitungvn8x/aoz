@@ -22,6 +22,7 @@ def hits(zone, building):
 
 @pytest.mark.parametrize("zone,building,spot", [
     ("zone01", "building_garage", (260, 575)),
+    ("zone02", "building_embassy", (289, 582)),          # the alliance gift floats above it
     ("zone05", "building_training_grounds", (150, 540)),
     ("zone05", "building_medic_station", (116, 570)),
     ("zone06", "building_farm", (205, 580)),
@@ -39,6 +40,7 @@ def test_building_is_found_where_it_stands(zone, building, spot):
 
 
 @pytest.mark.parametrize("zone,building", [
+    ("zone01", "building_embassy"), ("zone05", "building_embassy"), ("zone09", "building_embassy"),
     ("zone01", "building_camp"), ("zone01", "building_medic_station"), ("zone01", "building_workshop"),
     ("zone05", "building_garage"), ("zone05", "building_mineral_mine"), ("zone07", "building_mineral_mine"),
     ("zone01", "building_dispatch_center"), ("zone05", "building_dispatch_center"),
@@ -107,6 +109,11 @@ def _tap_candidate(building, menu_after):
 
 def test_mine_is_tapped_again_when_the_first_tap_only_collected():
     cand = _tap_candidate("building_farm", menu_after=2)
+    assert cand.click_attempts == 2 and cand.up_confirmed
+
+
+def test_embassy_is_tapped_again_when_the_first_tap_only_helped_the_alliance():
+    cand = _tap_candidate("building_embassy", menu_after=2)     # live: "Da tro giup tat ca minh huu", no menu
     assert cand.click_attempts == 2 and cand.up_confirmed
 
 
