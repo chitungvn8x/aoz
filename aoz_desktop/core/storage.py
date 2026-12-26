@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import platform
+import shutil
 import sys
 import tempfile
 import threading
@@ -98,6 +99,21 @@ def get_hardware_machine_id() -> str:
     return ":".join(components)
 
 
+def get_stable_machine_id() -> Optional[str]:
+    """Id of this Windows install. Unlike the hardware id it survives restarts and network changes."""
+    guid = get_hardware_machine_id().split(":", 1)[0]
+    return None if guid == "NO_WIN_GUID" else f"v2:{guid}"
+
+
+class StorageKeyError(InvalidToken):
+    """The saved data cannot be opened on this PC. The file is left untouched."""
+
+    def __init__(self, path: Path):
+        super().__init__(
+            f"Không mở được file dữ liệu {path}. File được lưu bằng khóa của máy khác, hoặc khóa cũ của máy này "
+            "không tìm lại được. File vẫn còn nguyên, đừng xóa.")
+
+
 def derive_encryption_key(
     machine_id: Optional[str] = None, salt: bytes = DEFAULT_SALT
 ) -> bytes:
@@ -140,7 +156,8 @@ class EncryptedLocalStorage:
                 custom_key = custom_key.encode("utf-8")
             self._key = custom_key
         else:
-            self._key = derive_encryption_key(machine_id=machine_id)
+            self._key = derive_encryption_key(machine_id=machine_id or get_stable_machine_id())
+        self._own_key = not custom_key and not machine_id    # only then an older key of this PC is looked for
 
         self._cipher = Fernet(self._key)
 
@@ -530,8 +547,19 @@ class EncryptedLocalStorage:
         if not encrypted_data:
             return
 
-        decrypted_bytes = self._cipher.decrypt(encrypted_data)
+        old_cipher = None
+        try:
+            decrypted_bytes = self._cipher.decrypt(encrypted_data)
+        except InvalidToken:
+            if not self._own_key:
+                raise
+            old_cipher = self._find_old_cipher(encrypted_data)
+            if old_cipher is None:
+                raise StorageKeyError(self.storage_path) from None
+            decrypted_bytes = old_cipher.decrypt(encrypted_data)
         data = json.loads(decrypted_bytes.decode("utf-8"))
+        if old_cipher is not None:
+            self._change_key(data, old_cipher)
 
         self._devices = {
             did: Device.from_dict(d_data)
@@ -595,6 +623,55 @@ class EncryptedLocalStorage:
 
             if migrated_any and self.auto_save:
                 self.save()
+
+        if old_cipher is not None and self.auto_save:
+            self.save()
+            logger.info("Storage now uses the key that does not depend on the network card.")
+
+    @staticmethod
+    def _find_old_cipher(encrypted_data: bytes) -> Optional[Fernet]:
+        """The key used until 2026-12-26, also when the network card it was made from is gone."""
+        from .machine_key import possible_old_nodes
+
+        def opens(machine_id: str) -> Optional[Fernet]:
+            cipher = Fernet(derive_encryption_key(machine_id=machine_id))
+            try:
+                cipher.decrypt(encrypted_data)
+                return cipher
+            except InvalidToken:
+                return None
+
+        current = get_hardware_machine_id()
+        found = opens(current)
+        if found:
+            return found
+        logger.warning("Storage key does not match this PC any more; looking for the previous network card.")
+        guid, _node, host, arch = current.split(":")
+        nodes = possible_old_nodes()
+        for node in nodes:
+            found = opens(":".join([guid, str(node), host, arch]))
+            if found:
+                logger.info("Previous storage key found.")
+                return found
+        logger.error("None of %d possible keys opens the storage file.", len(nodes))
+        return None
+
+    def _change_key(self, data: Dict[str, Any], old_cipher: Fernet) -> None:
+        """Move the passwords to the current key; the file as it was stays next to the new one."""
+        for account in data.get("accounts", {}).values():
+            token = account.get("encrypted_password")
+            if not token:
+                continue
+            try:
+                plain = old_cipher.decrypt(token.encode("utf-8"))
+            except InvalidToken:             # was unreadable before too
+                logger.warning("The password of one account could not be read; enter it again.")
+                continue
+            account["encrypted_password"] = self._cipher.encrypt(plain).decode("utf-8")
+        if self.auto_save:
+            backup = self.storage_path.with_name(self.storage_path.name + ".bak_old_key")
+            if not backup.exists():
+                shutil.copy2(self.storage_path, backup)
 
     def save_raw_setting(self, key: str, value: Any) -> None:
         """Persists arbitrary key-value setting."""

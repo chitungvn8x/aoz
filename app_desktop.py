@@ -51,6 +51,13 @@ def _schedule_ocr_prewarm(delay_s: float = OCR_PREWARM_DELAY_S) -> threading.Tim
     return timer
 
 
+def _tell_user(message: str) -> None:
+    """The console closes at once, so a start that fails must say why in a window."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, message, "AOZ Automation Desktop Pro", 0x10)
+
+
 def main():
     _ensure_qt_dll_directories()
     setup_desktop_logging(ROOT_DIR)
@@ -61,6 +68,7 @@ def main():
 
     # Check for legacy UI flag
     use_legacy = "--legacy-ui" in sys.argv
+    from aoz_desktop.core.storage import StorageKeyError
 
     if not use_legacy:
         try:
@@ -88,9 +96,13 @@ def main():
             window.show()
             _schedule_ocr_prewarm()
             sys.exit(app.exec())
+        except StorageKeyError as e:         # the legacy UI reads the same file
+            logger.error("%s", e)
+            _tell_user(str(e))
+            sys.exit(1)
         except Exception as e:
             logger.warning(
-                "WebEngine presentation layer unavailable (%s). Falling back to legacy QWidget UI.", e
+                "WebEngine presentation layer unavailable (%r). Falling back to legacy QWidget UI.", e
             )
             use_legacy = True
 
