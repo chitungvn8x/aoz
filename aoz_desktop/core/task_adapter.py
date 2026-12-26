@@ -1077,9 +1077,114 @@ class UnifiedTaskAdapter:
             error_code=error_code,
         )
 
+    def _go_to_map(self) -> bool:
+        """World map, closing an advert that popped up on the way."""
+        from monster_task import MonsterConfig, MonsterTask
+        return bool(MonsterTask(self.device_adapter, MonsterConfig())._ensure_world_map()[0])
+
+    def _troops_home_hook(self, cfg: Dict[str, Any], ledger, should_stop):
+        """Calls the gather fleets home for the ruins. None: Gather does not follow, or already used today."""
+        on_recall = cfg.get("_on_recall")
+        if on_recall is None or ledger is None or ledger.recalled_today():
+            return None
+
+        def recalled():
+            ledger.note_recall()
+            on_recall()
+
+        def call_home():
+            from troop_recall import TroopRecall
+            if self._go_to_map():
+                TroopRecall(self.device_adapter, on_recall=recalled, to_map=self._go_to_map,
+                            should_stop=should_stop).call_home()
+        return call_home
+
+    def _go_to_port(self) -> bool:
+        """Put the city camera at its start position, where the port (Cảng mậu dịch) is in view."""
+        from building_upgrade_task import BuildingUpgradeTask
+        return bool(BuildingUpgradeTask(adapter=self.device_adapter).reset_to_main_zone())
+
+    def _go_to_gate(self) -> bool:
+        """City camera from its start position to the troop gate (Quản lý bộ đội), left end of the wall."""
+        from building_upgrade_task import BuildingUpgradeTask, ZoneSwipeStep
+        task = BuildingUpgradeTask(adapter=self.device_adapter)
+        if not task.reset_to_main_zone():
+            return False
+        task.navigator.verify_swipes = True
+        for step, (direction, distance) in enumerate((("UP", 250), ("RIGHT", 80)), 1):
+            task.navigator.execute_swipe_step(ZoneSwipeStep(step, direction, distance))
+        return True
+
+    def _run_daily_jobs(self, cfg: Dict[str, Any]) -> List[str]:
+        """Ruins, black market, soldier promotion: the daily quests the bot plays itself, before their rewards are claimed.
+
+        Never fails the quest task: a job that went wrong is reported and the next one still runs.
+        """
+        def ticked(name: str) -> bool:
+            value = cfg.get(name)
+            return value.strip().lower() in ("true", "1", "yes") if isinstance(value, str) else bool(value)
+
+        if cfg.get("_skip_jobs"):
+            return []                            # already done at the start of this script cycle
+        should_stop = lambda: self._stop_event.is_set() or self._cancel_event.is_set()
+        notes: List[str] = []
+
+        ledger = cfg.get("_ruins_ledger")
+        if ticked("enable_ruins_exploration") and not (ledger and ledger.is_done()):
+            try:
+                from ruins_exploration import RuinsExploration
+                try:
+                    ratio = float(cfg.get("ruins_max_power_ratio", 1.5))
+                    ratio = ratio if 0.5 <= ratio <= 5.0 else 1.5
+                except (TypeError, ValueError):
+                    ratio = 1.5
+                result = RuinsExploration(self.device_adapter, ledger, max_power_ratio=ratio,
+                                          to_map=self._go_to_map, should_stop=should_stop,
+                                          call_home=self._troops_home_hook(cfg, ledger, should_stop)).run()
+                notes.append(result.summary)
+            except Exception as exc:
+                logger.exception("[QuestAdapter] Ruins exploration failed; continuing")
+                notes.append(f"Thăm dò phế tích lỗi: {exc}")
+            self._monster_stop_check()
+
+        ledger = cfg.get("_market_ledger")
+        if ticked("enable_black_market") and (ledger is None or ledger.is_due()):
+            try:
+                from black_market import ITEMS, BlackMarket
+                result = BlackMarket(self.device_adapter, ledger,
+                                     items=tuple(i for i in ITEMS if ticked(f"market_{i}")),
+                                     go_to_port=self._go_to_port, should_stop=should_stop).run()
+                notes.append(result.summary)
+            except Exception as exc:
+                logger.exception("[QuestAdapter] Black market failed; continuing")
+                notes.append(f"Chợ đen lỗi: {exc}")
+            self._monster_stop_check()
+
+        # After the ruins: soldiers being promoted may be missing from the army.
+        ledger = cfg.get("_promotion_ledger")
+        if ticked("enable_soldier_promotion") and (ledger is None or ledger.is_due()):
+            try:
+                from soldier_promotion import SoldierPromotion
+                result = SoldierPromotion(self.device_adapter, ledger, go_to_gate=self._go_to_gate,
+                                          to_map=self._go_to_map, should_stop=should_stop).run()
+                notes.append(result.summary)
+            except Exception as exc:
+                logger.exception("[QuestAdapter] Soldier promotion failed; continuing")
+                notes.append(f"Thăng chức binh sĩ lỗi: {exc}")
+            self._monster_stop_check()
+        return notes
+
     def _run_quest_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run QuestTask."""
         from quest_task import QuestTask, QuestConfig, QuestResult
+
+        notes = self._run_daily_jobs(cfg)
+        if cfg.get("_jobs_only"):
+            return TaskExecutionResult(
+                task_key=self.canonical_key, success=True, status="COMPLETED", result_type="DAILY_JOBS",
+                summary="Việc hàng ngày: " + ("; ".join(notes) or "không có việc đến hạn"),
+                elapsed_seconds=time.time() - self._start_time,
+            )
 
         q_cfg = QuestConfig()
         self._task_instance = QuestTask(self.device_adapter, q_cfg)
@@ -1102,7 +1207,7 @@ class UnifiedTaskAdapter:
             success=success,
             status="COMPLETED" if success else "FAILED",
             result_type=res_str,
-            summary=f"Quest reward claim result: {res_str}",
+            summary="; ".join([f"Quest reward claim result: {res_str}", *notes]),
             elapsed_seconds=elapsed,
         )
 

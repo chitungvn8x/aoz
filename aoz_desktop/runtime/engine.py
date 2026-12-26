@@ -1049,21 +1049,34 @@ class ProfileRunner(QObject):
             memory["refills"] = 0
         memory["fleets"] = list(sent.get("fleets") or [])
 
+    def _void_gather_times(self, account_id: str, script_id: str, gathers_again: bool) -> None:
+        """All troops were called home: every gather return time of this account is void."""
+        memory = getattr(self, "_gather_memory", {})
+        for key in [k for k in memory if k[0] == account_id]:
+            memory.pop(key)
+        for other in self.scheduler.forget_gather_wakes(self.profile_id, account_id):
+            if other == script_id and gathers_again:
+                continue                     # gathers again later in this very run
+            if self._follows_dynamic_schedule(account_id, other):
+                self.scheduler.record_event_wake(self.profile_id, account_id, other, 0, time.time())
+        self._emit("log_emitted", "INFO", "SCHEDULER",
+                   "Đã triệu hồi toàn quân: bỏ giờ thu thập cũ, sẽ tính lại sau lần thu thập mới.")
+
+    def _gathers_later(self, account_id: str, script_id: str) -> bool:
+        """An enabled Gather step is still to come in the running script."""
+        done = 0 if getattr(self, "_daily_jobs_phase", None) == "_jobs_only" else self._current_step_index
+        normalize = self.script_service.registry.normalize_key
+        return any(
+            normalize(t.task_key) == "gather_task" and self.script_service.resolve_effective_task_state(
+                account_id=account_id, script_id=script_id, task_key=t.task_key,
+                profile_id=self.profile_id).get("enabled", True)
+            for t in (getattr(self, "_script_tasks", None) or [])[done:])
+
     def _event_boss_hooks(self, account_id: str, script_id: str, priority_index: int) -> Dict[str, Any]:
         from event_boss import EventBossLedger
 
         def on_recall():
-            """All troops were called home: every gather return time of this account is void."""
-            memory = getattr(self, "_gather_memory", {})
-            for key in [k for k in memory if k[0] == account_id]:
-                memory.pop(key)
-            for other in self.scheduler.forget_gather_wakes(self.profile_id, account_id):
-                if other == script_id and getattr(self, "_gather_follows", False):
-                    continue                 # gathers again later in this very run
-                if self._follows_dynamic_schedule(account_id, other):
-                    self.scheduler.record_event_wake(self.profile_id, account_id, other, 0, time.time())
-            self._emit("log_emitted", "INFO", "SCHEDULER",
-                       "Đã triệu hồi toàn quân: bỏ giờ thu thập cũ, sẽ tính lại sau lần thu thập mới.")
+            self._void_gather_times(account_id, script_id, getattr(self, "_gather_follows", False))
 
         def on_wait(at: float):
             self.scheduler.record_event_wake(self.profile_id, account_id, script_id, priority_index, at)
@@ -1389,6 +1402,10 @@ class ProfileRunner(QObject):
             done_early = set()  # steps already run while monster fleets were out
             expansion_step, last_reward_step = self._speedup_reward_steps(profile, account_id, script_id, script.tasks)
             out_of_speedups = got_rewards = False
+            self._daily_jobs_phase = None
+            self._script_tasks = list(script.tasks)
+            if not offset:
+                self._run_daily_jobs_first(profile, account_id, script_id, priority_index, script.tasks)
             for step_idx, t_item in enumerate(script.tasks, 1):
                 if step_idx <= offset:
                     continue
@@ -1539,6 +1556,51 @@ class ProfileRunner(QObject):
             self._started_ts = None
             self._current_step_text = None
             self._task_progress_pct = 0
+
+    def _daily_job_ledgers(self, account_id: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        """What the account already did today, for the daily jobs that are switched on."""
+        ledgers: Dict[str, Any] = {}
+        if cfg.get("enable_ruins_exploration"):
+            from ruins_exploration import RuinsLedger
+            ledgers["_ruins_ledger"] = RuinsLedger(self.profile_service.storage, account_id)
+        if cfg.get("enable_black_market"):
+            from black_market import MarketLedger
+            ledgers["_market_ledger"] = MarketLedger(self.profile_service.storage, account_id)
+        if cfg.get("enable_soldier_promotion"):
+            from soldier_promotion import PromotionLedger
+            ledgers["_promotion_ledger"] = PromotionLedger(self.profile_service.storage, account_id)
+        return ledgers
+
+    def _run_daily_jobs_first(self, profile, account_id, script_id, priority_index, tasks) -> None:
+        """Ruins, black market and soldier promotion run before every other step: monsters use the same fuel, gathering the same army.
+
+        The quest step itself keeps its place in the script and only claims the rewards afterwards.
+        """
+        normalize = self.script_service.registry.normalize_key
+        step = next((i for i, t in enumerate(tasks, 1) if normalize(t.task_key) == "quest_task"), 0)
+        if step <= 1 or self._stop_event.is_set() or profile.status == "BLOCKED":
+            return                               # not in the script, or already the first step
+        task_key = tasks[step - 1].task_key
+        state = self.script_service.resolve_effective_task_state(
+            account_id=account_id, script_id=script_id, task_key=task_key, profile_id=profile.id)
+        if not state.get("enabled", True):
+            return
+        cfg = self.script_service.get_effective_task_config(
+            account_id=account_id, script_id=script_id, task_key=task_key, profile_id=profile.id) or {}
+        ledgers = self._daily_job_ledgers(account_id, cfg)
+        ruins, market, promotion = (ledgers.get(k) for k in ("_ruins_ledger", "_market_ledger", "_promotion_ledger"))
+        if not ((ruins and not ruins.is_done()) or (market and market.is_due()) or (promotion and promotion.is_due())):
+            return
+        self._current_step_index = step
+        self._current_step_text = f"Task {step}/{self._total_steps} (việc hàng ngày làm trước)"
+        self._task_status = "RUNNING"
+        self._task_started_ts = time.time()
+        self._last_task_error = None
+        self._daily_jobs_phase = "_jobs_only"
+        try:
+            self._execute_single_task_with_recovery(profile, account_id, script_id, priority_index, task_key)
+        finally:
+            self._daily_jobs_phase = "_skip_jobs"    # for the rest of this cycle
 
     def _run_steps_while_waiting(self, profile, account_id, script_id, priority_index,
                                  tasks, first_step, done, seconds) -> Optional[bool]:
@@ -1794,6 +1856,13 @@ class ProfileRunner(QObject):
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_run_while_waiting"] = getattr(self, "_run_while_waiting", None)
                     cfg_copy["_wait_home_at_end"] = False
+            elif city_key == "quest_task":
+                cfg_copy.update(self._daily_job_ledgers(account_id, cfg_copy))
+                if "_ruins_ledger" in cfg_copy and self._gathers_later(account_id, script_id):
+                    cfg_copy["_on_recall"] = lambda: self._void_gather_times(account_id, script_id, True)
+                phase = getattr(self, "_daily_jobs_phase", None)
+                if phase:
+                    cfg_copy[phase] = True
             if city_key == "city_expansion_task":
                 # target_pressed: pressed last time, but the app stopped before it was confirmed
                 progress = self.profile_service.city_progress(account_id)

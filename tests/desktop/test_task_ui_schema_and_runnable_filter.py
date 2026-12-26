@@ -14,7 +14,7 @@ Validates:
      * army_task: target_level, use_resources, troop_slot, barracks_1, barracks_2, vehicle_factory_1, vehicle_factory_2, tech_factory, biolab
      * officer_recruit_task: enable_normal_recruit, enable_elite_recruit
      * commander_skill_task: enable_harvest_skill
-     * city_harvest_task, alliance_help_task, daily_login_task, bio_exploration_task, read_email_task, alliance_tech_task, wounded_healing_task, quest_task: empty schema (automatic notice displayed)
+     * city_harvest_task, alliance_help_task, daily_login_task, bio_exploration_task, read_email_task, alliance_tech_task, wounded_healing_task: empty schema (automatic notice displayed)
 3. Backend Default Parameter Preservation:
    - get_default_config() retains 100% of internal technical parameters and authoritative defaults.
    - ScriptBridge.saveScript() preserves default values for hidden internal parameters.
@@ -194,7 +194,16 @@ class TestTaskUiSchemaFiltering:
 
     def test_quest_task_ui_schema(self):
         schema = get_task_ui_schema("quest_task")
-        assert len(schema) == 0
+        assert list(schema) == [
+            "enable_ruins_exploration",
+            "ruins_max_power_ratio",
+            "enable_black_market",
+            "market_commander_xp",
+            "market_speedup",
+            "market_speedup_build",
+            "market_speedup_heal",
+            "enable_soldier_promotion",
+        ]
 
     def test_read_email_task_ui_schema(self):
         schema = get_task_ui_schema("read_email_task")
@@ -218,7 +227,6 @@ class TestTaskUiSchemaFiltering:
             "read_email_task",
             "alliance_tech_task",
             "wounded_healing_task",
-            "quest_task",
         ]
         for key in empty_schema_tasks:
             schema = get_task_ui_schema(key)
