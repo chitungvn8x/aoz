@@ -545,8 +545,9 @@ def _is_building_tile(img: np.ndarray, cx: int, use_y: float) -> bool:
     Ten dai bi game thu nho nen thuong khong doc duoc; ten ngan cua loai chung doc ro.
     """
     w = img.shape[1]
+    y = _panel_y(img, use_y)
     for scale in (4, 6, 8):
-        text = read_text(img, (cx / w - .10, use_y - .135, cx / w + .10, use_y - .10), scale)
+        text = read_text(img, (cx / w - .10, y(-.135), cx / w + .10, y(-.10)), scale)
         joined = fold("".join(t for t, _ in text.line_texts()))
         if "xay" in joined or "dung" in joined:
             return True
@@ -555,11 +556,63 @@ def _is_building_tile(img: np.ndarray, cx: int, use_y: float) -> bool:
     return True
 
 
+def _panel_y(img: np.ndarray, uy: float) -> Callable[[float], float]:
+    """Vi tri tren bang tang toc, tinh tu nut Su dung. Bang rong bang man hinh nen khoang cach theo CHIEU RONG;
+    cac so do tren may 400x844. Tinh theo chieu cao thi may 400x822 bi lech, cat mat dinh chu so dong ho."""
+    k = 2.11 * img.shape[1] / img.shape[0]
+    return lambda dy: uy + dy * k
+
+
+_CLOCK_DIGITS: List[List[np.ndarray]] = []    # moi chu so hai mau: vi tri le nua diem anh nen net ve khac nhau
+_CLOCK_CELLS = (14, 20, 30, 36, 46, 52)       # mep trai tung chu so trong HH:MM:SS (be rong chu so co dinh)
+_CLOCK_COLONS = (28, 44)
+
+
+def _clock_strip(img: np.ndarray, uy: float) -> np.ndarray:
+    """Dai anh xam chua dong ho, thu ve man hinh rong 400; cot 0 = x 150."""
+    h, w = img.shape[:2]
+    y = _panel_y(img, uy)
+    part = img[max(0, round(y(-.273) * h)):round(y(-.244) * h), round(.375 * w):round(.65 * w)]
+    if part.size == 0:
+        return np.zeros((24, 110), np.uint8)
+    gray = cv2.cvtColor(part, cv2.COLOR_BGR2GRAY)
+    return gray if w == 400 else cv2.resize(gray, (110, max(1, round(gray.shape[0] * 400 / w))), interpolation=cv2.INTER_AREA)
+
+
+def _match_clock(strip: np.ndarray) -> Optional[int]:
+    """So mau tung chu so cua dong ho MM:SS / HH:MM:SS. Mot chu so khong chac thi coi nhu khong doc duoc."""
+    if not _CLOCK_DIGITS:
+        sheet = cv2.imread(os.path.join(_HERE, "patterns", "CityExpansion", "clock_digits.png"), cv2.IMREAD_GRAYSCALE)
+        if sheet is None:
+            raise FileNotFoundError("patterns/CityExpansion/clock_digits.png")
+        _CLOCK_DIGITS.extend(np.vsplit(d, 2) for d in np.hsplit(sheet, 10))
+    ink = strip.max(axis=0) > 130
+    if ink[62:].any():                                    # dai hon HH:MM:SS (co ngay): de OCR doc
+        return None
+    full = bool(ink[46:].any())
+    if not all(ink[c - 1:c + 2].any() for c in _CLOCK_COLONS[:2 if full else 1]):
+        return None
+    value = []
+    for x in _CLOCK_CELLS[:6 if full else 4]:
+        cell = strip[:, x - 1:x + 8]
+        scores = [max(float(cv2.matchTemplate(cell, t, cv2.TM_CCOEFF_NORMED).max()) for t in pair)
+                  for pair in _CLOCK_DIGITS]
+        first, second = sorted(scores)[:-3:-1]
+        if first < .80 or first - second < .05:
+            return None
+        value.append(scores.index(first))
+    parts = [value[i] * 10 + value[i + 1] for i in range(0, len(value), 2)]
+    if any(p > 59 for p in parts[1:]):
+        return None
+    return parts[0] * 3600 + parts[1] * 60 + parts[2] if full else parts[0] * 60 + parts[1]
+
+
 def _read_clock(img: np.ndarray, uy: float) -> Optional[int]:
     """Dong ho H:MM:SS. OCR hay bo sot ca chuoi dai nhung doc duoc chuoi ngan, nen doc 'HH:MM' va
     'MM:SS' rieng roi doi chieu phan phut; hai nua khong khop thi coi nhu khong doc duoc."""
     h, w = img.shape[:2]
-    part = img[int((uy - .272) * h):int((uy - .245) * h), int(.375 * w):int(.625 * w)]
+    y = _panel_y(img, uy)
+    part = img[int(y(-.272) * h):int(y(-.245) * h), int(.375 * w):int(.625 * w)]
     if part.size == 0:
         return None
     big = cv2.resize(cv2.cvtColor(part, cv2.COLOR_BGR2GRAY), None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
@@ -604,34 +657,39 @@ def read_speedup(img: np.ndarray, text: ScreenText) -> SpeedupView:
         return SpeedupView(None, None, [], None)
     uy = use.center[1] / h
 
-    free = _plain_button(img, "mien phi", (.70, uy - .275, .96, uy - .23))
+    y = _panel_y(img, uy)
 
-    # Moc mien phi ("Mien phi: 6 Phut") va thoi gian can tang toc o dong duoi cung.
+    free = _plain_button(img, "mien phi", (.70, y(-.275), .96, y(-.23)))
+
+    # Doc thang dong ho; khong chac moi dung OCR: moc mien phi ("Mien phi: 6 Phut") + thoi gian o dong duoi cung.
+    strip = _clock_strip(img, uy)
+    remaining: Optional[int] = _match_clock(strip)
+    ink = strip.max(axis=0) > 130
+    least = 86400 if ink[62:].any() else 3600 if ink[46:].any() else 0      # OCR hay bo mat phan gio: 08:05:48 -> 05:48
     threshold = 0
     m = re.search(r":\s*(\d{1,2})\s*Ph", " ".join(
-        t for t, _ in read_text(img, (.10, uy - .10, .90, uy - .06), 4).line_texts()))
+        t for t, _ in read_text(img, (.10, y(-.10), .90, y(-.06)), 4).line_texts()))
     if m:
         threshold = int(m.group(1)) * 60
-    remaining: Optional[int] = None
-    for scale in (4, 3, 5):
+    for scale in (4, 3, 5) if remaining is None else ():
         need = next((d for d in (parse_duration(t) for t, _ in read_text(
-            img, (.18, uy + .035, .70, uy + .07), scale).line_texts()) if d is not None), None)
-        if need is not None and threshold:
+            img, (.18, y(.035), .70, y(.07)), scale).line_texts()) if d is not None), None)
+        if need is not None and threshold and need + threshold >= least:
             remaining = need + threshold
             break
         direct = next((d for d in (parse_duration(t) for t, _ in read_text(
-            img, (.36, uy - .275, .66, uy - .24), scale).line_texts()) if d is not None), None)
-        if direct is not None:
+            img, (.36, y(-.275), .66, y(-.24)), scale).line_texts()) if d is not None), None)
+        if direct is not None and direct >= least:
             remaining = direct
             break
-    if remaining is None:              # dong ho dang H:MM:SS hay bi OCR bo sot: doc tung nua
+    if remaining is None and least < 86400:              # dong ho dang H:MM:SS hay bi OCR bo sot: doc tung nua
         remaining = _read_clock(img, uy)
 
     tiles: List[SpeedupTile] = []
     labels: List[tuple] = []
     for scale in (4, 6, 3):            # so khong hop le (vd "6 min") la doc sai: thu co chu khac
         lines = [(_tile_label(t), box) for t, box in
-                 read_text(img, (.04, uy - .225, .96, uy - .165), scale).line_texts()]
+                 read_text(img, (.04, y(-.225), .96, y(-.165)), scale).line_texts()]
         labels = labels or lines
         if all(num and int(num.group(1)) in _TILE_SIZES[unit] for (num, unit), _ in lines if unit):
             labels = lines or labels

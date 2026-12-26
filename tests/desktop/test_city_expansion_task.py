@@ -123,6 +123,31 @@ def play(states, start, **cfg):
     return game, task, task.run()
 
 
+CLOCKS = {"speed_24m": 1429, "speed_34m": 2039, "speed_3h34": 12841, "speed_5h37": 20263,
+          "speed_5h44": 20653, "speed_5m_glow": 17058, "speed_9m": 585, "speed_free": 269}
+
+
+@pytest.mark.parametrize("name", sorted(CLOCKS))
+def test_clock_is_read_on_the_farm_phones_too(name):
+    """May farm cho anh 400x822: bang tang toc nam cao hon 31 diem anh, khoang cach ben trong giu nguyen."""
+    s10 = frame(name)
+    farm = cv2.copyMakeBorder(s10[31:], 0, 9, 0, 0, cv2.BORDER_REPLICATE)
+    assert farm.shape[0] == 822
+    for img in (s10, farm):
+        view = ce.read_speedup(img, read_text(img))
+        assert view.remaining_s == CLOCKS[name]
+        assert ce._match_clock(ce._clock_strip(img, view.use[1] / img.shape[0])) == CLOCKS[name]
+
+
+def test_long_clock_never_loses_its_hours(monkeypatch):
+    """OCR tung doc 08:05:48 thanh 05:48: dong ho dai hon mot gio thi khong nhan so duoi mot gio."""
+    img = frame("speed_5h44")
+    text = read_text(img)
+    monkeypatch.setattr(ce, "_match_clock", lambda strip: None)
+    monkeypatch.setattr(ce, "parse_duration", lambda t: 44 * 60 + 13)
+    assert ce.read_speedup(img, text).remaining_s in (None, 20653)
+
+
 def test_uses_speedups_like_the_player_then_stops_and_keeps_the_rest():
     game, task, result = play(SPEEDUP_STATES, "busy_city")
     assert result == R.OUT_OF_SPEEDUPS, game.log
