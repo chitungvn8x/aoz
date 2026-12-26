@@ -364,12 +364,15 @@ class ProfileRunner(QObject):
             # Execution Arming check (Design A):
             if self.engine and hasattr(self.engine, "is_armed") and not self.engine.is_armed(self.profile_id):
                 # When DISARMED: do not pop or dispatch tasks automatically
+                self._ahead_confirmed = self._ahead_seen = self._ahead_tried = None   # the user may change account
+                self._verified_account_id = self._name_read = None
                 self._wait_for_work(timeout=1.0)
                 continue
 
             # Check for due scripts
             due_item = self.scheduler.pop_due_script(self.profile_id)
             if not due_item:
+                self._log_in_ahead(profile)
                 self._publish_schedule_status(profile)
                 # Interruptible wait up to 1.0s
                 self._wait_for_work(timeout=1.0)
@@ -393,6 +396,7 @@ class ProfileRunner(QObject):
             self._emit("status_changed", self.profile_id, "RUNNING")
             completed = False
             self._cycle_deferred = False
+            self._ahead_seen = self._ahead_tried = None
             try:
                 completed = self._execute_script_pipeline(profile, due_item.account_id, due_item.script_id, due_item.priority_index)
             except Exception as exc:
@@ -573,6 +577,7 @@ class ProfileRunner(QObject):
         _switch_retryable then tells whether trying again can help.
         """
         self._switch_retryable = False
+        self._name_read = None
         current_active = getattr(self, "_current_account_id", None) or profile.last_known_account_id
         if not current_active:
             try:
@@ -590,7 +595,7 @@ class ProfileRunner(QObject):
         identity_result = self._verify_in_game_account_identity(profile, target_account_id)
         if identity_result == IDENTITY_MATCH:
             self._clear_verified_account_block(profile)
-            self._verified_account_id = target_account_id
+            self._verified_account_id = self._name_read = target_account_id
             self._current_account_id = target_account_id
             profile.last_known_account_id = target_account_id
             if self.profile_service:
@@ -705,6 +710,7 @@ class ProfileRunner(QObject):
         self._clear_verified_account_block(profile)
         self._current_account_id = target_account_id
         self._verified_account_id = target_account_id
+        self._name_read = target_account_id if post_identity == IDENTITY_MATCH else None
         profile.last_known_account_id = target_account_id
         self.profile_service.update_profile(profile)
         if profile.status == "BLOCKED":
@@ -773,7 +779,7 @@ class ProfileRunner(QObject):
         self._emit("log_emitted", "WARNING", "GAME", f"{what}.")
         shown = ("_current_task_key", "_current_task_name")
         saved = {name: getattr(self, name, None) for name in shown}
-        self._verified_account_id = None
+        self._verified_account_id = self._name_read = None
         ok, problem = False, "không vào được tài khoản."
         try:
             if front == "android" or not closed:   # Android's "app has stopped" box or stuck: the process is alive
@@ -861,6 +867,7 @@ class ProfileRunner(QObject):
 
     def _ensure_account(self, profile: Profile, account_id: str, script_id: str, priority_index: int) -> bool:
         """Log into the account of the script. False = the script waits for a later try, or the profile is blocked."""
+        confirmed, self._ahead_confirmed = self._ahead_confirmed == account_id, None
         retry = self._switch_retry.get(account_id)
         if retry and retry["at"] > time.time() and priority_index >= 0:
             self._postpone_script(account_id, script_id, priority_index, retry["at"])
@@ -869,7 +876,13 @@ class ProfileRunner(QObject):
             if retry and retry["rounds"]:
                 self._restart_game_for_login()
             else:
-                self._reopen_game_if_closed(profile, account_id, switch=False)
+                reopened = self._reopen_game_if_closed(profile, account_id, switch=False)
+                if (confirmed and not reopened and not self._game_problem and profile.status != "BLOCKED"
+                        and not self._stop_event.is_set()):
+                    self._switch_retry.pop(account_id, None)
+                    self._emit("log_emitted", "INFO", "ACCOUNT",
+                               "Đã xác nhận đúng tài khoản trước khi ngủ, không kiểm tra lại tên thành phố.")
+                    return True
         except InterruptedError:
             return False
         except Exception as exc:
@@ -912,6 +925,78 @@ class ProfileRunner(QObject):
                    f"Profile '{profile.name}' stopped execution for account '{account_id}' due to account switch failure.")
         self._mark_profile_blocked(profile, reason, error_code="ERR_ACCOUNT_SWITCH_FAILED")
         return False
+
+    _ahead_seen = None                       # head of the queue at the last look
+    _ahead_tried = None                      # account of the last early login; tried once per wait
+    _name_read = None                        # account whose city name was really read at the last login check
+    _ahead_confirmed = None                  # that account while the phone sleeps: not read again on waking
+
+    def _log_in_ahead(self, profile: Profile) -> None:
+        """Nothing is due: log into the account that runs next, so it starts at once and the user sees who is next.
+
+        Never blocks the phone. A failed early login is left to _ensure_account at the due time.
+        """
+        try:
+            head = self.scheduler.peek_next_script(self.profile_id)
+            seen = head and (head.account_id, head.script_id, head.due_timestamp)
+            if not head or seen == self._ahead_seen or profile.status == "BLOCKED" or self._stop_event.is_set():
+                return
+            self._ahead_seen = seen
+            item = self.scheduler.peek_next_account(
+                self.profile_id, lambda it: self.script_service.is_script_assigned_enabled(
+                    self.profile_id, it.account_id, it.script_id))
+            if not item or item.due_timestamp <= time.time() or item.account_id == self._ahead_tried:
+                return
+            account_id = item.account_id
+            self._ahead_tried = account_id
+            acc = self.profile_service.storage.get_account(account_id)
+            if not acc:
+                return
+            label = (f"Lượt kế tiếp: '{acc.account_name}' lúc "
+                     f"{time.strftime('%H:%M:%S', time.localtime(item.due_timestamp))}")
+            if account_id == self._verified_account_id:
+                self._ahead_confirmed = self._name_read
+                self._emit("log_emitted", "INFO", "SCHEDULER", f"{label}, đang ở sẵn tài khoản này.")
+                return
+            # Not created or never played: logging in would start the opening battles.
+            if (getattr(acc, "creation_state", "") in ("PENDING", "OPENING") or not getattr(acc, "resource_snapshot", None)
+                    or account_id in self._switch_retry):
+                self._emit("log_emitted", "INFO", "SCHEDULER", f"{label}, tới giờ mới đăng nhập.")
+                return
+        except Exception as exc:
+            logger.warning("Looking up the next account failed: %s", exc)
+            return
+
+        self._emit("log_emitted", "INFO", "SCHEDULER", f"{label}. Đăng nhập sẵn trước khi ngủ.")
+        profile.status = "RUNNING"
+        self.profile_service.update_profile(profile)
+        self._emit("status_changed", self.profile_id, "RUNNING")
+        shown = ("_is_starting_up", "_current_task_key", "_current_task_name", "_task_status")
+        saved = {name: getattr(self, name, None) for name in shown}
+        self._is_starting_up = True          # the dashboard shows the phone as busy
+        self._current_task_name, self._task_status = "Đăng nhập sẵn tài khoản kế tiếp", "RUNNING"
+        ok, self._ahead_confirmed = False, None
+        try:
+            with self._resource_control_lock:
+                self._reopen_game_if_closed(profile, account_id, switch=False)
+                if not self._game_problem and not self._stop_event.is_set():
+                    ok = self._switch_to_account_if_needed(profile, account_id)
+        except InterruptedError:             # stopped by the user
+            pass
+        except Exception as exc:
+            logger.warning("Early login failed: %s", exc)
+        finally:
+            for name, value in saved.items():
+                setattr(self, name, value)
+            self._game_problem = ""
+        if self._stop_event.is_set():
+            return
+        if ok:
+            self._ahead_confirmed = self._name_read
+            self._emit("log_emitted", "INFO", "SCHEDULER", f"{label}, đã đăng nhập sẵn.")
+        else:
+            self._verified_account_id = None
+            self._emit("log_emitted", "WARNING", "SCHEDULER", f"{label}, chưa đăng nhập sẵn được. Tới giờ sẽ thử lại.")
 
     def _postpone_script(self, account_id: str, script_id: str, priority_index: int, at: float) -> None:
         """Same script again at *at*, leaving the known fleet and construction times alone."""

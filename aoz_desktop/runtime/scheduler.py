@@ -414,6 +414,23 @@ class PriorityScheduler:
             return None
         return min(items, key=lambda x: (x.due_timestamp, x.priority_index))
 
+    def peek_next_account(self, profile_id: str, is_enabled=None) -> Optional[ScheduledItem]:
+        """The item whose account pop_due_script will pick at the next due time (same rule for equal times).
+
+        *is_enabled(item)* leaves out scripts that were switched off and would be dropped anyway.
+        """
+        with self._lock:
+            items = [it for it in self._queue if it.profile_id == profile_id]
+        items = [it for it in items if is_enabled is None or is_enabled(it)]   # outside the lock: it reads storage
+        if not items:
+            return None
+        first = min(it.due_timestamp for it in items)
+        items = [it for it in items if it.due_timestamp == first]
+        active = self._active_accounts.get(profile_id)
+        return min(items, key=lambda it: (it.priority_index >= 0, it.account_id != active,
+                                          self._account_order.get((profile_id, it.account_id), 0),
+                                          it.priority_index, it.script_id))
+
     @saved
     def has_queued_item(self, profile_id: str, account_id: str, script_id: str) -> bool:
         """Check if a specific (profile_id, account_id, script_id) is currently queued."""
