@@ -1483,6 +1483,9 @@ class EntryRecovery:
             return False
         if screenshot.shape[0] < 600 or not 390 <= screenshot.shape[1] <= 410:
             return False
+        # TODO (phone 02, 2026-12-26 11:35): an offer popup with a red button "Từ chối tàn nhẫn" is not recognised and
+        # ignores ESC. Once a real picture of it exists: recognise it here and tap only that red button.
+        # Until then the runner restarts the game once for the step (_restart_stuck_game).
         try:
             import city_expansion_task as expansion
             close = expansion.find_offer_close(screenshot)

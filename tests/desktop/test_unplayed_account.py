@@ -108,6 +108,23 @@ def test_account_that_ran_before_is_checked_only_after_a_failed_login(farm, open
     assert opening.played == [] and opening.shown == [True]
 
 
+def test_account_with_a_city_gets_a_restart_before_the_opening_is_believed(farm, opening):  # noqa: F811
+    """Phone 03, 2026-12-26: 'Apple' had played for weeks, its login step stopped on a screen with a battle ring."""
+    ran_before(farm, True)
+    farm.answers[:] = [False, True]
+    opening.shown[:] = [True, True]
+    assert farm.run() is True
+    assert opening.played == [] and farm.runner._startup_orchestrator.restart_game.call_count == 1
+
+
+def test_account_with_a_city_still_in_the_opening_after_the_restart(farm, opening):  # noqa: F811
+    ran_before(farm, True)
+    farm.answers[:] = [False, False, True]
+    opening.shown[:] = [True]
+    assert farm.run() is True
+    assert len(opening.played) == 1
+
+
 def test_ordinary_failed_login_is_retried_as_before(farm, opening):  # noqa: F811
     ran_before(farm, True)
     farm.answers[:] = [False, True]

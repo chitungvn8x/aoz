@@ -289,7 +289,7 @@ def test_later_try_restarts_the_game_and_success_forgets_the_failures(farm):
     farm.run()
     farm.runner._switch_retry[farm.one.id]["at"] = 0
     assert farm.run() is True
-    assert farm.runner._startup_orchestrator.restart_game.call_count == 1
+    assert farm.runner._startup_orchestrator.restart_game.call_count == 2      # second and third login
     assert farm.runner._switch_retry == {}
 
 

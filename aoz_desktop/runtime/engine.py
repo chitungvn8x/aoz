@@ -722,18 +722,29 @@ class ProfileRunner(QObject):
     GAME_REOPENS_PER_HOUR = 3
     _safe_skip_reason = ""                   # why the last return to the city ended
     _game_problem = ""                       # why the game could not be reopened, for the block message
+    _step_restarted = False                  # the current step already had its one restart of a stuck game
     # Failed account switch: tried again at once, then twice more after these pauses, then blocked.
     SWITCH_ROUNDS = 3
     SWITCH_RETRY_S = 300.0
     _switch_retryable = False
 
     def _restart_stuck_game(self, profile: Profile, account_id: str, reason: str) -> bool:
-        """The game runs but no way back to the city was found: restart it before giving the phone up.
+        """The current step cannot go on: restart the game, once per step, before giving the phone up.
 
-        Protected screens (login, purchase) are left alone. Limited together with the reopens of a closed game.
+        User decision 2026-12-26: the phone is blocked only when the same step is stuck again after that restart.
         """
-        if reason != "MAX_STEPS_EXCEEDED" or not callable(getattr(self._device_adapter, "game_closed", None)):
+        if (self._stop_event.is_set() or str(reason) == "USER_STOP_REQUESTED"
+                or not callable(getattr(self._device_adapter, "game_closed", None))):
             return False
+        if self._game_problem:               # it was closed and could not be reopened just now
+            return False
+        if self._step_restarted:
+            self._game_problem = "Đã khởi động lại game 1 lần mà vẫn không qua được bước này."
+            return False
+        self._step_restarted = True
+        self._emit("log_emitted", "WARNING", "GAME",
+                   f"Bước '{self._current_task_name or self._current_task_key}' bị kẹt ({reason}). "
+                   "Khởi động lại game 1 lần rồi làm lại bước này.")
         return self._reopen_game_if_closed(profile, account_id, stuck=True)
 
     def _reopen_game_if_closed(self, profile: Profile, account_id: str, switch: bool = True,
@@ -750,15 +761,16 @@ class ProfileRunner(QObject):
         if not (closed or stuck) or self._stop_event.is_set():
             return False
         what = f"Game đã bị tắt (đang hiện {front})" if closed else "Game kẹt ở màn hình bot không thoát ra được"
-        now = time.time()
-        self._game_reopens = [t for t in self._game_reopens if now - t < 3600]
-        if len(self._game_reopens) >= self.GAME_REOPENS_PER_HOUR:
-            self._game_problem = f"Game bị tắt hoặc kẹt liên tục, đã mở lại {len(self._game_reopens)} lần trong 1 giờ."
-            self._emit("log_emitted", "ERROR", "GAME", f"{what}. {self._game_problem} Không mở nữa.")
-            return False
-        self._game_reopens.append(now)
-        self._emit("log_emitted", "WARNING", "GAME",
-                   f"{what}. Mở lại, lần {len(self._game_reopens)}/{self.GAME_REOPENS_PER_HOUR} trong 1 giờ.")
+        if closed:                           # a stuck game is limited by its step instead
+            now = time.time()
+            self._game_reopens = [t for t in self._game_reopens if now - t < 3600]
+            if len(self._game_reopens) >= self.GAME_REOPENS_PER_HOUR:
+                self._game_problem = f"Game bị tắt liên tục, đã mở lại {len(self._game_reopens)} lần trong 1 giờ."
+                self._emit("log_emitted", "ERROR", "GAME", f"{what}. {self._game_problem} Không mở nữa.")
+                return False
+            self._game_reopens.append(now)
+            what += f". Mở lại, lần {len(self._game_reopens)}/{self.GAME_REOPENS_PER_HOUR} trong 1 giờ"
+        self._emit("log_emitted", "WARNING", "GAME", f"{what}.")
         shown = ("_current_task_key", "_current_task_name")
         saved = {name: getattr(self, name, None) for name in shown}
         self._verified_account_id = None
@@ -817,8 +829,14 @@ class ProfileRunner(QObject):
             logger.warning("Opening check failed: %s", exc)
             return False
 
+    def _restart_game_for_login(self) -> None:
+        self._emit("log_emitted", "WARNING", "ACCOUNT", "Khởi động lại game trước khi thử đổi tài khoản lần nữa.")
+        self._startup_orchestrator.restart_game(
+            self._device_adapter, serial=getattr(self._device_adapter, "serial", None))
+        self._startup_orchestrator.wait_for_game_screen_ready(self._device_adapter)
+
     def _log_in_and_play_opening(self, profile: Profile, account_id: str, script_id: str,
-                                 priority_index: int) -> Optional[bool]:
+                                 priority_index: int, first_try: bool = False) -> Optional[bool]:
         """Log in. A character registered elsewhere and never played lands in the opening battles, where no menu
         exists: play them like for an account created here. None: the opening paused or blocked this script."""
         storage = getattr(self.profile_service, "storage", None)
@@ -827,7 +845,11 @@ class ProfileRunner(QObject):
         if not (never_ran and self._opening_shown(dialog_counts=False)):
             if self._switch_to_account_if_needed(profile, account_id):
                 return True
-            if not acc or not self._switch_retryable or not self._opening_shown(dialog_counts=True, tries=4):
+            if not acc or not self._switch_retryable:
+                return False
+            if first_try and not never_ran:      # it has a city: more likely a stuck screen than the opening
+                return False
+            if not self._opening_shown(dialog_counts=True, tries=4):
                 return False
         self._emit("log_emitted", "INFO", "CREATE",
                    f"'{acc.account_name}' chưa chơi phần mở đầu. Bot chơi phần này trước rồi mới chạy kịch bản.")
@@ -845,10 +867,7 @@ class ProfileRunner(QObject):
             return False
         try:
             if retry and retry["rounds"]:
-                self._emit("log_emitted", "WARNING", "ACCOUNT", "Khởi động lại game trước khi thử đổi tài khoản lần nữa.")
-                self._startup_orchestrator.restart_game(
-                    self._device_adapter, serial=getattr(self._device_adapter, "serial", None))
-                self._startup_orchestrator.wait_for_game_screen_ready(self._device_adapter)
+                self._restart_game_for_login()
             else:
                 self._reopen_game_if_closed(profile, account_id, switch=False)
         except InterruptedError:
@@ -856,10 +875,17 @@ class ProfileRunner(QObject):
         except Exception as exc:
             logger.warning("Game restart before the account switch failed: %s", exc)
 
-        ok = self._log_in_and_play_opening(profile, account_id, script_id, priority_index)
+        ok = self._log_in_and_play_opening(profile, account_id, script_id, priority_index, first_try=not retry)
         if ok is False and self._switch_retryable and not retry and not self._stop_event.wait(3.0):
             self._emit("log_emitted", "WARNING", "ACCOUNT", "Đổi tài khoản chưa được, thử lại ngay một lần.")
-            self._reopen_game_if_closed(profile, account_id, switch=False)
+            try:
+                self._restart_game_for_login()
+            except InterruptedError:
+                return False
+            except Exception as exc:
+                logger.warning("Game restart before the account switch failed: %s", exc)
+            if self._stop_event.is_set():
+                return False
             ok = self._log_in_and_play_opening(profile, account_id, script_id, priority_index)
         if ok is None:
             return False
@@ -968,7 +994,8 @@ class ProfileRunner(QObject):
             profile_id=self.profile_id, account_id=account_id, script_id=script_id,
             priority_index=max(0, priority_index), next_wake_at=next_wake_at)
 
-    def _create_account(self, profile: Profile, acc, state: str, script_id: str, priority_index: int, guard) -> bool:
+    def _create_account(self, profile: Profile, acc, state: str, script_id: str, priority_index: int, guard,
+                        restarted: bool = False) -> bool:
         account_id, storage = acc.id, self.profile_service.storage
         if self._device_adapter is None and self.device_adapter_factory:
             self._device_adapter = self.device_adapter_factory(profile)
@@ -1015,6 +1042,21 @@ class ProfileRunner(QObject):
             self._defer_cycle(account_id, script_id, priority_index, res.next_wake_at)
             return False
         if res.result_type != "CANCELLED":
+            # Only once registered: before that a restart could open yet another guest character.
+            saved = storage.get_account(account_id)
+            if (res.result_type == "STUCK" and not restarted and not self._stop_event.is_set()
+                    and OPENING in (state, getattr(saved, "creation_state", ""))):
+                self._emit("log_emitted", "WARNING", "GAME",
+                           f"Phần mở đầu của '{acc.account_name}' bị kẹt ({res.summary}). Khởi động lại game 1 lần rồi làm tiếp.")
+                try:
+                    self._startup_orchestrator.restart_game(
+                        self._device_adapter, serial=getattr(self._device_adapter, "serial", None))
+                    self._startup_orchestrator.wait_for_game_screen_ready(self._device_adapter)
+                except Exception as exc:
+                    logger.warning("Game restart during the opening failed: %s", exc)
+                if self._stop_event.is_set():
+                    return False
+                return self._create_account(profile, acc, OPENING, script_id, priority_index, guard, restarted=True)
             self._mark_profile_blocked(
                 profile, f"Tạo tài khoản '{acc.account_name}' dừng: {res.summary}", error_code=res.error_code)
         return False
@@ -1466,6 +1508,7 @@ class ProfileRunner(QObject):
         watched = getattr(device, "watch_game", False) is True
         if watched:
             device.watch_game = False
+        outer, self._step_restarted = self._step_restarted, False
         try:
             with timing.timed("task", profile=self.profile_id, account=account_id, task=task_key) as t_extra:
                 result = self._execute_single_task_with_recovery_impl(
@@ -1474,6 +1517,7 @@ class ProfileRunner(QObject):
                 t_extra["result"] = self._task_status
                 return result
         finally:
+            self._step_restarted = outer
             if watched:
                 device.watch_game = True
 
@@ -1530,6 +1574,7 @@ class ProfileRunner(QObject):
         from aoz_desktop.bridge.aoz_bridge import TASK_TITLE_MAP
         self._current_task_name = TASK_TITLE_MAP.get(task_key, task_key)
         city_key = self.script_service.registry.normalize_key(task_key)
+        stuck_result = False                 # the task itself reported that it could not reach its first screen
         if city_key == "city_development_task" and self._development_has_nothing_new(account_id, script_id, profile):
             reason = "Bỏ qua: Chủ thành chưa lên cấp và chưa có khu đất mới từ lần xây dựng trước"
             self._task_status = "SKIPPED"
@@ -1639,7 +1684,9 @@ class ProfileRunner(QObject):
                     if ensured_ok and ensured_st == target_entry:
                         rec_ok = True
                         actual_entry_st = ensured_st
-                if (not rec_ok or actual_entry_st != target_entry) and self._reopen_game_if_closed(profile, account_id):
+                if (not rec_ok or actual_entry_st != target_entry) and (
+                        self._reopen_game_if_closed(profile, account_id)
+                        or self._restart_stuck_game(profile, account_id, rec_reason)):
                     rec_ok, actual_entry_st, rec_reason = recovery.safe_return_to_target(
                         target_state=target_entry,
                         navigation_context={"task_key": task_key, "phase": "ENTRY"},
@@ -1704,6 +1751,7 @@ class ProfileRunner(QObject):
             skipped = "SKIPPED" in result_type or status_str == "SKIPPED"
             safety_codes = {"SAFETY_VIOLATION", "BLOCKED", "UNSAFE_ENTRY", "ENTRY_RECOVERY_FAILED"}
             if result_type in safety_codes or status_str == "BLOCKED" or error_code_str in safety_codes:
+                stuck_result = bool({result_type, error_code_str} & {"UNSAFE_ENTRY", "ENTRY_RECOVERY_FAILED"})
                 raise RuntimeError(f"Safety violation: {getattr(res, 'summary', '') or error_code_str or result_type}")
 
             if skipped:
@@ -1738,6 +1786,14 @@ class ProfileRunner(QObject):
                         max_steps=8,
                         stop_event=self._stop_event
                     )
+                    if (not rec_ok or actual_retry_st != target_entry) and self._restart_stuck_game(
+                            profile, account_id, rec_reason):
+                        rec_ok, actual_retry_st, rec_reason = recovery.safe_return_to_target(
+                            target_state=target_entry,
+                            navigation_context={"task_key": task_key, "phase": "ENTRY"},
+                            max_steps=4,
+                            stop_event=self._stop_event
+                        )
                     if not rec_ok or actual_retry_st != target_entry:
                         self._emit("log_emitted", "WARNING", "BOUNDARY",
                                    f"Could not restore ENTRY for Retry 1 ({rec_reason}). Skipping blind retry.")
@@ -1770,6 +1826,7 @@ class ProfileRunner(QObject):
                 error_code_str = str(getattr(res, "error_code", "") or "").upper()
                 skipped = "SKIPPED" in result_type or status_str == "SKIPPED"
                 if result_type in safety_codes or status_str == "BLOCKED" or error_code_str in safety_codes:
+                    stuck_result = bool({result_type, error_code_str} & {"UNSAFE_ENTRY", "ENTRY_RECOVERY_FAILED"})
                     raise RuntimeError(f"Safety violation: {getattr(res, 'summary', '') or error_code_str or result_type}")
 
             if self._stop_event.is_set():
@@ -1935,6 +1992,16 @@ class ProfileRunner(QObject):
             return bool(res.success or skipped)
         except Exception as e:
             logger.exception("Error executing single task %s: %s", task_key, e)
+            if self._stop_event.is_set():
+                self._task_status = "CANCELLED"
+                self._emit("task_finished", self.profile_id, account_id, task_key, False)
+                self._current_task_key = None
+                return False
+            # A refused tap (purchase and the like) is never tried again.
+            if (not str(e).startswith("Safety violation") or stuck_result) and profile.status != "BLOCKED" \
+                    and self._restart_stuck_game(profile, account_id, str(e)):
+                return self._execute_single_task_with_recovery_impl(
+                    profile, account_id, script_id, priority_index, task_key)
             # Unexpected dispatch/adapter exceptions cannot establish a safe ENTRY.
             self._mark_profile_blocked(
                 profile,
