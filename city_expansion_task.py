@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import cv2
 import numpy as np
 
+from rating_popup import find_rating_refuse
 from roi_adapter import ReferenceFrame
 from screen_text import Hit, ScreenText, fold, parse_duration, read_text
 
@@ -930,6 +931,10 @@ class CityExpansionTask:
     # -- xu ly tung man hinh -------------------------------------------------
     def _on_unknown(self, img, text) -> None:
         """Dang danh, dang tai hoac hoat canh: chi cho, khong bam gi."""
+        refuse = find_rating_refuse(img)
+        if refuse:                          # thanh pho dat Lv.10: ESC khong dong duoc bang moi danh gia game
+            self._tap(refuse, "Tu choi danh gia game")
+            return
         now = time.time()
         if self._battle_since is None:
             self._battle_since = now

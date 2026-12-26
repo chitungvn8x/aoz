@@ -30,6 +30,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from rating_popup import find_rating_refuse
 from recruit_screens import find_recruit_confirm
 
 
@@ -530,6 +531,8 @@ class EntryRecovery:
             # accepting target_state (in case a modal overlays MAIN_CITY/WORLD_MAP).
             # An exit confirmation is never dismissed with another ESC.
             if self.handle_exit_game_modal(screen):
+                continue
+            if self.handle_rating_popup(screen):
                 continue
             if self.handle_event_takeover_banner(screen):
                 continue
@@ -1473,6 +1476,16 @@ class EntryRecovery:
         self.sleep_fn(1.5)
         return True
 
+    def handle_rating_popup(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Refuse to rate the game with the red button; ESC does not work on this popup."""
+        refuse = find_rating_refuse(screenshot)
+        if refuse is None:
+            return False
+        print(f"[EntryRecovery] 'Rate this game' popup -> tapping the red refuse button at {refuse}")
+        self.click(*refuse)
+        self.sleep_fn(1.5)
+        return True
+
     def handle_paid_offer(self, screenshot: Optional[np.ndarray]) -> bool:
         """Close a full-screen real-money offer by its X; ESC does not work on it.
 
@@ -1483,9 +1496,6 @@ class EntryRecovery:
             return False
         if screenshot.shape[0] < 600 or not 390 <= screenshot.shape[1] <= 410:
             return False
-        # TODO (phone 02, 2026-12-26 11:35): an offer popup with a red button "Từ chối tàn nhẫn" is not recognised and
-        # ignores ESC. Once a real picture of it exists: recognise it here and tap only that red button.
-        # Until then the runner restarts the game once for the step (_restart_stuck_game).
         try:
             import city_expansion_task as expansion
             close = expansion.find_offer_close(screenshot)
@@ -1647,7 +1657,7 @@ class EntryRecovery:
                 self.sleep_fn(1.2)
                 continue
 
-            if self.handle_paid_offer(screenshot):
+            if self.handle_rating_popup(screenshot) or self.handle_paid_offer(screenshot):
                 self._reset_occurrence()
                 unknown_overlay_consecutive_count = 0
                 continue
@@ -1857,7 +1867,7 @@ class EntryRecovery:
                 self.sleep_fn(1.2)
                 continue
 
-            if self.handle_paid_offer(screenshot):
+            if self.handle_rating_popup(screenshot) or self.handle_paid_offer(screenshot):
                 continue
 
             # Priority 1c: Check for full-screen Event Takeover Banner
