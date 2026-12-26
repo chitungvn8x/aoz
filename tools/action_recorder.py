@@ -5,7 +5,7 @@ No chay song song:
   * luong video H.264 tu `screenrecord` -> ffmpeg giai ma tren PC -> ring buffer
     khung hinh (~30 fps; screencap PNG qua USB mat ~2 s/anh nen khong dung duoc)
   * luong doc cam ung (getevent -lt) -> gom thanh cu chi tap / long_press / swipe / multi_touch
-    (chi bat duoc khi cham TRUC TIEP len dien thoai)
+    (chi bat duoc khi cham TRUC TIEP len dien thoai; Note10+ khong cho doc -> choi bang chuot qua ATS)
   * doc log JSONL cua Android Touch Sync (~/.android_touch_sync/input_events.jsonl) ->
     click chuot tren PC (ATS gui `input tap/swipe/keyevent` nen getevent khong thay)
   * keyframes/: tu luu anh moi khi man hinh doi ro ret roi dung yen
@@ -53,11 +53,14 @@ try:
 except Exception:  # pragma: no cover - tool van chay duoc khi thieu repo
     detect_viewport_insets = None
 
-DEFAULT_ADB = r"D:\xiaowei_android\tools\adb.exe"
 NORM_WIDTH = 400
 TAP_MAX_MOVE_PX = 30        # pixel man hinh; di chuyen it hon -> tap/long_press
 LONG_PRESS_MIN_S = 0.6
 STREAM_STALL_S = 6.0        # khong co khung moi lau hon muc nay -> coi nhu treo, mo lai luong
+USB_BIT_RATE = "16000000"
+# Do tren Note10+ 2026-12-24: 16 Mbps qua wifi chi con ~1.5 khung/giay va tre nhieu giay; 1.5 Mbps duoc ~20 khung/giay
+WIFI_BIT_RATE = "1500000"
+WIFI_DECODE = ["-threads", "1", "-probesize", "32768", "-analyzeduration", "0"]   # khong gom khung truoc khi giai ma
 STREAM_LIMIT_S = 180        # screenrecord tu dung sau 180 s -> tu khoi dong lai
 
 # "[  123.456] EV_ABS ABS_MT_POSITION_X 0000021c" (co the co tien to "/dev/input/eventN:")
@@ -96,8 +99,38 @@ def discover_port(adb_path: str, serial: str, ports=(5037, 5038)) -> int:
     raise SystemExit(f"Khong tim thay {serial} o trang thai 'device' tren cong {ports}")
 
 
-def find_touch_device(adb: Adb) -> Tuple[str, int, int]:
-    """Tra ve (/dev/input/eventN, max_x, max_y) cua man hinh cam ung."""
+def list_phones(adb_path: str, ports=(5037, 5038)) -> List[Tuple[int, str, str]]:
+    """[(cong adb, serial, model)] cua moi dien thoai dang ket noi (bo may ao)."""
+    found = {}
+    for port in ports:
+        try:
+            out = subprocess.run([adb_path, "-P", str(port), "devices", "-l"],
+                                 capture_output=True, timeout=10).stdout.decode(errors="ignore")
+        except subprocess.TimeoutExpired:
+            continue
+        for serial, rest in re.findall(r"^(\S+)\s+device\b(.*)$", out, re.M):
+            model = re.search(r"model:(\S+)", rest)
+            if not serial.startswith(("emulator-", "127.0.0.1:")):
+                found.setdefault(serial, (port, serial, model.group(1) if model else "?"))
+    return list(found.values())
+
+
+def choose_phone(phones: List[Tuple[int, str, str]], ask=input) -> Tuple[int, str]:
+    if not phones:
+        raise SystemExit("Khong thay dien thoai nao. Cam cap / bat wifi adb roi chay lai.")
+    if len(phones) == 1:
+        return phones[0][:2]
+    print("Dang co nhieu dien thoai:")
+    for i, (_, serial, model) in enumerate(phones, 1):
+        print(f"  {i}. {model}  {serial}")
+    while True:
+        answer = ask("Ghi tren may so may? ").strip()
+        if answer.isdigit() and 1 <= int(answer) <= len(phones):
+            return phones[int(answer) - 1][:2]
+
+
+def find_touch_device(adb: Adb) -> Optional[Tuple[str, int, int]]:
+    """(/dev/input/eventN, max_x, max_y) cua man hinh cam ung; None neu may giau no (Note10+)."""
     text = adb.shell_text("getevent -pl")
     found = []
     cur_dev, max_x, max_y = None, None, None
@@ -114,9 +147,7 @@ def find_touch_device(adb: Adb) -> Tuple[str, int, int]:
         my = re.search(r"ABS_MT_POSITION_Y\s*:.*max (\d+)", line)
         if my:
             max_y = int(my.group(1))
-    if not found:
-        raise RuntimeError("Khong tim thay thiet bi cam ung (ABS_MT_POSITION_X) trong getevent -pl")
-    return found[0]
+    return found[0] if found else None
 
 
 # ---------------------------------------------------------------------------
@@ -187,14 +218,15 @@ class StreamGrabber(threading.Thread):
         threading.Thread(target=self._watchdog, daemon=True).start()
         seg = 0
         size = self.img_w * self.img_h * 3
+        wifi = ":" in self.adb.serial
         while not self.stop_evt.is_set():
             seg += 1
             sr = subprocess.Popen(
                 self.adb.base + ["exec-out", "screenrecord", "--output-format=h264",
-                                 "--bit-rate", "16000000", "--time-limit", str(STREAM_LIMIT_S), "-"],
+                                 "--bit-rate", WIFI_BIT_RATE if wifi else USB_BIT_RATE, "--time-limit", str(STREAM_LIMIT_S), "-"],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             ff = subprocess.Popen(
-                [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "h264", "-i", "pipe:0",
+                [self.ffmpeg, "-hide_banner", "-loglevel", "error", *(WIFI_DECODE if wifi else []), "-f", "h264", "-i", "pipe:0",
                  "-fps_mode", "passthrough", "-vf", f"scale={self.img_w}:{self.img_h}",
                  "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -341,9 +373,9 @@ class AtsLogReader(threading.Thread):
     Goi on_action(kind, pts_screen, t_down, t_up, extra) voi toa do pixel man hinh.
     """
 
-    def __init__(self, path: str, serial: str, screen_w: int, screen_h: int, on_action):
+    def __init__(self, path: str, serials, screen_w: int, screen_h: int, on_action):
         super().__init__(daemon=True)
-        self.path, self.serial = path, serial
+        self.path, self.serials = path, set(serials)     # cung mot may: dia chi wifi va so may USB
         self.screen_w, self.screen_h = screen_w, screen_h
         self.on_action = on_action
         self.stop_evt = threading.Event()
@@ -356,7 +388,7 @@ class AtsLogReader(threading.Thread):
         return x, y
 
     def handle(self, rec: dict) -> None:
-        if rec.get("serial") != self.serial:
+        if rec.get("serial") not in self.serials:
             return
         self.lines_seen += 1
         t = float(rec["t"])
@@ -487,7 +519,10 @@ class KeyframeSaver(threading.Thread):
 class Session:
     def __init__(self, args):
         self.args = args
-        port = args.port or discover_port(args.adb, args.serial)
+        if args.serial:
+            port = args.port or discover_port(args.adb, args.serial)
+        else:
+            port, args.serial = choose_phone(list_phones(args.adb, (args.port,) if args.port else (5037, 5038)))
         self.adb = Adb(args.adb, port, args.serial)
         stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         name = f"{stamp}_{args.name}" if args.name else stamp
@@ -501,13 +536,18 @@ class Session:
         self.save_threads: List[threading.Thread] = []
         self.keyframes: Optional[KeyframeSaver] = None
         self.ats: Optional[AtsLogReader] = None
+        self.touch: Optional[TouchReader] = None
         self.t0 = time.time()
 
     # ---- setup ----
     def probe(self) -> dict:
         model = self.adb.shell_text("getprop ro.product.model").strip()
         wm = self.adb.shell_text("wm size").strip()
-        dev, mx, my = find_touch_device(self.adb)
+        self.hw_serial = self.adb.shell_text("getprop ro.serialno").strip()
+        touch = find_touch_device(self.adb)
+        if touch is None and self.args.no_ats:
+            raise SystemExit("May nay khong cho doc cam ung, can click qua Android Touch Sync (bo --no-ats)")
+        dev, mx, my = touch or (None, 0, 0)
         self.touch_dev, self.touch_max = dev, (mx, my)
         png = self.adb.run("exec-out", "screencap", "-p", timeout=15).stdout
         img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
@@ -659,14 +699,18 @@ class Session:
                              "(man hinh dien thoai dang tat/khoa? hay mo man hinh roi chay lai)")
         self.keyframes = KeyframeSaver(self.grabber, os.path.join(self.out_dir, "keyframes"), self.t0)
         self.keyframes.start()
-        self.touch = TouchReader(self.adb, self.touch_dev, self.on_touch_gesture)
-        self.touch.start()
+        if self.touch_dev:
+            self.touch = TouchReader(self.adb, self.touch_dev, self.on_touch_gesture)
+            self.touch.start()
         if not self.args.no_ats:
-            self.ats = AtsLogReader(self.args.ats_log, self.args.serial, self.screen_w, self.screen_h,
+            self.ats = AtsLogReader(self.args.ats_log, {self.args.serial, self.hw_serial} - {""}, self.screen_w, self.screen_h,
                                     self.on_ats_action)
             self.ats.start()
             state = "co" if os.path.exists(self.args.ats_log) else "CHUA CO (cho ATS ghi)"
             print(f"[recorder] Doc click Android Touch Sync: {self.args.ats_log} [{state}]")
+        if not self.touch_dev:
+            print("[recorder] MAY NAY KHONG DOC DUOC CAM UNG: hay choi bang CHUOT qua Android Touch Sync, "
+                  "cham tay len may se KHONG duoc ghi.")
         print("[recorder] DANG GHI. Go ghi chu + Enter de gan cho thao tac KE TIEP; go q + Enter de dung.",
               flush=True)
         try:
@@ -686,7 +730,8 @@ class Session:
 
     def shutdown(self) -> None:
         print("[recorder] Dang dung...", flush=True)
-        self.touch.stop()
+        if self.touch:
+            self.touch.stop()
         if self.ats:
             time.sleep(0.3)
             self.ats.stop_evt.set()
@@ -710,8 +755,10 @@ class Session:
 
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description="Ghi thao tac nguoi choi AOZ (passive, khong gui input).")
-    p.add_argument("--serial", default="R58M3717TZZ", help="serial adb (mac dinh S10+ phone07)")
-    p.add_argument("--adb", default=DEFAULT_ADB)
+    p.add_argument("--serial", default="", help="serial adb (bo trong: tu nhan, hoac hoi khi co nhieu may)")
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from adb_tools import find_adb
+    p.add_argument("--adb", default=find_adb() or "adb")
     p.add_argument("--port", type=int, default=0, help="cong adb server (0 = tu do 5037/5038)")
     p.add_argument("--ffmpeg", default="", help="duong dan ffmpeg (mac dinh tim trong PATH)")
     p.add_argument("--name", default="", help="ten session, vd gather_test")
