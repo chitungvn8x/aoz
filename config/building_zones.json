@@ -113,7 +113,8 @@
         }
       ],
       "candidate_buildings": [
-        "building_recon_center"
+        "building_recon_center",
+        "building_factory"
       ],
       "calibration_status": "REVIEW_REQUIRED",
       "viewport_reference": {
@@ -187,7 +188,6 @@
         "building_oil_refinery",
         "building_steel_mill",
         "building_training_grounds",
-        "building_mineral_mine",
         "building_medic_station"
       ],
       "calibration_status": "REVIEW_REQUIRED",
@@ -230,8 +230,8 @@
         "building_oil_refinery",
         "building_steel_mill",
         "building_training_grounds",
-        "building_mineral_mine",
-        "building_medic_station"
+        "building_medic_station",
+        "building_dispatch_center"
       ],
       "calibration_status": "REVIEW_REQUIRED",
       "viewport_reference": {
@@ -269,7 +269,8 @@
         "building_workshop",
         "building_hospital",
         "building_embassy",
-        "building_academy"
+        "building_academy",
+        "building_dispatch_center"
       ],
       "calibration_status": "REVIEW_REQUIRED",
       "viewport_reference": {
@@ -359,8 +360,8 @@
         }
       ],
       "candidate_buildings": [
-        "building_dispatch_center",
-        "building_house"
+        "building_house",
+        "building_steel_mill"
       ],
       "calibration_status": "REVIEW_REQUIRED",
       "viewport_reference": {
@@ -372,6 +373,60 @@
       ],
       "notes": "Calibrated via session session_20261009_150452 (optimized=False)",
       "created_at": "2026-10-09T15:43:03.986835+00:00"
+    },
+    "ZONE_09_MINERAL": {
+      "zone_id": "ZONE_09_MINERAL",
+      "zone_label": "Khu mỏ khoáng sản",
+      "reference_zone": "MAIN_ZONE",
+      "swipe_sequence": [
+        {
+          "step": 1,
+          "direction": "UP",
+          "distance": 150,
+          "description": "Keo ban do UP 150 logical pixels"
+        },
+        {
+          "step": 2,
+          "direction": "LEFT",
+          "distance": 180,
+          "description": "Keo ban do LEFT 180 logical pixels"
+        },
+        {
+          "step": 3,
+          "direction": "LEFT",
+          "distance": 180,
+          "description": "Keo ban do LEFT 180 logical pixels"
+        },
+        {
+          "step": 4,
+          "direction": "LEFT",
+          "distance": 180,
+          "description": "Keo ban do LEFT 180 logical pixels"
+        },
+        {
+          "step": 5,
+          "direction": "LEFT",
+          "distance": 90,
+          "description": "Keo ban do LEFT 90 logical pixels"
+        },
+        {
+          "step": 6,
+          "direction": "UP",
+          "distance": 90,
+          "description": "Keo ban do UP 90 logical pixels"
+        }
+      ],
+      "candidate_buildings": [
+        "building_mineral_mine"
+      ],
+      "calibration_status": "REVIEW_REQUIRED",
+      "viewport_reference": {
+        "logical_width": 400,
+        "logical_height": 822
+      },
+      "screenshot_paths": [],
+      "notes": "Bon mo khoang san phia dong, ngoai man hinh cua zone B (S10+ 26/12/2026).",
+      "created_at": "2026-12-26T00:00:00+00:00"
     }
   }
 }

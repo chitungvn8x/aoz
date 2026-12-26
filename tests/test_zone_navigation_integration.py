@@ -52,14 +52,14 @@ def store():
     return LandmarkStore("screenshots/building_upgrade")
 
 
-def test_t01_load_9_zones_from_json():
-    """Criteria 1: Read all 9 calibrated zones from config/building_zones.json."""
+def test_t01_load_all_zones_from_json():
+    """Criteria 1: Read all 10 calibrated zones from config/building_zones.json."""
     config_path = "config/building_zones.json"
     assert os.path.exists(config_path)
     with open(config_path, "r", encoding="utf-8") as f:
         data = json.load(f)
     zones = data.get("zones", {})
-    assert len(zones) == 9
+    assert len(zones) == 10
     expected_zones = [
         "ZONE_00_MAIN",
         "ZONE_01_VEHICLE",
@@ -70,6 +70,7 @@ def test_t01_load_9_zones_from_json():
         "ZONE_06_RESOURCE_B",
         "ZONE_07_MILITARY",
         "ZONE_08_RESIDENTIAL",
+        "ZONE_09_MINERAL",
     ]
     for zid in expected_zones:
         assert zid in zones

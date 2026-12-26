@@ -109,9 +109,9 @@ BUILDING_NAMES_VI: Dict[str, str] = {
     BuildingType.MINERAL_MINE.value: "Mỏ khoáng sản (Mineral Mine)",
     BuildingType.MEDIC_STATION.value: "Căn cứ phục hồi (Medic Station)",
     BuildingType.CAMP.value: "Trại bộ binh (Camp)",
-    BuildingType.FACTORY.value: "Nhà máy chế tạo (Factory)",
+    BuildingType.FACTORY.value: "Xưởng công nghệ (Factory)",
     BuildingType.WORKSHOP.value: "Xưởng cơ giới (Workshop)",
-    BuildingType.DISPATCH_CENTER.value: "Trung tâm điều phối (Dispatch Center)",
+    BuildingType.DISPATCH_CENTER.value: "Trung tâm điều hành (Dispatch Center)",
     BuildingType.HOUSE.value: "Nhà dân (House)",
 }
 
@@ -402,6 +402,21 @@ class LandmarkStore:
     def get_template(self, name: str) -> Optional[np.ndarray]:
         img, _ = self.get(name)
         return img
+
+    def get_templates(self, name: str) -> List[Tuple[str, np.ndarray]]:
+        """The template plus its extra looks (``<name>_v2.png``, ``_v3`` ...): idle, training glow, phone scale."""
+        found = []
+        base = self.get_template(name)
+        if base is not None:
+            found.append((name, base))
+        for n in range(2, 10):
+            stem = f"{name}_v{n}"
+            if not os.path.exists(os.path.join(self.base_dir, f"{stem}.png")):
+                break
+            extra = self.get_template(stem)
+            if extra is not None:
+                found.append((stem, extra))
+        return found
 
     def get_ref_box(self, name: str) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
         if name in self.ref_boxes:
@@ -790,6 +805,14 @@ class CityScanner:
         "building_training_ground": 0.55,
     }
 
+    # Extra templates that also resemble pavement or roofs: false matches reach .65/.62 while real
+    # buildings score .80+ (measured on pictures of 7 accounts, 2026-12-26).
+    VARIANT_THRESHOLDS: Dict[str, float] = {
+        "building_medic_station_v2": 0.72,
+        "building_recon_center_v2": 0.70,
+    }
+    VARIANT_MIN_THRESHOLD = 0.65
+
     def __init__(
         self,
         adapter,
@@ -876,33 +899,36 @@ class CityScanner:
 
     def scan_current_view(self, screen_bgr: np.ndarray, zone_id: Optional[str] = None) -> List[CandidateBuilding]:
         """Detect all target building candidates in the current screen frame."""
-        template = self.store.get_template(self.target_building)
-        if template is None or screen_bgr is None:
+        lookup = getattr(self.store, "get_templates", None)
+        templates = lookup(self.target_building) if callable(lookup) else None
+        if not isinstance(templates, list):                 # store double that only knows get_template
+            single = self.store.get_template(self.target_building)
+            templates = [] if single is None else [(self.target_building, single)]
+        if screen_bgr is None or not templates:
             self.last_scan_raw_count = 0
             self.last_scan_duplicate_count = 0
             return []
 
-        th, tw = template.shape[:2]
         sh, sw = screen_bgr.shape[:2]
-        if sh < th or sw < tw:
-            self.last_scan_raw_count = 0
-            self.last_scan_duplicate_count = 0
-            return []
-
-        scales = [1.0, 1.05, 1.10, 1.15, 1.20] if (sw != 400 or sh != 652) else [1.0]
         scored_pts: List[Tuple[Tuple[int, int], float, int, int]] = []
         eff_thresh = self.get_effective_threshold(self.target_building)
 
-        for s in scales:
-            ts = cv2.resize(template, None, fx=s, fy=s) if s != 1.0 else template
-            tsh, tsw = ts.shape[:2]
-            if sh >= tsh and sw >= tsw:
-                res = cv2.matchTemplate(screen_bgr, ts, cv2.TM_CCOEFF_NORMED)
-                loc = np.where(res >= eff_thresh)
-                pts = list(zip(*loc[::-1]))
-                for pt in pts:
-                    conf = float(res[pt[1], pt[0]])
-                    scored_pts.append((pt, conf, tsw, tsh))
+        for stem, template in templates:
+            variant = stem != self.target_building
+            if sw == 400 and sh == 652:
+                scales = [1.0]
+            else:                                           # extra looks were cut at phone scale
+                scales = [0.95, 1.0, 1.05] if variant else [1.0, 1.05, 1.10, 1.15, 1.20]
+            thresh = max(eff_thresh, self.VARIANT_THRESHOLDS.get(stem, self.VARIANT_MIN_THRESHOLD)) \
+                if variant else eff_thresh
+            for s in scales:
+                ts = cv2.resize(template, None, fx=s, fy=s) if s != 1.0 else template
+                tsh, tsw = ts.shape[:2]
+                if sh >= tsh and sw >= tsw:
+                    res = cv2.matchTemplate(screen_bgr, ts, cv2.TM_CCOEFF_NORMED)
+                    loc = np.where(res >= thresh)
+                    for pt in zip(*loc[::-1]):
+                        scored_pts.append((pt, float(res[pt[1], pt[0]]), tsw, tsh))
 
         self.last_scan_raw_count = len(scored_pts)
         if not scored_pts:
@@ -3336,6 +3362,28 @@ class BuildingUpgradeTask:
 
         return None
 
+    BUBBLE_TYPES = {
+        BuildingType.FARM.value: "food", BuildingType.OIL_REFINERY.value: "oil",
+        BuildingType.STEEL_MILL.value: "steel", BuildingType.MINERAL_MINE.value: "mineral",
+    }
+
+    def _has_bubble(self, screen: Optional[np.ndarray], cand: CandidateBuilding) -> bool:
+        """True when a full resource bubble floats right above this mine (seen before it was tapped)."""
+        rtype = self.BUBBLE_TYPES.get(cand.building_type)
+        if rtype is None or not isinstance(screen, np.ndarray) or screen.size == 0:
+            return False
+        try:
+            from city_harvest_bubbles import BubbleDetector
+            detector = BubbleDetector(os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns", "CityHarvest"))
+            mineral = self.store.get_template("bubble_mineral")     # the harvest task does not visit these mines
+            if mineral is not None:
+                detector.templates.setdefault("mineral", []).append(mineral)
+            bubbles = detector.detect(screen).get(rtype, [])
+        except Exception as e:
+            logger.warning("Bubble check failed: %s", e)
+            return False
+        return any(abs(b.x - cand.screen_x) < 30 and 10 < cand.screen_y - b.y < 85 for b in bubbles)
+
     def _evaluate_candidate(
         self,
         cand: CandidateBuilding,
@@ -3385,6 +3433,14 @@ class BuildingUpgradeTask:
                 self._rejected_candidates.append(cand)
                 self._press_esc()
                 return False, BuildingUpgradeResult.TECHNICAL_FAILURE
+
+        # A resource building with a full bubble spends the first tap on collecting it; the next tap opens the menu.
+        if up_match is None and cand.click_attempts == 1 and self._has_bubble(screen_pre, cand):
+            self._report_progress("CITY_SCANNING", f"First tap collected the bubble of {cand.candidate_id}; tapping again.")
+            cand.click_attempts = 2
+            self._click_norm(safe_nx, safe_ny)
+            self.sleep_fn(1.0)
+            up_match = self._match_up_menu(self._capture_screen(), cand=cand)
 
         # 5. Handle menu opened but UP not matched
         if up_match is None:
@@ -3489,9 +3545,8 @@ class BuildingUpgradeTask:
         # Multiple highlights are ambiguous; do not guess between them.
         if len(rings) == 1:
             return (*rings[0][:2], "CYAN_RING")
-        template = self.store.get_template("building_garage")
         best = None
-        if template is not None:
+        for _, template in self.store.get_templates("building_garage"):
             for scale in np.arange(.90, 1.251, .05):
                 ts = cv2.resize(template, None, fx=float(scale), fy=float(scale))
                 th, tw = ts.shape[:2]

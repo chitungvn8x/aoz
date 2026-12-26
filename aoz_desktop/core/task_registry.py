@@ -1499,9 +1499,9 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "building_mineral_mine": "Mỏ khoáng sản",
                 "building_medic_station": "Căn cứ phục hồi",
                 "building_camp": "Trại bộ binh",
-                "building_factory": "Nhà máy chế tạo",
+                "building_factory": "Xưởng công nghệ",
                 "building_workshop": "Xưởng cơ giới",
-                "building_dispatch_center": "Trung tâm điều phối",
+                "building_dispatch_center": "Trung tâm điều hành",
                 "building_house": "Nhà dân"
             }
         },
