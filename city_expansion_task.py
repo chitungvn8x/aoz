@@ -63,6 +63,7 @@ class Screen(str, Enum):
     FEATURE = "FEATURE"      # "Da mo tinh nang moi", nut Tiep tuc
     BANNER = "BANNER"        # quang cao su kien toan man hinh (nen video), nut "Tim hieu"; ESC la dong
     PROTECTION = "PROTECTION"  # "Thanh pho thang toi Lv.9 se mat di bao ve"
+    ISLAND = "ISLAND"        # "Hai dao cua toi": huong dan bat buoc, ESC khong thoat duoc
     UNKNOWN = "UNKNOWN"
 
 
@@ -236,6 +237,8 @@ def classify(img: np.ndarray, text: ScreenText) -> Screen:
         return Screen.UPGRADE
     if f("ke hoach giai cuu", (.2, 0, .8, .10), .66):
         return Screen.RESCUE_PLAN
+    if f("hai dao cua toi", (.2, 0, .8, .12), .75):
+        return Screen.ISLAND
     if find_build_team_icon(img) is not None:
         return Screen.CITY
     # Mot bieu tuong tren ban do nam duoi nut bua lam diem khop giam: can them thanh menu duoi.
@@ -308,9 +311,32 @@ def find_beacon(img: np.ndarray) -> Optional[Tuple[int, int]]:
         if beams:
             break
     if not beams:
-        return None
+        return _short_beacon(img)
     x, y, bw, bh, _ = max(beams, key=lambda st: st[3])
     return int(x0 + x + bw // 2), int(y0 + y + bh)
+
+
+def _short_beacon(img: np.ndarray) -> Optional[Tuple[int, int]]:
+    """Cot sang ngan (~22 px) duoi chan dung nho, khi camera vua ve o dat ke tiep.
+
+    Den do, can cau va lua cung ra vet do ngan nhu the, nen chi tim o giua man hinh (camera luon dat o ke tiep
+    o do) va doi co vien cam cua chan dung ngay tren cot.
+    """
+    h, w = img.shape[:2]
+    y0, y1, x0, x1 = int(.40 * h), int(.65 * h), int(.40 * w), int(.60 * w)
+    b, g, r = (c.astype(np.int16) for c in cv2.split(img[y0:y1, x0:x1]))
+    red = ((r > 170) & (r - g > 90) & (r - b > 90)).astype(np.uint8)
+    kernel = np.ones((14, 2), np.uint8)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(cv2.erode(red, kernel), kernel))
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    orange = cv2.inRange(hsv, (4, 151, 201), (28, 255, 255)) > 0
+    best = None
+    for x, y, bw, bh, _ in stats[1:count]:
+        cx, top = int(x0 + x + bw // 2), int(y0 + y)
+        glow = int(orange[max(0, top - 50):top + 4, max(0, cx - 24):cx + 24].sum())
+        if bw <= 10 and 18 <= bh <= 90 and glow >= 60 and (best is None or glow > best[0]):
+            best = glow, cx, top + int(bh)
+    return best[1:] if best else None
 
 
 def find_guide_hand(img: np.ndarray, threshold: float = .85) -> Optional[Tuple[int, int]]:
@@ -640,6 +666,7 @@ class CityExpansionTask:
         self._titan = False
         self._titan_reward = False
         self._beacon_tries = 0
+        self._island_taps = 0
         self._plan_opens = 0
         self._plan_progress: Tuple = ()
         self._view_resets = 0                # so lan dua camera ve moc / bam dong khoa ma chua tien trien
@@ -780,6 +807,7 @@ class CityExpansionTask:
             Screen.OFFER: self._on_offer, Screen.CONQUER: self._on_conquer,
             Screen.BANNER: lambda i, t: self._esc("dong quang cao su kien"),
             Screen.PROTECTION: self._on_protection, Screen.FEATURE: self._on_feature,
+            Screen.ISLAND: self._on_island,
         }
 
     def _signature(self, screen: Screen) -> Tuple:
@@ -845,6 +873,19 @@ class CityExpansionTask:
             self._esc("popup la, dung yen qua lau")
             return
         self._wait(self.config.poll_s)
+
+    def _on_island(self, img, text) -> None:
+        """Hai dao cua toi: lam theo huong dan (xem trang suc) neu dang bi khoa, roi bam mui ten ve thanh pho."""
+        self._island_taps += 1
+        if self._island_taps > 10:
+            raise _Stop(CityExpansionResult.STUCK, "Khong thoat duoc man Hai dao cua toi")
+        hint = text.find("nhan de xem trang suc", (.4, .80, 1, 1), .6)
+        if hint and self._island_taps % 3:         # vong sang o goc phai, ngang o goi y; ban tay bi mep cat
+            self._tap((.94 * text.width, .966 * text.height), "Hai dao: theo huong dan xem trang suc")
+        else:
+            title = text.find("hai dao cua toi", (.2, 0, .8, .12), .75)
+            self._tap((.075 * text.width, title.center[1]), "Hai dao: quay lai thanh pho")
+        self._wait(self.config.settle_s)
 
     def _on_exit_game(self, img, text) -> None:
         no = text.find("khong", (.5, .4, 1, .75), .7)
@@ -1034,7 +1075,8 @@ class CityExpansionTask:
             icon = find_titan_icon(img)
             self._titan = icon is not None
         if icon is None:
-            if self._no_plan >= 1 and find_beacon(img) and self._beacon_tries < 3:
+            # O dang khoa theo cap Chu thanh thi de _continue_after_plan bam dong khoa.
+            if self._no_plan >= 1 and self._beacon_tries < 3 and find_beacon(img) and not find_lock_label(img):
                 # Xong mot chuong thi bang ben trai bien mat nhung o ke tiep van co cot sang do.
                 self._beacon_tries += 1
                 self._by_beacon = True

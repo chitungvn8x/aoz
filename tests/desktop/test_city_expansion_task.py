@@ -364,3 +364,54 @@ def test_dependency_name_and_title_are_compared_loosely():
     names = ce.read_dependency_names(img, ce.read_upgrade(img).forward)
     assert any(ce.same_building(ce.read_panel_title(frame("build_training")), n) for n in names), names
     assert not any(ce.same_building(ce.read_panel_title(frame("dev_build")), n) for n in names), names
+
+
+def test_short_beacon_of_the_next_plot_is_seen():
+    """Camera vua ve o ke tiep: cot sang chi ~22 px (farm 26/12: 48 luot khai pha bo qua o dat nay)."""
+    x, y = ce.find_beacon(frame("beacon_short"))
+    assert abs(x - 197) <= 4 and abs(y - 491) <= 6
+    for name in ("city", "menu", "after_away", "after_base", "busy_fire", "island"):
+        if os.path.exists(os.path.join(FIX, name + ".png")) or os.path.exists(os.path.join(FIX, name + ".jpg")):
+            assert ce._short_beacon(frame(name)) is None, name
+
+
+def test_next_plot_is_attacked_when_the_plan_icon_is_gone():
+    toggle = (30, 799, 12)
+    states = dict(SPEEDUP_STATES)
+    states.update({
+        "away": ("after_away", [(*toggle, "world")], None),
+        "world": ("after_world", [(*toggle, "plot")], None),
+        "plot": ("beacon_short", [(197, 491, 12, "formation")], None),
+        "formation": ("formation", [(202, 810, 20, "lost1")], None),
+        "lost1": ("lost_retry", [(277, 742, 25, "lost2")], None),
+        "lost2": ("lost_skip", [(114, 748, 25, "reward")], None),
+        "reward": ("reward", [], "busy_city"),
+    })
+    game, task, result = play(states, "away")
+    assert result == R.OUT_OF_SPEEDUPS, (task.last_result(), game.log)
+    assert game.log[:6] == ["away>world", "world>plot", "plot>formation", "formation>lost1", "lost1>lost2",
+                            "lost2>reward"]
+    assert task.stats["battles_skipped"] == 1
+
+
+def test_next_plot_that_does_not_react_ends_the_run():
+    toggle = (30, 799, 12)
+    game, task, result = play({"plot": ("beacon_short", [(*toggle, "world")], None),
+                               "world": ("after_world", [(*toggle, "plot")], None)}, "plot")
+    assert result in (R.NO_RESCUE_PLAN, R.STUCK)
+    assert len(game.log) < 40, game.log
+
+
+def test_island_guide_is_followed_back_to_the_city():
+    """Farm 26/12 phone 04: 18 lan ESC khong thoat duoc 'Hai dao cua toi'."""
+    assert ce.recognise(frame("island"))[1] == S.ISLAND
+    states = dict(SPEEDUP_STATES)
+    states["island"] = ("island", [(376, 832, 15, "island2")], None)
+    states["island2"] = ("island", [(30, 57, 12, "busy_city")], None)
+    game, task, result = play(states, "island")
+    assert result == R.OUT_OF_SPEEDUPS and "island>island2" in game.log and "island2>busy_city" in game.log, game.log
+
+
+def test_island_that_never_lets_go_is_reported():
+    game, task, result = play({"island": ("island", [], None)}, "island")
+    assert result == R.STUCK and len(game.log) <= 10, game.log
