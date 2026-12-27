@@ -99,6 +99,12 @@ class FakeGame:
                 return
         self.log.append(f"{self.now}:miss({x},{y})")
 
+    def swipe(self, x1, y1, x2, y2, *_):
+        row = self.states[self.now]
+        target = row[3] if len(row) > 3 and x1 - x2 > 100 else self.now      # muc thu tu: man hinh sau khi luot trai
+        self.log.append(f"{self.now}>SWIPE>{target}")
+        self.now = target
+
     def android_keyevent(self, code):
         assert code == 4
         target = self.states[self.now][2]
@@ -418,6 +424,61 @@ def test_another_building_type_is_not_built():
                                                        "plot")}, "rescue")
     assert result == R.STUCK and "Can xay" in task.last_result().summary, (task.last_result(), game.log)
     assert task.stats["built"] == 0 and not [e for e in game.log if "BAD" in e]
+
+
+@pytest.mark.parametrize("swipe_works", [True, False])
+def test_the_build_list_is_turned_to_the_needed_type(swipe_works):
+    """Farm 27/12 phone 1 va 4: can Bai tap luyen, bang xay moi mo ra o Nong truong (loai dau tien trong dai chon)."""
+    farm = ("dev_build", [(89, 812, 60, "BAD"), (315, 812, 60, "BAD"), (344, 253, 25, "train")], "plot",
+            "train" if swipe_works else "build")
+    game = FakeGame({**DEPENDENCY, "build": farm, "train": ("build_training", [(89, 812, 60, "built")], None)}, "rescue")
+    task = ce.CityExpansionTask(game, sleep_fn=lambda s: task.cancel() if game.now == "built" else None)
+    task.run()
+    way = ["build>SWIPE>train"] if swipe_works else ["build>SWIPE>build", "build>train"]
+    assert game.log[game.log.index("plot>build") + 1:] == way + ["train>built"], game.log
+    assert task.stats["built"] == 1
+
+
+def test_a_build_list_that_goes_round_is_left(monkeypatch):
+    names = iter(["nong truong", "xuong luyen dau", "tram y te", "nong truong"])
+    monkeypatch.setattr(ce, "read_panel_title", lambda img: next(names))
+    task = ce.CityExpansionTask(FakeGame({"build": ("dev_build", [], "city", "build"), "city": ("city", [], None)}, "build"),
+                                sleep_fn=lambda s: None)
+    task._needed = ["bai tap luyen"]
+    for _ in range(4):
+        task._on_build_new(frame("dev_build"), None)
+    assert task._raw_adapter.log == ["build>SWIPE>build"] * 3 + ["build>ESC>city"] and task._wrong_builds == 1
+
+
+@pytest.mark.parametrize("behind,taps", [("city", 2), ("world", 3)])
+def test_the_city_button_is_not_tapped_again_behind_a_closed_advert(monkeypatch, behind, taps):
+    """Farm 27/12 phone 2 va 4: quang cao che thanh pho da vao; bam nua la ra ban do the gioi va dung cho 4 phut."""
+    state = {"now": "city", "taps": 0}
+
+    def tap(self, point, why):
+        state["taps"] += 1
+        state["now"] = {1: "world", 2: "advert"}.get(state["taps"], "world" if state["now"] == "city" else "city")
+
+    monkeypatch.setattr(ce, "find_build_team_icon", lambda img, _: (30, 140) if state["now"] == "city" else None)
+    monkeypatch.setattr(ce, "find_banner_button", lambda img: state["now"] == "advert")
+    monkeypatch.setattr(ce.CityExpansionTask, "_tap", tap)
+    monkeypatch.setattr(ce.CityExpansionTask, "_close_banner", lambda self, img: state.update(now=behind))
+    task = ce.CityExpansionTask(FakeGame({"x": ("city", [], None)}, "x"), sleep_fn=lambda s: None)
+    task._reset_view(frame("city"))
+    assert state == {"now": "city", "taps": taps}
+
+
+def test_every_task_built_on_expansion_can_count_a_won_battle():
+    """Farm 27/12 02:37: KeyError 'battles_won' lam hong ca tac vu Xay dung."""
+    import city_development_task as cd
+    import revival_plan_task as rp
+    import seven_day_plan_task as sd
+    img = frame("reward")
+    for cls in (ce.CityExpansionTask, cd.CityDevelopmentTask, rp.RevivalPlanTask, sd.SevenDayPlanTask):
+        task = cls(FakeGame({"won": ("city", [], None)}, "won"), sleep_fn=lambda s: None)
+        before = tuple(task.stats)
+        ce.CityExpansionTask._on_won(task, img, read_text(img))
+        assert task.stats["battles_won"] == 1 and tuple(task.stats)[:len(before)] == before, cls
 
 
 def test_dependency_name_and_title_are_compared_loosely():

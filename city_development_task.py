@@ -312,8 +312,8 @@ class CityDevelopmentTask(CityExpansionTask):
 
     def __init__(self, adapter=None, config: Optional[CityDevelopmentConfig] = None, **kwargs):
         super().__init__(adapter, config or CityDevelopmentConfig(), **kwargs)
-        self.stats = {k: 0 for k in ("repaired", "cleared", "clear_lost", "clear_skipped", "built", "free_upgrades", "views",
-                                     "icons")}       # icons: so bieu tuong viec can lam da thay, lam duoc hay khong
+        self.stats = ce.Counts({k: 0 for k in (
+            "repaired", "cleared", "clear_lost", "clear_skipped", "built", "free_upgrades", "views", "icons")})       # icons: so bieu tuong viec can lam da thay, lam duoc hay khong
 
     def _reset_flow(self) -> None:
         super()._reset_flow()

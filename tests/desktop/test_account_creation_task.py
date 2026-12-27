@@ -228,6 +228,52 @@ def test_only_the_rename_card_counts_as_free():
     assert ac.rename_is_free(np.zeros((844, 400, 3), np.uint8)) is None
 
 
+def typed(name):
+    """Bang doi ten that, trong o la 'name' (ve bang phong chu hep gan giong phong cua game)."""
+    from PIL import Image, ImageDraw, ImageFont
+    img = frame("rename_free")
+    img[388:412, 155:338] = img[390, 300]
+    if name:
+        big = Image.new("RGB", (183 * 4, 24 * 4), tuple(int(v) for v in img[400, 300][::-1]))
+        font = ImageFont.truetype("C:/Windows/Fonts/bahnschrift.ttf", 50)
+        font.set_variation_by_name("SemiBold Condensed")
+        ImageDraw.Draw(big).text((32, 18), name, font=font, fill=(235, 235, 235))
+        small = cv2.resize(np.array(big)[:, :, ::-1], (247, 32), interpolation=cv2.INTER_AREA)
+        img[388:412, 155:338] = cv2.resize(small, (183, 24), interpolation=cv2.INTER_AREA)
+    return img
+
+
+@pytest.mark.parametrize("name", ["Fig", "Lime", "Kiwi", "Pear", "Plum", "Coconut", "Pomegranate"])
+def test_a_short_name_in_the_rename_box_is_read(name):
+    """Farm 27/12 phone 1: khong doc lai duoc 'Fig' nen ca phone bi khoa hon 4 gio."""
+    assert ac.shows_typed_name(typed(name), name)
+
+
+@pytest.mark.parametrize("shown,name", [("", "Fig"), ("Fig1", "Fig"), ("Figs", "Fig"), ("FigFig", "Fig"), ("Pig", "Fig"),
+                                        ("Lime", "Fig"), ("Commander14", "Fig"), ("Pear", "Plum"), ("Fig", "")])
+def test_another_name_in_the_rename_box_is_refused(shown, name):
+    assert not ac.shows_typed_name(typed(shown), name)
+    assert not ac.shows_typed_name(frame("rename_free"), name)            # o con trong: "2-16 ky tu"
+
+
+@pytest.mark.parametrize("bad_shots,done", [(0, True), (2, True), (9, False)])
+def test_the_name_is_typed_again_before_the_phone_is_blocked(monkeypatch, bad_shots, done):
+    import aoz_desktop.core.debug_frames as df
+    saved = []
+    monkeypatch.setattr(df, "save_debug_frame", lambda *a: saved.append(a[-1]))
+    game = Game({"rename": ("rename_free", [(200, 545, 30, "sent")], None), "sent": ("info", [], None)}, "rename")
+    task = ac.AccountCreationTask(game, ac.AccountCreationConfig(username="u", city_name="Fig"), sleep_fn=lambda s: None)
+    game.capture = lambda: typed("Fig" if len(game.typed) > bad_shots else "")
+    img = frame("rename_free")
+    if done:
+        task._on_rename(img, ac.read_text(img))
+        assert game.now == "sent" and task._rename_sent and len(game.typed) == bad_shots + 1 and saved == []
+    else:
+        with pytest.raises(ac._End):
+            task._on_rename(img, ac.read_text(img))
+        assert game.now == "rename" and not task._rename_sent and len(game.typed) == 3 and saved == ["rename_unread"]
+
+
 def test_password_is_never_logged(capsys):
     states = new_account("register")
     states["register"] = ("register_filled", [], None)

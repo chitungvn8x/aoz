@@ -742,6 +742,13 @@ class _Stop(Exception):
         self.result, self.summary = result, summary
 
 
+class Counts(dict):
+    """Bo dem: task con chi khai bao muc cua no, cac buoc dung chung dem muc khac thi bat dau tu 0."""
+
+    def __missing__(self, key: str) -> int:
+        return 0
+
+
 class CityExpansionTask:
     # Diem bam quanh tam man hinh: sau khi game dua camera toi muc tieu, no nam o giua.
     _TARGET_OFFSETS = ((0, 0), (0, .035), (.035, -.02), (-.035, .02))
@@ -763,9 +770,9 @@ class CityExpansionTask:
         self._running = False
         self._last_result: Optional[CityExpansionTaskResult] = None
         self._started = 0.0
-        self.stats: Dict[str, int] = {k: 0 for k in (
+        self.stats: Dict[str, int] = Counts({k: 0 for k in (
             "battles_started", "battles_skipped", "battles_won", "upgrades", "free_finishes", "speedups_used",
-            "built")}
+            "built")})
         self._reset_flow()
 
     def _reset_flow(self) -> None:
@@ -782,6 +789,8 @@ class CityExpansionTask:
         self._last_tile: Optional[SpeedupTile] = None
         self._needed: Optional[List[str]] = None  # ten cong trinh phu thuoc dang di toi
         self._wrong_builds = 0
+        self._build_seen: List[str] = []           # cac loai da thay khi luot dai chon cua bang xay moi
+        self._build_turns = self._build_stuck = 0
         self._hop: Optional[Tuple[str, str]] = None        # (dang o bang nao, can loai nao) cua lan Chuyen tiep vua bam
         self._chain: List[Tuple[str, Optional[Tuple[str, str]]]] = []      # cac bang da mo tu lan tien trien gan nhat
         self._chain_progress: Tuple = ()
@@ -967,7 +976,7 @@ class CityExpansionTask:
 
     def _signature(self, screen: Screen) -> Tuple:
         """Lap lai cung chu ky nghia la bam ma khong co tien trien."""
-        return screen, self._expect, self._target_try, tuple(self.stats.values()), len(self._skipped)
+        return screen, self._expect, self._target_try, tuple(self.stats.values()), len(self._skipped), self._build_turns
 
     def _recognise(self, img):
         return recognise(img)
@@ -1386,22 +1395,28 @@ class CityExpansionTask:
         h, w = img.shape[:2]
         spot = (.075 * w, .947 * h)                # nut doi thanh pho / the gioi, cung mot cho o ca hai man hinh
         for why, want_city in (("Ra ban do the gioi (dua camera ve moc)", False), ("Vao lai thanh pho", True)):
-            for _ in range(2):
+            for tries in range(2):
+                # Lan hai nhin lai truoc: quang cao vua dong co the che dung thanh pho da vao, bam nua la ra ban do.
+                if tries and self._view_is(want_city, 3):
+                    break
                 self._tap(spot, why)
-                for _ in range(8):
-                    self._wait(self.config.poll_s)
-                    now = self.adapter.capture()
-                    if now is not None and (find_build_team_icon(now, .66) is not None) == want_city:
-                        break
-                else:
-                    if now is not None and find_banner_button(now):
-                        self._close_banner(now)
-                    continue
-                break
+                if self._view_is(want_city, 8):
+                    break
+                now = self.adapter.capture()
+                if now is not None and find_banner_button(now):
+                    self._close_banner(now)
             else:
                 self._log("VIEW", "Khong doi duoc man hinh thanh pho / the gioi")
                 return
             self._wait(self.config.settle_s)       # cho hieu ung chuyen canh xong
+
+    def _view_is(self, city: bool, polls: int) -> bool:
+        for _ in range(polls):
+            self._wait(self.config.poll_s)
+            now = self.adapter.capture()
+            if now is not None and (find_build_team_icon(now, .66) is not None) == city:
+                return True
+        return False
 
     def _on_team(self, img, text) -> None:
         speed = text.find("tang toc", (.68, .36, 1, .48), .7)
@@ -1486,6 +1501,9 @@ class CityExpansionTask:
         if self._side_busy and self._finish is None:
             self._wait_for_side_job()
             return
+        if self._needed and self._finish is None and not wanted and self._turn_build_list(img, title):
+            return
+        self._build_seen = []
         if self._finish is not None or not wanted:
             if self._needed is not None and self._finish is None:
                 self._wrong_builds += 1
@@ -1509,6 +1527,28 @@ class CityExpansionTask:
         self.stats["built"] += 1
         self._expect, self._needed = None, None
         self._wait(self.config.settle_s)
+
+    def _turn_build_list(self, img, title: str) -> bool:
+        """Mot o trong xay duoc nhieu loai: bang mo ra o loai dau tien con thieu (thuong la Nong truong), cac loai khac
+        nam tiep ben phai (farm 27/12: can Bai tap luyen). Luot toi loai dang can; False: da xem het dai chon."""
+        same = bool(self._build_seen) and same_building(title, self._build_seen[-1])
+        again = not same and any(same_building(title, t) for t in self._build_seen)
+        if again or len(self._build_seen) >= 12 or (same and self._build_stuck >= 2):
+            self._log("BUILD", f"Dai chon khong co loai dang can, da thay {self._build_seen}")
+            return False
+        self._build_stuck = self._build_stuck + 1 if same else 0
+        if not same:
+            self._build_seen.append(title)
+        self._build_turns += 1
+        h, w = img.shape[:2]
+        if self._build_stuck == 1:                 # vuot khong an: bam mui ten xanh ben phai
+            self._tap((.86 * w, .30 * h), f"Loai ke tiep (dang o '{title}')")
+            return True
+        self._log("SCROLL", f"Dai chon cong trinh dang o '{title}', xem loai ke tiep")
+        if not self.config.dry_run:
+            self.adapter.swipe(round(.72 * w), round(.33 * h), round(.32 * w), round(.33 * h), 600)
+        self._wait(self.config.settle_s)
+        return True
 
     def _recognised_target(self, img) -> Optional[Tuple[int, int]]:
         """Diem bam cua cong trinh dang can (dung mau cua task Xay dung), chi khi no dung gan giua man hinh."""

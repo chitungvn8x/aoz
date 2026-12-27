@@ -150,6 +150,28 @@ def test_seven_day_plan_claims_then_leaves():
     assert task.stats["claims"] == 3 and game.swipes == 1
 
 
+def test_seven_day_plan_waits_for_a_page_that_opens_slowly():
+    """Farm 27/12 phone 5: bam bieu tuong xong van con thay thanh pho 2 giay, task bao xong roi bang moi hien len."""
+    steps = [("city_seven", (372, 275)), ("city_seven", None), ("seven_done", (27, 57))]
+    game = Replay(steps + [("city_seven_empty", None)])
+    shots = {"n": 0}
+
+    def capture():
+        shots["n"] += game.i == 1
+        if game.i == 1 and shots["n"] == 4:           # ba anh van la thanh pho, anh thu tu bang moi mo
+            game.i = 2
+        return frame(game.steps[min(game.i, len(game.steps) - 1)][0])
+    game.capture = capture
+    task = sd.SevenDayPlanTask(game, entry_recovery=game, sleep_fn=lambda s: None)
+    task.run()
+    assert task.last_result().success and game.i == 3 and shots["n"] == 4
+
+
+def test_seven_day_plan_page_that_never_opens_ends_the_task():
+    game, task, res = play(sd.SevenDayPlanTask, [("city_seven", (372, 275)), ("city_seven", None)])
+    assert res.success and game.i == 1 and task._open_waits == 8
+
+
 def test_seven_day_plan_does_nothing_without_a_gift_or_after_the_event():
     assert "chua co qua" in play(sd.SevenDayPlanTask, [("city_seven_empty", None)])[2].summary
     img = frame("city_seven")

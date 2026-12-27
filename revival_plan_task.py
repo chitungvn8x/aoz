@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 
 import city_expansion_task as ce
-from city_expansion_task import CityExpansionResult, CityExpansionTask, Screen, _button_enabled, _Stop
+from city_expansion_task import CityExpansionResult, CityExpansionTask, Counts, Screen, _button_enabled, _Stop
 from screen_text import ScreenText, fold, read_text
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -354,8 +354,8 @@ class RevivalPlanTask(CityExpansionTask):
 
     def __init__(self, adapter=None, config: Optional[RevivalPlanConfig] = None, **kwargs):
         super().__init__(adapter, config or RevivalPlanConfig(), **kwargs)
-        self.stats = {k: 0 for k in ("chapters", "quests", "recruits", "officer_levels", "officer_stars", "trainings", "appointed",
-                                     "researches", "free_upgrades", "upgrades", "speedups_used", "level_rewards")}
+        self.stats = Counts({k: 0 for k in ("chapters", "quests", "recruits", "officer_levels", "officer_stars", "trainings", "appointed",
+                                     "researches", "free_upgrades", "upgrades", "speedups_used", "level_rewards")})
 
     def _reset_flow(self) -> None:
         super()._reset_flow()

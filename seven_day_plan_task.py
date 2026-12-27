@@ -13,7 +13,7 @@ import numpy as np
 
 import city_expansion_task as ce
 from city_development_task import _peaks
-from city_expansion_task import CityExpansionResult, CityExpansionTask, Screen, _Stop
+from city_expansion_task import CityExpansionResult, CityExpansionTask, Counts, Screen, _Stop
 from revival_plan_task import Point, _boxes, _hsv, red_pixels
 
 
@@ -61,11 +61,13 @@ class SevenDayPlanConfig:
 class SevenDayPlanTask(CityExpansionTask):
     def __init__(self, adapter=None, config: Optional[SevenDayPlanConfig] = None, **kwargs):
         super().__init__(adapter, config or SevenDayPlanConfig(), **kwargs)
-        self.stats = {"claims": 0, "days": 0}
+        self.stats = Counts(claims=0, days=0)
 
     def _reset_flow(self) -> None:
         super()._reset_flow()
         self._visited = False
+        self._opened = False
+        self._open_waits = 0
         self._misses = 0
         self._jumps = 0
         self._moves = 0
@@ -88,6 +90,11 @@ class SevenDayPlanTask(CityExpansionTask):
 
     def _on_city(self, img, text) -> None:
         self._still_esc = 0
+        if self._visited and not self._opened and self._open_waits < 8:
+            self._open_waits += 1                     # bang mo cham: roi di luc nay thi bang hien len sau, ESC khong dong duoc
+            self._moves += 1
+            self._wait(self.config.poll_s)
+            return
         if self._visited:
             raise _Stop(CityExpansionResult.COMPLETED, f"Da nhan {self.stats['claims']} phan qua Ke hoach 7 ngay")
         icon, gift = find_event_icon(img)
@@ -104,7 +111,7 @@ class SevenDayPlanTask(CityExpansionTask):
         self._tap(icon, "Ke hoach 7 ngay (co qua)")
 
     def _on_event(self, img, text) -> None:
-        self._visited = True
+        self._visited = self._opened = True
         h, w = img.shape[:2]
         claims = find_claims(img)
         if claims and self.stats["claims"] < 80:

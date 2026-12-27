@@ -169,6 +169,36 @@ def shows_city_name(img: np.ndarray, city_name: str) -> bool:
         for s in (3, 2, 4, 5) for t, _ in read_text(img, (.30, .115, .80, .17), s).line_texts())
 
 
+def shows_typed_name(img: np.ndarray, name: str) -> bool:
+    """O nhap cua bang Doi ten hien dung ten vua go.
+
+    OCR cua Windows hay bo qua mot tu ngan dung le ('Fig', 'Lime': farm 27/12 khoa ca phone vi the), nhung doc dung
+    khi tu do lap lai thanh nhieu hang. Van so khop chinh xac: da so cac ban sao phai doc ra dung ten.
+    """
+    want = _norm_user(name)
+    if not want:
+        return False
+    if any(_norm_user(t) == want for s in (3, 2, 4) for t, _ in read_text(img, (.36, .45, .86, .50), s).line_texts()):
+        return True
+    h, w = img.shape[:2]
+    field = img[round(.461 * h):round(.487 * h), round(.40 * w):round(.84 * w)]
+    grey = cv2.cvtColor(field, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    ys, xs = np.where(np.abs(grey - np.median(grey)) > 50)
+    if len(xs) < 5 or re.search(r"\s", name.strip()):
+        return False
+    ink = field[max(0, ys.min() - 2):ys.max() + 3, max(0, xs.min() - 3):xs.max() + 4]
+    paper = tuple(int(v) for v in np.median(field.reshape(-1, 3), axis=0))
+    for zoom in (3, 2):
+        one = cv2.resize(ink, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
+        gap = int(.225 * one.shape[0])
+        one = cv2.copyMakeBorder(one, gap, gap, gap, gap, cv2.BORDER_CONSTANT, value=paper)
+        sheet = cv2.copyMakeBorder(np.tile(one, (3, 5, 1)), 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=paper)
+        words = [_norm_user(x) for t, _ in read_text(sheet, None, 1).line_texts() for x in t.split()]
+        if words.count(want) >= 4 and 2 * words.count(want) > len(words):
+            return True
+    return False
+
+
 def character_is_safe(img: np.ndarray) -> bool:
     """Chi True khi 'Muc rui ro tai khoan' ghi ro 'An toan' va khong co chu do (OCR khong doc duoc 'Nguy hiem')."""
     h, w = img.shape[:2]
@@ -601,12 +631,17 @@ class AccountCreationTask(CityExpansionTask):
             self._renamed = True
             self._esc("ten da dung")
             return
-        self._type_into(.60 * text.width, .473 * text.height, self.config.city_name, clear=True)
-        shot = self.adapter.capture()
-        shown = read_text(shot, (.36, .45, .86, .50), 3)
-        want = _norm_user(self.config.city_name)
-        if not any(_norm_user(t) == want for t, _ in shown.line_texts()) or rename_is_free(shot) is not True:
-            raise _End(CreationResult.RENAME_NOT_FREE, "Ten moi hien tren bang khong dung, chua bam Doi ten")
+        for tries in range(3):                     # go lai truoc khi bo cuoc: ket qua nay khoa ca phone
+            self._type_into(.60 * text.width, .473 * text.height, self.config.city_name, clear=True)
+            shot = self.adapter.capture()
+            if shows_typed_name(shot, self.config.city_name) and rename_is_free(shot) is True:
+                break
+            self._log("RENAME", f"Chua doc duoc ten vua go tren bang (lan {tries + 1}/3)")
+            self._wait(self.config.poll_s)
+        else:
+            from aoz_desktop.core.debug_frames import save_debug_frame
+            save_debug_frame(shot, "", "account_creation", "rename_unread")
+            raise _End(CreationResult.RENAME_NOT_FREE, "Ten moi hien tren bang khong dung sau 3 lan go, chua bam Doi ten")
         self._tap((.5 * text.width, .646 * text.height), "Doi ten (mien phi)")
         self._rename_sent = True
         self._name_waits = 0
