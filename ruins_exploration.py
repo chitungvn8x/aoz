@@ -173,6 +173,11 @@ def is_locked(img: np.ndarray, title: Point) -> bool:
     return float(cv2.minMaxLoc(cv2.matchTemplate(area, _LOCK, cv2.TM_CCOEFF_NORMED))[1]) >= .6
 
 
+def all_locked(img: np.ndarray) -> bool:
+    """Tai khoan moi: ca 5 khu deu khoa (som nhat la Lv.8), xich che het tieu de nen trang trong nhu dang tai."""
+    return all(is_locked(img, (x, y)) for _, _, x, y in ZONES.values())
+
+
 def tile_positions(text: ScreenText) -> Dict[str, Point]:
     """Vi tri ca 5 khu, suy tu cac tieu de doc duoc (trang co the cuon vai pixel)."""
     found = find_tiles(text)
@@ -563,8 +568,12 @@ class RuinsExploration(DailyJob):
             if not marches.hidden:
                 self._foreign = len(marches.attacks)
             self._tap((x, y + LABEL_TO_EXPLORE), "Tham do")
-            if self._await({Page.ZONES}, 10)[2] == Page.ZONES:
+            img, _, page = self._await({Page.ZONES}, 10)
+            if page == Page.ZONES:
                 return True
+            if page == Page.LOADING and all_locked(img):
+                self._esc("ca 5 khu deu khoa")
+                raise _End(True, "các khu đều chưa mở khóa, thành phố còn thấp cấp")
         return False
 
     def _reopen(self) -> None:

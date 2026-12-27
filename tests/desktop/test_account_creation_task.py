@@ -396,3 +396,16 @@ def test_alliance_tag_is_not_part_of_the_name(monkeypatch):
     monkeypatch.setattr(ac, "read_text", lambda img, region, scale: SimpleNamespace(
         line_texts=lambda: [("(VNM) TestCity", None)]))
     assert ac.shows_city_name(None, "TestCity") and not ac.shows_city_name(None, "Test")
+
+
+def test_a_taken_name_is_reported_and_not_tapped_again(monkeypatch):
+    """Phone 4, 27/12: "Rat tiec la da co nguoi su dung ten nay roi!" was missed and the task ended as STUCK."""
+    assert ac.name_taken(frame("rename_taken"))
+    assert not any(ac.name_taken(frame(n)) for n in ("rename_free", "rename_paid", "info"))
+    game = Game({"rename": ("rename_free", [(200, 545, 30, "rename")], None)}, "rename")
+    task = ac.AccountCreationTask(game, ac.AccountCreationConfig(username="u", city_name="Fig"), sleep_fn=lambda s: None)
+    game.capture = lambda: frame("rename_taken") if "rename>rename" in game.log else typed("Fig")
+    img = frame("rename_free")
+    with pytest.raises(ac._End) as end:
+        task._on_rename(img, ac.read_text(img))
+    assert end.value.result == R.NAME_TAKEN and game.log.count("rename>rename") == 1 and not task._rename_sent

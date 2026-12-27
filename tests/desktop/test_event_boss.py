@@ -163,6 +163,19 @@ def test_counter(name, left):
     assert got == left and abs(x - 317) < 25 and abs(y - 771) < 8
 
 
+def test_event_that_has_not_begun_is_no_failure(tmp_path):
+    """Phone 4, 2026-12-27: the page opens days ahead with '4d 21:51:37 se bat dau' and without the attack button."""
+    img = frame("boss_not_started")
+    assert eb.classify(img, eb.read_text(img)) == eb.Page.BOSS and eb.read_count(img) == (None, None)
+    assert eb.not_started(img)
+    assert not any(eb.not_started(frame(n)) for n in ("boss_10", "boss_0", "boss_gold_9"))
+    game = Game(way="gold")
+    real = game.capture_game_area
+    game.capture_game_area = lambda: img.copy() if game.page == "boss" else real()
+    result, _ = play(game)
+    assert result.status == "NO_EVENT" and game.sent == 0
+
+
 def test_entrance_icons():
     assert eb.find_calendar(frame("map")) and eb.find_calendar(frame("map_city"))
     assert eb.find_calendar(frame("map_gold")) is None and eb.find_gold(frame("map_gold"))
@@ -474,3 +487,9 @@ def test_advert_that_never_goes_away_still_gives_up():
     game = AdvertGame(adverts=99)
     result = eb.EventBoss(game, sleep_fn=lambda s: None, to_map=game.to_map).run()
     assert result.status == "FAILED" and game.cleared == 2 and game.sent == 0
+
+
+def test_new_officer_row_is_not_the_skill_panel():
+    """"Le bao tan chi huy" in the event list read like "Ky nang chi huy": the list was closed five times (phone 4)."""
+    img = frame("events_new_officer")
+    assert eb.classify(img, eb.read_text(img)) == eb.Page.EVENTS

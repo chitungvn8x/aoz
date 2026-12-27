@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
+from daily_job import close_advert, on_home
 from event_boss import SHORT_COOLDOWN_S, EventBoss, _End
 from fleet_tracker import FleetTracker, count_when_visible
 
@@ -28,6 +29,20 @@ class TroopRecall(EventBoss):
         self._report, self._count = on_recall, count_fleets or self._count_on_map
 
     def _count_on_map(self) -> Optional[int]:
+        """So xe o ngoai. Trang quang cao che ban do cung dem ra 0, nen so 0 chi tinh khi dang thay ban do."""
+        for _ in range(3):
+            count = self._count_once()
+            if count or self.should_stop():
+                return count
+            for _ in range(2):                      # OCR co luc sot chu "Lien minh": nhin lai mot lan
+                img, text = self._look()
+                if text is not None and on_home(text):
+                    return count
+            if not close_advert(self, img):
+                return None
+        return None
+
+    def _count_once(self) -> Optional[int]:
         count, _ = count_when_visible(FleetTracker(), self.adapter.capture_game_area, timeout=30.0,
                                       check=lambda _: not self.should_stop(), adapter=self.adapter)
         return None if count is None else int(count)

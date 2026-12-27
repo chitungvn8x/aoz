@@ -66,7 +66,7 @@ def swap_with_button(name, row):
 @pytest.mark.parametrize("name,page", [
     ("city", "CITY"), ("port_menu", "PORT_MENU"), ("quest", "QUEST"), ("quest_card", "QUEST"), ("buy", "BUY"),
     ("buy_gold", "BUY"), ("toast_poor", "BUY"), ("sell", "SELL"), ("swap", "SWAP"), ("swap_heal", "SWAP"),
-    ("banner", "SWAP"), ("swapped", "SWAPPED"), ("confirm", "CONFIRM"), ("city_s10_main", "CITY"),
+    ("banner", "SWAP"), ("buy_oil_speedup", "BUY"), ("swapped", "SWAPPED"), ("confirm", "CONFIRM"), ("city_s10_main", "CITY"),
     ("city_s10_core", "CITY"), ("city_s10_zone04", "CITY")])
 def test_pages(name, page):
     assert page_of(no_bar(frame(name))) == page
@@ -76,6 +76,24 @@ def test_pages(name, page):
                                        ("confirm", "CONFIRM")])
 def test_pages_on_a_shorter_screen(name, page):
     assert page_of(frame(name)[:805]) == page          # S10+ height; assumes the page hangs from the top
+
+
+def test_quest_card_is_found_when_the_whole_row_is_misread():
+    """Phone 4, 2026-12-27: the card was on the screen, OCR of the full width skipped its title at every scale."""
+    from daily_job import find_card
+    img = frame("quest_card_missed")
+    hit = find_card(img, bm.CARD_TITLE)
+    assert hit and abs(hit.center[0] - 213) < 12 and abs(hit.center[1] - 264) < 8
+    assert find_card(img, "tham do phe tich") is None
+
+
+def test_the_buy_tab_with_an_oil_speedup_is_shopped_normally():
+    """'Tang toc xuong luyen dau' looked like the goods 'Dau mo' of the sell tab: nothing was bought."""
+    img = frame("buy_oil_speedup")
+    cells = [bm.read_cell(img, p) for p in bm.shop_buttons(img)]
+    assert len(cells) == 8
+    assert [(c.item.kind, c.price) for c in bm.buy_plan(cells, bm.ITEMS)] == [
+        ("commander_xp", 150), ("speedup", 225), ("speedup_build", 225)]
 
 
 def test_world_map_and_unknown():
@@ -219,11 +237,11 @@ def test_port_is_not_seen_elsewhere(name, folder):
 
 def test_ring_menu_button_is_the_market_not_the_login_reward():
     img = frame("port_menu")
-    label = bm.port_label(read_text(img)).center
-    x, y = bm.find_market_button(img, label)
+    assert bm.port_label(read_text(img))
+    x, y = bm.find_market_button(img)
     assert abs(x - 244) < 10 and abs(y - 430) < 10
     img[405:455, 220:270] = 60                       # only the neighbour left
-    assert bm.find_market_button(img, label) is None
+    assert bm.find_market_button(img) is None
 
 
 # -- fake game -----------------------------------------------------------
@@ -626,3 +644,13 @@ def test_ledger_is_per_account_and_survives_restart(tmp_path):
     assert not bm.MarketLedger(again, "a", clock).is_due()
     assert bm.MarketLedger(again, "a", clock).refresh_at() == NOW + 100
     assert bm.MarketLedger(again, "b", clock).is_due()
+
+
+def test_open_port_ring_is_known_without_its_label():
+    """OCR lost "Cang mau dich" on phone 4: the open ring was taken for the plain city and the Main Hall was tapped."""
+    img = cv2.imread(os.path.join(os.path.dirname(__file__), "fixtures", "black_market", "port_menu_no_label.jpg"))
+    img[245:272, 150:250] = 40           # the label OCR could not read
+    text = bm.read_text(img)
+    assert bm.port_label(text) is None and bm.classify(img, text) == bm.Page.PORT_MENU
+    x, y = bm.find_market_button(img)
+    assert abs(x - 243) < 6 and abs(y - 372) < 6

@@ -81,7 +81,25 @@ def find_card(img: np.ndarray, title: str) -> Optional[Hit]:
         hit = read_text(img, (0, .27, 1, 1), scale).find(title, threshold=.75)
         if hit:
             return hit
+    for column in range(3):                  # doc ca hang ba the thi OCR co luc bo sot mot tieu de (phone 4, 27/12)
+        hit = read_text(img, (column / 3, .27, (column + 1) / 3, 1), 3).find(title, threshold=.75)
+        if hit:
+            return hit
     return None
+
+
+def close_advert(job: EliteMonster, img: Optional[np.ndarray]) -> bool:
+    """Trang quang cao su kien dang che man hinh (do game bat len, hoac bam X cua truyen thanh dung luc no vua tat
+    nen trung bieu tuong su kien phia sau): dong bang X, khong thay X thi mot lan ESC. False neu khong phai quang cao."""
+    from city_expansion_task import find_banner_button, find_banner_close       # nap cham: tranh vong import
+    if img is None or find_banner_button(img) is None:
+        return False
+    close = find_banner_close(img)
+    if close:
+        job._tap(close, "X dong quang cao")
+    else:
+        job._esc("dong quang cao")
+    return True
 
 
 class DailyJob(EliteMonster):
@@ -132,6 +150,7 @@ class DailyJob(EliteMonster):
         """Tu thanh pho / ban do / bang nhiem vu: mo the `title` (khong dau) va bam 'Tiep tuc'."""
         swipes = 0
         opened_card = False
+        unknown = adverts = 0
         for _ in range(24):
             self._check_stop()
             img, text = self._look()
@@ -176,6 +195,10 @@ class DailyJob(EliteMonster):
                 continue
             if on_home(text):
                 self._tap((int(.285 * w), int(.965 * h)), "Nhiem vu")
+                continue
+            unknown += 1
+            if unknown >= 2 and adverts < 3 and close_advert(self, img):    # lan dau co the la hieu ung chuyen trang
+                unknown, adverts = 0, adverts + 1
                 continue
             self._wait(1.0)
         self._save(self._look()[0], "quest_not_opened")

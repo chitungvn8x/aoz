@@ -50,6 +50,13 @@ class NewScreen(str, Enum):
     RENAME = "RENAME"
 
 
+def name_taken(img: Optional[np.ndarray]) -> bool:
+    """Dong bao "Rat tiec la da co nguoi su dung ten nay roi!" hien ngay tren bang Doi ten."""
+    return img is not None and any(
+        read_text(img, (.05, .20, .95, .32), scale).find("da co nguoi su dung ten nay roi", threshold=.68)
+        for scale in (3, 2))
+
+
 class CreationResult(str, Enum):
     CREATED = "CREATED"                      # vao duoc thanh pho va da doi ten
     ALREADY_CREATED = "ALREADY_CREATED"
@@ -60,6 +67,7 @@ class CreationResult(str, Enum):
     LOGIN_FAILED = "LOGIN_FAILED"
     WAIT_USER_TIMEOUT = "WAIT_USER_TIMEOUT"
     RENAME_NOT_FREE = "RENAME_NOT_FREE"
+    NAME_TAKEN = "NAME_TAKEN"                # game bao ten thanh pho da co nguoi dung
     CREDENTIAL_ERROR = "CREDENTIAL_ERROR"
 
 
@@ -643,5 +651,9 @@ class AccountCreationTask(CityExpansionTask):
             save_debug_frame(shot, "", "account_creation", "rename_unread")
             raise _End(CreationResult.RENAME_NOT_FREE, "Ten moi hien tren bang khong dung sau 3 lan go, chua bam Doi ten")
         self._tap((.5 * text.width, .646 * text.height), "Doi ten (mien phi)")
+        for _ in range(2):                         # dong bao chi hien khoang 4 giay
+            if name_taken(self.adapter.capture()):
+                raise _End(CreationResult.NAME_TAKEN,
+                           f"Ten '{self.config.city_name}' da co nguoi su dung trong game, can dat ten khac")
         self._rename_sent = True
         self._name_waits = 0

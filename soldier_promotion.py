@@ -220,6 +220,12 @@ def is_running(img: np.ndarray, gate: Point) -> bool:
     return longest >= 4
 
 
+def needs_higher_city(img: np.ndarray) -> bool:
+    """Dong bao "Duoc mo khi thanh pho dat cap Lv.x" sau khi bam nut o thanh pho moi."""
+    return any(read_text(img, (.05, .2, .95, .32), scale).find("duoc mo khi thanh pho dat cap", threshold=.7)
+               for scale in (3, 2))
+
+
 @dataclass
 class PromotionResult:
     status: str                  # SENT / BUSY / NONE / FAILED / STOPPED
@@ -317,6 +323,8 @@ class SoldierPromotion(DailyJob):
                 button = find_ring_button(img)
                 if button:
                     self._tap(button, "Thang chuc binh si")
+                    if needs_higher_city(self._see()[0]):
+                        raise _End("NONE", "chưa mở khóa, thành phố còn thấp cấp")
                     continue
                 busy += 1
                 if busy >= 2:

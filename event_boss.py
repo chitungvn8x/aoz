@@ -157,7 +157,8 @@ def classify(img: np.ndarray, text: ScreenText) -> Page:
     if f("trieu hoi toan quan", (.2, .32, .8, .62), .72):
         return Page.SKILL_USE
     # Tai khoan cap thap khong co hang ky nang chien dau o day: ca bang nam thap hon 80 px.
-    if f("ky nang chi huy", (.3, .55, .7, .82), .75):
+    # Danh sach su kien co dong "Le bao tan chi huy" giong toi 0.76 (phone 4, 27/12); bang ky nang that doc duoc 1.0.
+    if f("ky nang chi huy", (.3, .55, .7, .82), .85) and not f("su kien", (.35, 0, .65, .05), .75):
         return Page.SKILLS
     if f("tan cong 1 lan", (.1, .58, .58, .72), .72):
         return Page.ATTACK
@@ -170,6 +171,12 @@ def classify(img: np.ndarray, text: ScreenText) -> Page:
     if f("lien minh", (.6, .95, .95, 1), .7) or find_skills_button(img):
         return Page.MAP
     return Page.UNKNOWN
+
+
+def not_started(img: np.ndarray) -> bool:
+    """Bang boss mo duoc truoc ngay danh: dong ho ghi "4d 21:51:37 se bat dau", khong co nut Cong."""
+    return any(read_text(img, crop, scale).find("se bat dau", threshold=.7)
+               for scale in (5, 4, 6) for crop in ((.3, .045, .9, .09), (.35, .05, .75, .08)))
 
 
 def read_count(img: np.ndarray) -> Tuple[Optional[int], Optional[Point]]:
@@ -445,7 +452,10 @@ class EventBoss(EliteMonster):
             return
         left, button = read_count(img)
         if left is None:
-            if self._miss("count") >= 5:
+            tries = self._miss("count")
+            if tries == 2 and not_started(img):
+                raise _End("NO_EVENT", "Mat the chu mau chua bat dau")
+            if tries >= 5:
                 self._save(img, "no_count")
                 raise _End("FAILED", "Khong doc duoc so luot tren nut Cong")
             self._wait(1)

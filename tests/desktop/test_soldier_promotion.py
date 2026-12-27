@@ -278,3 +278,22 @@ def test_camera_goes_from_the_start_position_to_the_gate(ready):
         assert adapter._go_to_gate() is ready
     steps = [(c.args[0].direction, c.args[0].distance) for c in task.navigator.execute_swipe_step.call_args_list]
     assert steps == ([("UP", 250), ("RIGHT", 80)] if ready else [])
+
+
+def test_a_city_that_is_too_low_ends_after_one_tap(monkeypatch):
+    """Phone 4, 27/12: "Duoc mo khi thanh pho dat cap Lv.x" was not read and the button was tapped five times."""
+    low = cv2.imread(os.path.join(os.path.dirname(__file__), "fixtures", "promotion", "city_too_low.jpg"))
+    assert sp.needs_higher_city(low) and not any(sp.needs_higher_city(frame(n)) for n in ("ring_p4", "idle_p4", "page_gun_p4"))
+    game = Game()
+    real_click, real_look, shown = game.click, game.capture_game_area, []
+
+    def click(x, y):
+        real_click(x, y)
+        if game.page == "promote":
+            game.page = "city"
+            shown.append(1)
+
+    game.click = click
+    game.capture_game_area = lambda: low if shown else real_look()
+    result = play(game)
+    assert result.status == "NONE" and len(shown) == 1 and game.sent == []

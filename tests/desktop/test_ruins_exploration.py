@@ -535,3 +535,13 @@ def test_ledger_days_attempts_and_restart(tmp_path):
     assert not again.is_done()
     again.note_attempt()
     assert again.is_done()                              # two unfinished tries are enough for one day
+
+
+def test_a_new_city_with_every_zone_locked_is_done_for_today():
+    """Phone 4, 27/12: the chains hide every zone title, so the page looked like it never loaded."""
+    assert re_.all_locked(frame("zones_all_locked")) and not re_.all_locked(frame("zones_p3"))
+    game = FakeGame()
+    real = game.picture
+    game.picture = lambda: frame("zones_all_locked") if game.page == "zones" else real()
+    result, ledger = play(game)
+    assert result.done and ledger.is_done() and game.sent == [] and game.page in ("map", "ring")

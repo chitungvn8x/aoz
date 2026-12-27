@@ -20,8 +20,8 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
-from daily_job import (CardOutcome, DailyJob, Stopped, add_failure, button_color, daily_tab_open, failed_enough, on_home,
-                       read_int)
+from daily_job import (CardOutcome, DailyJob, Stopped, add_failure, button_color, close_advert, daily_tab_open, failed_enough,
+                       on_home, read_int)
 from elite_monster import Point, game_day
 from screen_text import ScreenText, fold, read_text
 
@@ -168,14 +168,15 @@ def classify(img: np.ndarray, text: ScreenText) -> Page:
         buys = len(text.find_all("mua", (.2, .35, 1, 1), .8))
         if goods >= 2 and buys == 0:
             return Page.SELL
-        if goods == 0 and buys >= 3:
+        if goods < 2 and buys >= 3:                  # "Tang toc xuong luyen dau" doc na na "dau mo"
             return Page.BUY
         return Page.SHOP
     if f("hoan thanh co the nhan thuong", (.2, .36, .8, .45), .65) or daily_tab_open(text) \
             or f("nhiem vu", (.3, 0, .7, .045), .75):
         return Page.QUEST
     home = _home_page(img, text)
-    if home == Page.CITY and port_label(text):
+    # OCR co luc sot nhan "Cang mau dich" (phone 4, 27/12) nen nhan them theo hinh nut trong vong.
+    if home == Page.CITY and (port_label(text) or find_market_button(img)):
         return Page.PORT_MENU
     return home or Page.UNKNOWN
 
@@ -204,11 +205,14 @@ def find_port(img: np.ndarray, threshold: float = .62) -> Optional[Point]:
     return x_y if x_y is None or .08 * w < x_y[0] < .85 * w else None      # hai ria la icon cua game
 
 
-def find_market_button(img: np.ndarray, label: Point) -> Optional[Point]:
-    """Nut "Giao dich cho den" trong vong nut: chi nhan theo hinh, nut ben canh la Phan thuong dang nhap."""
-    x0, y0 = max(0, label[0] - 110), label[1]
+def find_market_button(img: np.ndarray) -> Optional[Point]:
+    """Nut "Giao dich cho den" trong vong nut: chi nhan theo hinh, nut ben canh la Phan thuong dang nhap.
+
+    Do tren 802 anh that ca kich ban: co nut >= .83, khong co <= .59.
+    """
+    x0, y0 = 0, int(.15 * img.shape[0])
     tpl = _template("BlackMarket/icon_ring_market")
-    score, (x, y) = _match(img[y0:y0 + 230, x0:label[0] + 110], tpl)
+    score, (x, y) = _match(img[y0:int(.85 * img.shape[0])], tpl)
     return (x0 + x + tpl.shape[1] // 2, y0 + y + tpl.shape[0] // 2) if score >= .75 else None
 
 
@@ -271,7 +275,10 @@ def parse_minutes(inside: str) -> Optional[int]:
 
 
 def _read_name_once(img: np.ndarray, crop, scale: float) -> Item:
-    lines = sorted(read_text(img, crop, scale).lines, key=lambda line: min(w.box[1] for w in line))
+    return _parse_name(sorted(read_text(img, crop, scale).lines, key=lambda line: min(w.box[1] for w in line)))
+
+
+def _parse_name(lines) -> Item:
     for line in lines:
         for a, b in zip(line, line[1:]):
             if b.box[0] - a.box[2] > 12:         # mat mot tu o giua: "Tang toc [...] (5 Phut)"
@@ -285,6 +292,24 @@ def _read_name_once(img: np.ndarray, crop, scale: float) -> Item:
     if kind == "speedup" and len(lines) != 1:    # ten ngan, luon mot dong: hai dong la ten khac bi doc thieu
         kind = None
     return Item(kind, minutes if kind in SPEEDUPS else None, None, whole)
+
+
+def _read_name_stacked(img: np.ndarray, box: Tuple[int, int, int, int]) -> Optional[Item]:
+    """Ten ngan mot dong ("Tang toc (5 Phut)") hay bi OCR bo qua: xep dong chu thanh nhieu hang roi doc, moi hang
+    doc duoc phai cho cung mot ket qua va phai du so hang."""
+    part = img[max(0, box[1]):box[3], max(0, box[0]):box[2]]
+    if part.size == 0:
+        return None
+    grey = cv2.cvtColor(part, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    ink = np.where(((grey - np.median(grey)) > 45).sum(axis=1) >= 3)[0]
+    if len(ink) < 5 or ink[-1] - ink[0] > 18:            # hai dong chu hoac dinh vien o
+        return None
+    row = part[max(0, ink[0] - 3):ink[-1] + 4]
+    rows = 5
+    sheet = cv2.resize(np.tile(row, (rows, 1, 1)), None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+    items = [_parse_name([line]) for line in read_text(sheet, None, 1).lines]
+    kinds = {(i.kind, i.minutes) for i in items}
+    return items[0] if len(items) >= 3 and len(kinds) == 1 and items[0].kind is not None else None
 
 
 def _surely_other(names: Sequence[str]) -> bool:
@@ -315,6 +340,10 @@ def read_name(img: np.ndarray, box: Tuple[int, int, int, int]) -> Item:
         seen[key] += 1
         if seen[key] >= 2:
             return Item(*key, None, item.name) if len(seen) == 1 else Item(None, name=item.name)
+    if len(seen) <= 1:
+        item = _read_name_stacked(img, box)
+        if item is not None and (not seen or (item.kind, item.minutes) in seen):
+            return item
     name = max(names, key=len)
     return Item("other" if not seen and _surely_other(names) else None, name=name)
 
@@ -592,6 +621,8 @@ class BlackMarket(DailyJob):
                 unknown += 1
                 if unknown >= 6:
                     break
+                if page == Page.UNKNOWN and unknown in (2, 4) and close_advert(self, self._img):
+                    continue
                 self._wait(1.0)
             else:
                 self._close(f"roi {page.value}")
@@ -634,7 +665,7 @@ class BlackMarket(DailyJob):
             if self._page in IN_SHOP:
                 return True
             if self._page == Page.PORT_MENU:
-                spot = find_market_button(img, port_label(text).center)
+                spot = find_market_button(img)
                 if spot is not None and menu_taps < 3:
                     menu_taps += 1
                     self._tap(spot, "Giao dich cho den")
@@ -643,7 +674,7 @@ class BlackMarket(DailyJob):
                 misses += 1
             elif self._page == Page.CITY:
                 spot = find_port(img)
-                if spot is None and centered and misses >= 2:      # game vua dua cang vao giua man hinh
+                if spot is None and centered and misses >= 2 and not port_taps:      # game vua dua cang vao giua man hinh
                     spot = int(.505 * img.shape[1]), int(.468 * img.shape[0])
                 if spot is not None and port_taps < 3:
                     port_taps += 1
