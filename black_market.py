@@ -659,7 +659,7 @@ class BlackMarket(DailyJob):
 
     def _port_to_shop(self, centered: bool = False) -> bool:
         """Thanh pho dang thay cang -> bam cang -> dung nhan Cang mau dich -> bam Giao dich cho den."""
-        port_taps = menu_taps = misses = 0
+        port_taps = menu_taps = misses = adverts = 0
         for _ in range(16):
             img, text = self._look()
             if self._page in IN_SHOP:
@@ -683,6 +683,9 @@ class BlackMarket(DailyJob):
                 misses += 1
             else:
                 misses += 1
+                if self._page == Page.UNKNOWN and misses in (2, 4) and adverts < 3 and close_advert(self, img):
+                    adverts, misses = adverts + 1, 0
+                    continue
             if misses >= 6:
                 break
             self._wait(1.0)

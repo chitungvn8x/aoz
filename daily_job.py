@@ -13,7 +13,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from elite_monster import EliteMonster, Point, game_day
+from elite_monster import EliteMonster, Point, game_day, on_home
 from screen_text import Hit, ScreenText, read_text
 
 
@@ -66,11 +66,6 @@ def read_int(text: str) -> Optional[int]:
     return int(found[0]) if len(found) == 1 else None
 
 
-def on_home(text: ScreenText) -> bool:
-    """Thanh pho hoac ban do: thanh menu duoi con hien 'Lien minh'."""
-    return text.find("lien minh", (.6, .95, .95, 1), .7) is not None
-
-
 def daily_tab_open(text: ScreenText) -> bool:
     return text.find("tich diem hien tai", (0, .1, .45, .16), .65) is not None
 
@@ -88,11 +83,28 @@ def find_card(img: np.ndarray, title: str) -> Optional[Hit]:
     return None
 
 
+def is_alliance_war(img: np.ndarray) -> bool:
+    """Bang "Lien minh doi chien sap bat dau" game tu bat len khi ve thanh pho (28/12: che mat cang)."""
+    return any(read_text(img, (0, .33, 1, .43), scale).find("lien minh doi chien sap bat dau", threshold=.7)
+               for scale in (2.5, 3.5))
+
+
 def close_advert(job: EliteMonster, img: Optional[np.ndarray]) -> bool:
     """Trang quang cao su kien dang che man hinh (do game bat len, hoac bam X cua truyen thanh dung luc no vua tat
     nen trung bieu tuong su kien phia sau): dong bang X, khong thay X thi mot lan ESC. False neu khong phai quang cao."""
     from city_expansion_task import find_banner_button, find_banner_close       # nap cham: tranh vong import
-    if img is None or find_banner_button(img) is None:
+    if img is None:
+        return False
+    if is_alliance_war(img):
+        # Khong bam nut "Doi lien minh". ESC truoc; van con thi cham ra vung toi ben duoi bang.
+        job._war_closes = getattr(job, "_war_closes", 0) + 1
+        if job._war_closes % 2:
+            job._esc("dong bang Lien minh doi chien")
+        else:
+            h, w = img.shape[:2]
+            job._tap((w // 2, int(.88 * h)), "cham ra ngoai bang Lien minh doi chien")
+        return True
+    if find_banner_button(img) is None:
         return False
     close = find_banner_close(img)
     if close:
@@ -108,26 +120,8 @@ class DailyJob(EliteMonster):
     TAG = "DailyJob"
     LOG_FOLDER = "daily_job"
 
-    def _look(self):
-        """Doc ca anh hay sot chu "Lien minh" cua thanh menu (4/40 anh that): doc rieng dai menu o ti le lon hon.
-
-        Neu coi nham ban do la man hinh la thi mot lan ESC se mo bang Thoat game.
-        """
-        img, text = super()._look()
-        if text is None or on_home(text) or not self._menu_lit(img):
-            return img, text
-        for scale in (3, 4):
-            strip = read_text(img, (0, .95, 1, 1), scale)
-            if on_home(strip):
-                text.lines.extend(strip.lines)
-                break
-        return img, text
-
-    @staticmethod
-    def _menu_lit(img) -> bool:
-        """Thanh menu sang binh thuong (do duoc >= 170); bi hop thoai lam toi thi con khoang 60."""
-        h, w = img.shape[:2]
-        return float(np.percentile(img[int(.975 * h):, int(.7 * w):int(.84 * w)], 99)) >= 120
+    def _menu_unread(self, text) -> bool:
+        return not on_home(text)
 
     def _check_stop(self) -> None:
         if self.should_stop():

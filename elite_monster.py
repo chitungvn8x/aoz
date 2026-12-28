@@ -79,6 +79,11 @@ def classify(text: ScreenText) -> Page:
     return Page.UNKNOWN
 
 
+def on_home(text: ScreenText) -> bool:
+    """Thanh pho hoac ban do: thanh menu duoi con hien 'Lien minh'."""
+    return text.find("lien minh", (.6, .95, .95, 1), .7) is not None
+
+
 def _colored(img: np.ndarray, center: Point) -> bool:
     """Nut bam duoc co mau; het luot thi nut mau xam."""
     x, y = center
@@ -163,6 +168,7 @@ class EliteMonster:
         self.adapter = adapter
         self.to_map = to_map
         self._cleared = 0                # so lan da dong man hinh la
+        self._map_seen = False           # to_map vua xac nhan dang o ban do (nhan bang hinh, khong bang chu)
         self.screenshot_dir = screenshot_dir
         self.max_runtime_s, self.settle_s = max_runtime_s, settle_s
         self.sleep_fn, self.should_stop = sleep_fn, should_stop
@@ -189,6 +195,12 @@ class EliteMonster:
             page = classify(text) if text else Page.UNKNOWN
             if page == Page.UNKNOWN:
                 unknown += 1
+                if self._map_seen and before is None and img is not None and self._menu_lit(img):
+                    # May farm doc sot chu "Lien minh" (28/12): bam theo vi tri, trang sau van phai doc duoc.
+                    self._map_seen = False
+                    h, w = img.shape[:2]
+                    self._tap((int(.765 * w), int(.98 * h)), "Lien minh (theo vi tri)")
+                    continue
                 # Dang cho ket qua tran thi khong dong: ESC co the bo do tran.
                 if unknown == 4 and before is None and self._clear_unknown():
                     unknown = 0
@@ -198,7 +210,7 @@ class EliteMonster:
                     return False, "Gap man hinh la (co the tai khoan chua co lien minh)"
                 self.sleep_fn(1.0)
                 continue
-            unknown = 0
+            unknown, self._map_seen = 0, False
             repeats = repeats + 1 if page == previous else 0
             previous = page
             # Tran dau khong bo qua duoc van tu ket thuc, nen man hinh tran duoc cho lau hon.
@@ -288,7 +300,25 @@ class EliteMonster:
         height = img.shape[0]
         self._top, bottom = get_viewport_insets(height)      # adapter do lai o moi lan chup
         img = img[self._top:height - bottom]
-        return img, read_text(img)
+        text = read_text(img)
+        if self._menu_unread(text) and self._menu_lit(img):
+            # Doc ca anh hay sot chu "Lien minh" cua thanh menu (4/40 anh that): doc rieng dai menu o ti le lon hon.
+            # Neu coi nham ban do la man hinh la thi mot lan ESC se mo bang Thoat game.
+            for scale in (3, 4):
+                strip = read_text(img, (0, .95, 1, 1), scale)
+                if on_home(strip):
+                    text.lines.extend(strip.lines)
+                    break
+        return img, text
+
+    def _menu_unread(self, text: ScreenText) -> bool:
+        return classify(text) == Page.UNKNOWN
+
+    @staticmethod
+    def _menu_lit(img) -> bool:
+        """Thanh menu sang binh thuong (do duoc >= 170); bi hop thoai lam toi thi con khoang 60."""
+        h, w = img.shape[:2]
+        return float(np.percentile(img[int(.975 * h):, int(.7 * w):int(.84 * w)], 99)) >= 120
 
     def _tap(self, point: Point, why: str) -> None:
         self._log(f"TAP {tuple(point)} {why}")
@@ -308,7 +338,8 @@ class EliteMonster:
             self._esc("dong man hinh la (quang cao)")
         else:
             self._log("Man hinh la (quang cao?): dong va ve lai ban do")
-            self.to_map()
+            reached = self.to_map()
+            self._map_seen = bool(reached[0] if isinstance(reached, tuple) else reached)
         return True
 
     def _esc(self, why: str) -> None:

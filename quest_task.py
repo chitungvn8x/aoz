@@ -969,6 +969,12 @@ class QuestTask:
         # F7: an already-open Growth tab must still return to Daily first.
         qd_already, _ = self.detector.detect_quest_daily(screenshot)
         qg_already, _ = self.detector.detect_quest_growth(screenshot)
+        if qd_already or qg_already:
+            # The tab check goes by brightness: glittering water over a dark top bar passed for Growth (28/12).
+            full = self._full_frame(screenshot)
+            if self._detect_main_city(full) or self._detect_world_map(full):
+                print("[QuestTask] City or map is showing; the quest dialog is not open")
+                qd_already = qg_already = False
         if qd_already:
             print("[QuestTask] Quest dialog is already open on Daily Quest")
             return True

@@ -443,6 +443,16 @@ class _End(Exception):
         self.done, self.summary = done, summary
 
 
+class _FleetsOut(Exception):
+    """Het dao quan xuat chinh: xe thu thap dang o ngoai ma ky nang trieu hoi con hoi."""
+
+
+def fleets_out(img: np.ndarray) -> bool:
+    """Hop thoai "Tat ca dao quan xuat chinh da dat gioi han" sau khi bam Xuat phat."""
+    return any(read_text(img, (0, .42, 1, .52), scale).find("dao quan xuat chinh da dat gioi han", threshold=.7)
+               for scale in (2.5, 3.5))
+
+
 class RuinsExploration(DailyJob):
     TAG = "Ruins"
     LOG_FOLDER = "ruins_exploration"
@@ -477,6 +487,10 @@ class RuinsExploration(DailyJob):
                 self._play_zone(key)
             done = not self._incomplete
             reason = "xong các khu" if done else "chưa xong: " + "; ".join(self._incomplete)
+        except _FleetsOut:
+            done, reason = False, "tất cả đội xe đang ở ngoài, để lượt sau"
+            if self._entered:
+                self.ledger.note_attempt(-1)         # chua danh gi: khong tinh la mot lan thu
         except _End as end:
             done, reason = end.done, end.summary
         except Stopped:
@@ -819,6 +833,9 @@ class RuinsExploration(DailyJob):
                 self._log("Chua thay thanh Cong: van cho du thoi gian roi kiem tra so luot")
                 return started, False
             elif page == Page.UNKNOWN:
+                if fleets_out(img):
+                    self._esc("dong bang het dao quan")      # hai nut dan toi VIP va Xuong xe: khong bam
+                    raise _FleetsOut()
                 unknown += 1
                 if unknown >= 4:
                     self._leave_unknown()

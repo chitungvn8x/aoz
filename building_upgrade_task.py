@@ -1958,33 +1958,46 @@ class BuildingUpgradeTask:
             except Exception:
                 pass
 
-        # Task-local fallback: match btn_exit_cancel_khong
-        candidates = [screenshot]
-        if len(screenshot.shape) == 3 and screenshot.shape[2] == 3:
-            candidates.append(cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB))
+        # The title is mandatory: the "Khong" button alone also matches other blue buttons.
+        # On the farm (2026-12-28) it pressed "Doi lien minh" on the alliance war popup.
+        spot = self._find_exit_cancel(screenshot)
+        if spot is None:
+            return False
+        logger.info("[ExitModalIntercept] Detected Exit Game modal. Clicking 'Khong' at (%d, %d)...", *spot)
+        if hasattr(self.adapter, "click"):
+            self.adapter.click(*spot)
+        self.sleep_fn(1.0)
+        return True
 
-        for sc in candidates:
-            sh, sw = sc.shape[:2]
-            for p_dir in [
-                os.path.join(self.config.landmark_dir, "..", "..", "patterns", "Shared"),
-                os.path.join("patterns", "Shared"),
-                r"D:\Automation AI Tool\AOZ\patterns\Shared",
-            ]:
-                p_btn = os.path.join(p_dir, "btn_exit_cancel_khong.png")
-                if os.path.exists(p_btn):
-                    pat = cv2.imread(p_btn)
-                    if pat is not None and sh >= pat.shape[0] and sw >= pat.shape[1]:
-                        res = cv2.matchTemplate(sc, pat, cv2.TM_SQDIFF_NORMED)
-                        min_v, _, min_l, _ = cv2.minMaxLoc(res)
-                        if min_v <= 0.15:
-                            cx = min_l[0] + pat.shape[1] // 2
-                            cy = min_l[1] + pat.shape[0] // 2
-                            logger.info("[ExitModalIntercept] Detected Exit Game modal. Clicking 'Không' at (%d, %d)...", cx, cy)
-                            if hasattr(self.adapter, "click"):
-                                self.adapter.click(cx, cy)
-                            self.sleep_fn(1.0)
-                            return True
-        return False
+    def _find_exit_cancel(self, screen: np.ndarray) -> Optional[Tuple[int, int]]:
+        """Centre of "Khong" on the exit-game dialog; None unless its title stands above the button."""
+        if screen is None or screen.size == 0:
+            return None
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns", "Shared")
+        title = cv2.imread(os.path.join(folder, "exit_game_dialog_title.png"))
+        button = cv2.imread(os.path.join(folder, "btn_exit_cancel_khong.png"))
+        if title is None or button is None:
+            return None
+        views = [screen]
+        if len(screen.shape) == 3 and screen.shape[2] == 3:
+            views.append(cv2.cvtColor(screen, cv2.COLOR_BGR2RGB))
+        if screen.shape[0] < title.shape[0] or screen.shape[1] < title.shape[1]:
+            return None
+        found = []
+        for view in views:
+            score, _, spot, _ = cv2.minMaxLoc(cv2.matchTemplate(view, title, cv2.TM_SQDIFF_NORMED))
+            found.append((score, spot[1], view))
+        for score, y, view in sorted(found, key=lambda f: f[0]):        # the right colour order fits best
+            if score > 0.15:
+                break
+            top = y + title.shape[0]
+            below = view[top:]
+            if below.shape[0] < button.shape[0] or below.shape[1] < button.shape[1]:
+                continue
+            score, _, spot, _ = cv2.minMaxLoc(cv2.matchTemplate(below, button, cv2.TM_SQDIFF_NORMED))
+            if score <= 0.15:
+                return spot[0] + button.shape[1] // 2, top + spot[1] + button.shape[0] // 2
+        return None
 
     def _is_exit_modal_present(self, screen: np.ndarray) -> bool:
         if screen is None or screen.size == 0:
@@ -1996,19 +2009,7 @@ class BuildingUpgradeTask:
                     return True
             except Exception:
                 pass
-        for p_dir in [
-            os.path.join(self.config.landmark_dir, "..", "..", "patterns", "Shared"),
-            os.path.join("patterns", "Shared"),
-            r"D:\Automation AI Tool\AOZ\patterns\Shared",
-        ]:
-            p_btn = os.path.join(p_dir, "btn_exit_cancel_khong.png")
-            if os.path.exists(p_btn):
-                pat = cv2.imread(p_btn)
-                if pat is not None and screen.shape[0] >= pat.shape[0] and screen.shape[1] >= pat.shape[1]:
-                    res = cv2.matchTemplate(screen, pat, cv2.TM_SQDIFF_NORMED)
-                    if cv2.minMaxLoc(res)[0] <= 0.15:
-                        return True
-        return False
+        return self._find_exit_cancel(screen) is not None
 
     def _is_modal_active(self, screen: np.ndarray) -> Tuple[bool, str]:
         """Check if an overlay, modal dialog, or exit modal is active on screen."""
