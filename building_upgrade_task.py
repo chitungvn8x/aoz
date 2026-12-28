@@ -108,7 +108,7 @@ BUILDING_NAMES_VI: Dict[str, str] = {
     BuildingType.TRAINING_GROUNDS.value: "Bãi tập binh (Training Grounds)",
     BuildingType.MINERAL_MINE.value: "Mỏ khoáng sản (Mineral Mine)",
     BuildingType.MEDIC_STATION.value: "Căn cứ phục hồi (Medic Station)",
-    BuildingType.CAMP.value: "Trại bộ binh (Camp)",
+    BuildingType.CAMP.value: "Doanh trại Dũng sĩ (Camp)",
     BuildingType.FACTORY.value: "Xưởng công nghệ (Factory)",
     BuildingType.WORKSHOP.value: "Xưởng cơ giới (Workshop)",
     BuildingType.DISPATCH_CENTER.value: "Trung tâm điều hành (Dispatch Center)",
@@ -147,6 +147,20 @@ def read_panel_building(img: np.ndarray) -> Tuple[Optional[str], float, str]:
     return key, score, title
 
 
+def read_panel_level(img: np.ndarray) -> Optional[int]:
+    """Current level on an open upgrade panel ("Lv.12 > Lv.13"); None unless both numbers read and follow each other."""
+    import re
+    from city_expansion_task import read_upgrade_level
+    from screen_text import read_text
+    level = read_upgrade_level(img)
+    for scale in (3.5, 6, 2.5) if level is None else ():     # some frames only read at an odd size
+        row = " ".join(t for t, _ in read_text(img, (.3, .36, .7, .44), scale).line_texts())
+        hits = [int(n.replace("l", "1").replace("I", "1")) for n in re.findall(r"[Ll][vVyY][.,: ]*([\dlI]{1,2})(?![\dlI])", row)]
+        if len(hits) == 2 and hits[1] == hits[0] + 1:
+            return hits[0]
+    return level
+
+
 # Legacy alias translation map for old config inputs
 BUILDING_KEY_ALIASES: Dict[str, str] = {
     "building_alliance_city": "building_main_hall",
@@ -176,6 +190,27 @@ UNIQUE_BUILDING_KEYS = frozenset({
     BuildingType.EMBASSY.value, BuildingType.GARAGE.value,
     BuildingType.RECON_CENTER.value, BuildingType.DISPATCH_CENTER.value,
 })
+
+
+# Buildings the user can cap: key -> (config field, default level, name in messages).
+GAME_MAX_LEVEL = 30
+LEVEL_LIMITS: Dict[str, Tuple[str, int, str]] = {
+    BuildingType.MAIN_HALL.value: ("main_hall_max_level", 20, "Chủ thành"),
+    BuildingType.WORKSHOP.value: ("workshop_max_level", 10, "Xưởng cơ giới"),
+    BuildingType.CAMP.value: ("camp_max_level", 10, "Doanh trại Dũng sĩ"),
+}
+
+
+def level_limits(config: Any) -> Dict[str, int]:
+    """Highest level the bot may build each capped building to; a missing or unusable value means the default."""
+    limits = {}
+    for key, (name, default, _) in LEVEL_LIMITS.items():
+        try:
+            level = int(getattr(config, name, default))
+        except (TypeError, ValueError, OverflowError):
+            level = default
+        limits[key] = min(level, GAME_MAX_LEVEL) if level >= 1 else default
+    return limits
 
 
 class BuildingUpgradeState(str, Enum):
@@ -222,6 +257,8 @@ class BuildingUpgradeResult(str, Enum):
     TECHNICAL_FAILURE = "TECHNICAL_FAILURE"
     DEPENDENCY_APPROVAL_REQUIRED = "DEPENDENCY_APPROVAL_REQUIRED"
     PLAZA_NOT_LIBERATED = "PLAZA_NOT_LIBERATED"
+    LEVEL_LIMIT_REACHED = "LEVEL_LIMIT_REACHED"      # a normal end: the user's level limit
+    LEVEL_UNREADABLE = "LEVEL_UNREADABLE"            # capped building, level not read: nothing pressed
     CANCELLED = "CANCELLED"
 
 
@@ -258,6 +295,8 @@ class BuildingUpgradeEventType(str, Enum):
 _RESULT_TO_ERROR: Dict[BuildingUpgradeResult, Tuple[Optional[str], Optional[bool], Optional[str]]] = {
     BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED: (None, False, "Await explicit dependency upgrade approval"),
     BuildingUpgradeResult.PLAZA_NOT_LIBERATED: ("ERR_PLAZA_NOT_LIBERATED", False, "Liberate the plaza in the game first"),
+    BuildingUpgradeResult.LEVEL_LIMIT_REACHED: (None, None, None),
+    BuildingUpgradeResult.LEVEL_UNREADABLE: ("ERR_LEVEL_UNREADABLE", True, "Try again; the level on the upgrade panel was not readable"),
     BuildingUpgradeResult.SUCCESS: (None, None, None),
     BuildingUpgradeResult.QUEUE_BUSY: (BuildingUpgradeErrorCode.ERR_QUEUE_BUSY.value, False, "Wait for active upgrade to complete"),
     BuildingUpgradeResult.NOT_FOUND: (BuildingUpgradeErrorCode.ERR_TARGET_NOT_FOUND.value, True, "Check city layout or adjust scan parameters"),
@@ -282,6 +321,7 @@ _RESULT_TO_ERROR: Dict[BuildingUpgradeResult, Tuple[Optional[str], Optional[bool
 
 _CANONICAL_RESULT_CODES: Dict[BuildingUpgradeResult, Optional[str]] = {
     BuildingUpgradeResult.SUCCESS: None,
+    BuildingUpgradeResult.LEVEL_LIMIT_REACHED: None,
     BuildingUpgradeResult.QUEUE_BUSY: "ERR_QUEUE_BUSY",
     BuildingUpgradeResult.BLOCKED_BY_CITY_HALL: "ERR_MAIN_HALL_REQUIRED",
     BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED: "ERR_DEPENDENCY_APPROVAL_REQUIRED",
@@ -321,6 +361,10 @@ SAFE_STOP_RESULTS = frozenset({
 })
 
 
+# Results of the level check of a capped building.
+LEVEL_HOLD_RESULTS = frozenset({BuildingUpgradeResult.LEVEL_LIMIT_REACHED, BuildingUpgradeResult.LEVEL_UNREADABLE})
+
+
 @dataclass
 class BuildingUpgradeConfig:
     target_building: str = BuildingType.MAIN_HALL.value
@@ -348,6 +392,12 @@ class BuildingUpgradeConfig:
     # Players put buildings on different plots, so a type may stand outside its usual zones: go on through
     # the remaining zones until one can be upgraded. None = auto (on for PhoneFarmAdapter).
     search_other_zones: Optional[bool] = None
+    # Level limits: "10" means the upgrade to 11 is never started, also not for another building that needs it.
+    main_hall_max_level: int = 20
+    workshop_max_level: int = 10
+    camp_max_level: int = 10
+    # Obey the limits above. None = auto (on for PhoneFarmAdapter, whose panels can be read).
+    enforce_level_limits: Optional[bool] = None
 
 
 BUILD_DONE_BUFFER_S = 60.0
@@ -673,7 +723,9 @@ class ZoneNavigator:
     # bubble...) is swallowed by the game and the camera does not move. Seen live
     # on Phone 07 (2026-12-17) for the 3rd step of ZONE_06_RESOURCE_B.
     DRAG_MOVE_THRESHOLD = 8.0
-    DRAG_START_OFFSETS = (-90, 90, -170, 170)
+    # One retry only: a drag that fails twice from different places has reached the edge of the city
+    # (farm 2026-12-28: five tries at every edge, 11 s each).
+    DRAG_START_OFFSETS = (-90,)
 
     def _raw_swipe(self, sx: int, sy: int, ex: int, ey: int) -> None:
         try:
@@ -807,6 +859,7 @@ def camera_map(a, b, moved: bool = False) -> Optional[Callable[[float, float], T
 class CandidateRejectionReason(str, Enum):
     CLICK_NOT_CONFIRMED = "CLICK_NOT_CONFIRMED"
     MENU_OPEN_BUT_UP_NOT_MATCHED = "MENU_OPEN_BUT_UP_NOT_MATCHED"
+    LEVEL_HOLD = "LEVEL_HOLD"
     BLOCKED_BY_CITY_HALL = "BLOCKED_BY_CITY_HALL"
     PANEL_OPEN_FAILED = "PANEL_OPEN_FAILED"
     NON_CITY_HALL_DEPENDENCY = "NON_CITY_HALL_DEPENDENCY"
@@ -913,6 +966,10 @@ class CityScanner:
         "building_mineral_mine_v3": 0.48,          # .57 against .38
     }
     VARIANT_MIN_THRESHOLD = 0.65
+    # The lower a building stands on the screen, the bigger it is drawn: a mine near the bottom is 1.2-1.35 times
+    # these pictures (young cities, 2026-12-28). At the sizes below, false matches stay under .64.
+    NEAR_TEMPLATES = ("building_farm_v2", "building_oil_refinery_v2", "building_steel_mill_v2", "building_mineral_mine_v2")
+    NEAR_SCALES = (1.1, 1.15, 1.2, 1.25, 1.3, 1.35)
 
     def __init__(
         self,
@@ -1020,6 +1077,8 @@ class CityScanner:
                 scales = [1.0]
             else:                                           # extra looks were cut at phone scale
                 scales = [0.95, 1.0, 1.05] if variant else [1.0, 1.05, 1.10, 1.15, 1.20]
+                if stem in self.NEAR_TEMPLATES:
+                    scales += self.NEAR_SCALES
             thresh = self.VARIANT_THRESHOLDS.get(stem, max(eff_thresh, self.VARIANT_MIN_THRESHOLD)) \
                 if variant else eff_thresh
             for s in scales:
@@ -1486,6 +1545,10 @@ class BuildingUpgradeTask:
             self.config.search_other_zones if self.config.search_other_zones is not None
             else self._phone_checks
         )
+        self._level_limits = level_limits(self.config) if (
+            self.config.enforce_level_limits if self.config.enforce_level_limits is not None else self._phone_checks
+        ) else {}
+        self._limit_note: Optional[str] = None           # what the last level check said, for the user
         self.scanner = CityScanner(
             adapter=self.adapter,
             landmark_store=self.store,
@@ -1588,6 +1651,17 @@ class BuildingUpgradeTask:
                 "default": 3,
                 "minimum": 1,
                 "maximum": 5,
+            },
+            **{
+                name: {
+                    "title": f"Giới hạn cấp {label}",
+                    "description": f"{label} đạt cấp này thì không nâng thêm, kể cả khi công trình khác cần",
+                    "type": "integer",
+                    "default": default,
+                    "minimum": 1,
+                    "maximum": GAME_MAX_LEVEL,
+                }
+                for name, default, label in LEVEL_LIMITS.values()
             },
         }
 
@@ -2073,6 +2147,9 @@ class BuildingUpgradeTask:
         """
         if screen is None:
             return False, None
+        loading = getattr(self.entry_recovery, "is_loading_screen", None)
+        if callable(loading) and loading(screen) is True:
+            return False, None                          # it goes away by itself: keep waiting
 
         # 1. Exit Game modal interception
         if self._handle_exit_game_modal(screen):
@@ -2368,6 +2445,7 @@ class BuildingUpgradeTask:
         # Step 11: After interface is clean of popups, verify City Hall at calibrated MAIN_ZONE
         start_city = time.time()
         main_zone_confirmed = False
+        moves, self._home_slack = 0, 22
         sc_final = self._last_screen
         while time.time() - start_city < timeout:
             if sc_final is None:
@@ -2385,7 +2463,13 @@ class BuildingUpgradeTask:
 
                 if sc_final is not None and self._is_main_zone_confirmed(sc_final):
                     main_zone_confirmed = True
+                    self._last_screen = sc_final
                     break
+                if sc_final is not None and moves < 6 and self._bring_hall_home(sc_final):
+                    moves += 1
+                    if moves >= 3:                      # good enough rather than no filler job at all
+                        self._home_slack = 45
+                    start_city = time.time()            # every move gets its own time to settle
             self.sleep_fn(0.8)
             sc_final = self._capture_screen()
 
@@ -2664,14 +2748,76 @@ class BuildingUpgradeTask:
         """Verify City Hall is visible at calibrated MAIN_ZONE reference."""
         if screen is None:
             return False
-        hall_match = self._match_landmark(screen, "building_main_hall", threshold=0.45)
+        # On a phone the real hall scores .73-1.0, while .45 is also reached by fog and roofs (farm 2026-12-28).
+        phone = screen.ndim == 3 and screen.shape[1] == 400 and screen.shape[0] >= 700
+        thresh = 0.70 if phone else 0.45
+        hall_match = self._match_landmark(screen, "building_main_hall", threshold=thresh)
         if hall_match is None:
-            hall_match = self._match_landmark(screen, "building_alliance_city", threshold=0.45)
+            hall_match = self._match_landmark(screen, "building_alliance_city", threshold=thresh)
         if hall_match is None:
-            return False
+            if not phone:
+                return False
+            spot = self._hall_spot(screen)
+            home = self._home_spot(screen)
+            return spot is not None and max(abs(spot[0] - home[0]), abs(spot[1] - home[1])) < self._home_slack
         if self.landmarks.get_ref_box("building_main_hall") is not None:
             mx, my = hall_match[:2]
             return 0.20 <= mx <= 0.85 and 0.20 <= my <= 0.78
+        return True
+
+    _home_features = None
+    _home_slack = 22                        # px; the zone routes start from here
+    HALL_ON_REFERENCE = (167, 300)          # dome of the Main Hall on patterns/Shared/main_zone_city.png (400x822)
+
+    @staticmethod
+    def _home_spot(screen: np.ndarray) -> Tuple[int, int]:
+        """Where the dome of the Main Hall stands at MAIN_ZONE: the game centres on what the phone shows, so
+        the black status bar on top of some phones is left out."""
+        h = screen.shape[0]
+        lit = np.nonzero(screen[:60].reshape(60, -1).max(axis=1) > 25)[0]
+        top = int(lit[0]) if len(lit) else 0
+        return 167, top + (h - top) // 2 - 111
+
+    def _hall_spot(self, screen: np.ndarray) -> Optional[Tuple[float, float]]:
+        """Dome of the Main Hall, found by laying a picture of its whole neighbourhood over the screen.
+
+        Works with the hall seen from elsewhere, half covered or just outside the screen."""
+        if self._home_features is None:
+            ref = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns", "Shared", "main_zone_city.png"))
+            if ref is None:
+                return None
+            self._home_features = city_features(ref)
+        move = camera_map(self._home_features, screen)
+        if move is None:
+            return None
+        x, y = move(*self.HALL_ON_REFERENCE)
+        h, w = screen.shape[:2]
+        return (x, y) if -.25 * w < x < 1.25 * w and 0 < y < h else None
+
+    def _bring_hall_home(self, screen: np.ndarray) -> bool:
+        """One step towards MAIN_ZONE. A young city opens on the next locked plot instead of the Main Hall:
+        its line "Cap chu thanh dat Lv.X" takes the camera to the hall, a drag does the rest."""
+        if screen.ndim != 3 or screen.shape[1] != 400 or screen.shape[0] < 700:
+            return False
+        h, w = screen.shape[:2]
+        spot = self._hall_spot(screen)
+        if spot is None:
+            from city_expansion_task import find_lock_label
+            label = find_lock_label(screen)
+            if label is None:
+                return False
+            logger.info("[ZONE00_RESET] The city opened on a locked plot: tapping its line at %s to go to the Main Hall", label)
+            self._click_norm(label[0] / w, label[1] / h)
+            self.sleep_fn(2.0)
+            return True
+        home = self._home_spot(screen)
+        dx, dy = (int(max(-240, min(240, home[i] - spot[i]))) for i in (0, 1))
+        logger.info("[ZONE00_RESET] Main Hall at (%d, %d), dragging it by (%d, %d)", *spot, dx, dy)
+        cx, cy = w // 2, h // 2
+        if abs(dx) >= 15:
+            self.navigator._swipe_with_icon_dodge("RIGHT" if dx > 0 else "LEFT", (cx - dx // 2, cy), (cx + dx - dx // 2, cy), w, h)
+        if abs(dy) >= 15:
+            self.navigator._swipe_with_icon_dodge("DOWN" if dy > 0 else "UP", (cx, cy - dy // 2), (cx, cy + dy - dy // 2), w, h)
         return True
 
     def check_and_send_alliance_help(
@@ -2959,6 +3105,7 @@ class BuildingUpgradeTask:
         self._cancelled = False
         self._error = None
         self._resource_replenish_confirmed = False
+        self._limit_note = None
         self._set_lifecycle("RUNNING", "CMD_START")
 
         try:
@@ -3125,6 +3272,9 @@ class BuildingUpgradeTask:
                                     and cand.rejection_reason != CandidateRejectionReason.WRONG_BUILDING.value:
                                 tried.append(spot)          # a tap that missed may do better from another zone
                             evaluated_results.append(cand_res)
+                            if cand_res in LEVEL_HOLD_RESULTS and target_key in UNIQUE_BUILDING_KEYS:
+                                self._result = cand_res     # there is no other copy to look for
+                                return self._finalize_run()
                             if cand_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
                                 blocked_by_city_hall_encountered = True
                                 if target_key in UNIQUE_BUILDING_KEYS:
@@ -3170,7 +3320,8 @@ class BuildingUpgradeTask:
                         break
 
             # Fallback Path: City Scanner patrol sweep (e.g. if building not in zone config or pass-based scanner requested)
-            if not candidate_found and not blocked_by_city_hall_encountered:
+            if not candidate_found and not blocked_by_city_hall_encountered \
+                    and not LEVEL_HOLD_RESULTS.intersection(evaluated_results):
                 is_center_fallback_target = target_key in ("building_main_hall", "building_city_wall")
                 if is_center_fallback_target:
                     cand = CandidateBuilding(
@@ -3242,6 +3393,19 @@ class BuildingUpgradeTask:
                                 self._mark_zone00_verified(False, "UNKNOWN_ZONE")
 
             if not candidate_found or chosen_candidate is None:
+                if LEVEL_HOLD_RESULTS.intersection(evaluated_results):
+                    if BuildingUpgradeResult.LEVEL_UNREADABLE in evaluated_results:
+                        self._result = BuildingUpgradeResult.LEVEL_UNREADABLE
+                    elif BuildingUpgradeResult.BLOCKED_BY_CITY_HALL in evaluated_results:
+                        self._result = BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
+                        self._error = f"{self._limit_note}; the other copies need the City Hall first"
+                    else:
+                        self._result = BuildingUpgradeResult.LEVEL_LIMIT_REACHED
+                        missed = sum(r != BuildingUpgradeResult.LEVEL_LIMIT_REACHED for r in evaluated_results)
+                        if missed:
+                            self._limit_note += f" ({missed} chỗ khác bấm vào không mở được bảng nâng cấp đúng loại)"
+                    return self._finalize_run()
+
                 if evaluated_results and all(
                     result == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
                     for result in evaluated_results
@@ -3782,6 +3946,12 @@ class BuildingUpgradeTask:
         self._set_state(BuildingUpgradeState.RESOLVING_DEPENDENCY)
         dep_res = self._resolve_dependencies(cancel_token)
         if dep_res == BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED:
+            return False, dep_res
+        elif dep_res in LEVEL_HOLD_RESULTS:
+            cand.rejection_reason = CandidateRejectionReason.LEVEL_HOLD.value
+            self.scanner.mark_blacklisted(cand.norm_x, cand.norm_y, zone_id=zone_id)
+            self._rejected_candidates.append(cand)
+            self._close_to_city()
             return False, dep_res
         elif dep_res == BuildingUpgradeResult.BLOCKED_BY_CITY_HALL:
             cand.rejection_reason = CandidateRejectionReason.BLOCKED_BY_CITY_HALL.value
@@ -4342,6 +4512,65 @@ class BuildingUpgradeTask:
         self._error = "Dependency panel verified; waiting for user upgrade approval"
         return BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED
 
+    def _level_hold(self, screen: Optional[np.ndarray], expected: Optional[str]) -> Optional[BuildingUpgradeResult]:
+        """None when the building on the open panel may be upgraded; otherwise why it may not.
+
+        ``expected`` is the building that was looked for, None after a "Chuyen tiep": then only the title tells, and
+        an unreadable one is let through only below every limit.
+        """
+        if not self._level_limits:
+            return None
+        kind = level = None
+        for attempt in range(3):                         # a passing glitter can cover the text for a moment
+            if attempt:
+                self.sleep_fn(1.0)
+                screen = self._capture_screen()
+            if screen is None:
+                continue
+            kind = self._panel_kind(screen) or expected
+            if kind is not None and kind not in self._level_limits:
+                return None
+            level = read_panel_level(screen)
+            if level is None:
+                continue
+            if level < (min(self._level_limits.values()) if kind is None else self._level_limits[kind]):
+                return None
+            if kind is not None:
+                break
+        name = LEVEL_LIMITS[kind][2] if kind else "Công trình phụ thuộc (không đọc được tên)"
+        if kind is None or level is None:
+            self._limit_note = f"{name}: không đọc được cấp trên bảng nâng cấp nên không bấm nâng" if level is None \
+                else f"{name} đang Lv.{level}, có thể đã tới giới hạn cấp nên không bấm nâng"
+            self._error = self._limit_note
+            result = BuildingUpgradeResult.LEVEL_UNREADABLE
+        else:
+            self._limit_note = f"{name} đã Lv.{level}, đạt giới hạn cấp {self._level_limits[kind]} đã cài: không nâng thêm"
+            if expected is None:
+                target = BUILDING_KEY_ALIASES.get(self.config.target_building, self.config.target_building)
+                wanted = BUILDING_NAMES_VI.get(target, target).split(" (")[0]
+                self._limit_note += f" ({wanted} đang cần công trình này lên cấp trước)"
+            result = BuildingUpgradeResult.LEVEL_LIMIT_REACHED
+        logger.info("[LEVEL_LIMIT] %s", self._limit_note)
+        self._report_progress("LEVEL_LIMIT", self._limit_note)
+        return result
+
+    def _panel_kind(self, screen: np.ndarray) -> Optional[str]:
+        """Building named on the open panel; None when unreadable or too close to the name of a capped building."""
+        import re
+        from difflib import SequenceMatcher
+        from screen_text import fold, read_text
+        for scale in (4, 3, 5):
+            title = " ".join(t for t, _ in read_text(screen, (.2, 0, .8, .10), scale).line_texts())
+            text = "".join(c for c in fold(title) if c.isalpha())
+            if len(text) < 5:
+                continue
+            text = re.sub(r"^x\w{2,5}?ng", "xuong", text)            # OCR reads "Xuong" with accents as "Xtrdng"
+            like = {k: SequenceMatcher(None, text, name.replace(" ", "")).ratio() for k, name in PANEL_TITLES.items()}
+            key = max(like, key=like.get)
+            if like[key] >= .75 and (key in self._level_limits or like[key] - max(like[k] for k in self._level_limits) >= .12):
+                return key
+        return None
+
     def _resolve_dependencies(self, cancel_token=None, target_key: Optional[str] = None) -> BuildingUpgradeResult:
         """
         Navigate a requirement and stop at the verified dependency panel.
@@ -4362,6 +4591,9 @@ class BuildingUpgradeTask:
                 return BuildingUpgradeResult.CANCELLED
 
             screen = self._capture_screen()
+            hold = self._level_hold(screen, target_key if current_depth == 0 else None)
+            if hold is not None:
+                return hold
             # City Hall requirement is authoritative even when the Forward button is absent.
             city_req_ref = self.store.get_ref_box("building_requirement_city")
             city_req_match = self._match_landmark(screen, "building_requirement_city", threshold=0.85, roi_norm=city_req_ref)
@@ -4564,7 +4796,7 @@ class BuildingUpgradeTask:
             if self._error is None:
                 self._error = "Execution finished without explicit result"
 
-        success = self._result is BuildingUpgradeResult.SUCCESS
+        success = self._result in (BuildingUpgradeResult.SUCCESS, BuildingUpgradeResult.LEVEL_LIMIT_REACHED)
         legacy_error_code, recoverable, recovery_action = _RESULT_TO_ERROR.get(self._result, (None, None, None))
         error_code = get_error_code_for_result(self._result, self.last_error_code)
         self.last_error_code = error_code
@@ -4587,6 +4819,8 @@ class BuildingUpgradeTask:
         summary = f"BuildingUpgrade result={self._result.value}, state={self._state.value}"
         if self._error:
             summary = f"{summary}, error={self._error}"
+        if self._result in LEVEL_HOLD_RESULTS and self._limit_note:
+            summary = self._limit_note
 
         self._last_result = BuildingUpgradeTaskResult(
             success=success,

@@ -38,7 +38,9 @@ from entry_recovery import EntryRecovery, EntryState
 from entry_recovery import dismiss_popup_esc_first as _dismiss_popup_esc_first
 from city_harvest_bubbles import (
     DEFAULT_REGION_ORDER,
+    MINERAL_HALL_LEVEL,
     REGION_ROUTES,
+    REGION_TYPES,
     BubbleDetector,
     CityCamera,
 )
@@ -187,6 +189,8 @@ class CityHarvestConfig:
     bubble_regions: Tuple[str, ...] = DEFAULT_REGION_ORDER
     bubble_match_threshold: float = 0.80
     post_tap_delay_s: float = 2.5
+    # Main Hall level of the account when the app knows it; None = unknown. The mineral mines open at Lv.20.
+    city_level: Optional[int] = None
 
 
 class CityHarvestTask:
@@ -342,6 +346,11 @@ class CityHarvestTask:
                 "type": "number",
                 "default": 0.80,
                 "description": "Template match threshold for resource bubbles",
+            },
+            "city_level": {
+                "type": "integer",
+                "default": None,
+                "description": "Main Hall level when known; mineral is skipped below Lv.20",
             },
             "post_tap_delay_s": {
                 "type": "number",
@@ -655,6 +664,22 @@ class CityHarvestTask:
         )
         return f"FAILED:{getattr(current, 'value', current)}"
 
+    def _mineral_unlocked(self) -> bool:
+        """False only when something says so: a known hall level, or the top bar without a mineral counter."""
+        level = self.config.city_level
+        if level is not None and level < MINERAL_HALL_LEVEL:
+            return False
+        screen = self._capture_game_area()
+        if screen is None or getattr(screen, "size", 0) == 0:
+            return True
+        from resource_scanner import read_resource_bar
+        try:
+            bar = read_resource_bar(screen)
+        except Exception as exc:
+            logger.warning("CityHarvest: resource bar not readable: %s", exc)
+            return True
+        return bar is None or bar["mineral"][1] != "NOT_UNLOCKED"
+
     def _harvest_bubbles(self, cancel_token=None) -> Optional[CityHarvestResult]:
         """Tap one bubble per resource type across the configured regions.
 
@@ -674,11 +699,17 @@ class CityHarvestTask:
         )
         collected: Dict[str, Dict[str, Any]] = {}
         remaining = list(detectable)
+        locked: List[str] = []
+        if "mineral" in remaining and not self._mineral_unlocked():
+            remaining.remove("mineral")
+            locked.append("mineral")
         regions_visited: List[str] = []
 
         for region in self.config.bubble_regions:
             if not remaining:
                 break
+            if not set(remaining) & set(REGION_TYPES.get(region, remaining)):
+                continue
             if region not in REGION_ROUTES:
                 self._error = f"Unknown bubble region: {region}"
                 return CityHarvestResult.TECHNICAL_FAILURE
@@ -689,9 +720,13 @@ class CityHarvestTask:
                 return CityHarvestResult.TECHNICAL_FAILURE
 
             self._report_progress("HARVESTING_BUBBLES", f"Moving camera to {region}")
-            ok, failure = camera.go_to_region(region)
+            came_from = regions_visited[-1] if regions_visited else None
+            ok, failure = camera.go_to_region(region, came_from)
             regions_visited.append(region)
-            if not ok:
+            if not ok and failure == "CAMERA_STUCK" and region == "RESOURCE_MINERAL" and came_from:
+                # Earlier regions were reached, so the game takes input: this is the east edge of the map.
+                logger.info("CityHarvest: camera stopped before the end of the %s route; looking here", region)
+            elif not ok:
                 if failure == "RESET_FAILED":
                     if not self._error:
                         self._error = "MAIN_ZONE camera reset failed"
@@ -757,6 +792,7 @@ class CityHarvestTask:
             "harvested_types": sorted(collected),
             "harvest_details": collected,
             "not_found_types": sorted(remaining),
+            "locked_types": locked,
             "undetectable_types": sorted(set(("food", "oil", "steel", "mineral")) - set(detectable)),
             "regions_visited": regions_visited,
         }

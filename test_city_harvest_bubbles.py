@@ -112,7 +112,7 @@ class TestCityHarvestBubbles(unittest.TestCase):
         self.recovery.find_close_x_button.return_value = None
         self.recovery.is_exit_game_modal_present.return_value = (False, None)
         self.recovery.handle_login_reward_or_modal.return_value = False
-        self.config = CityHarvestConfig(max_stabilize_attempts=3, timeout_s=5.0, post_tap_delay_s=0.0)
+        self.config = CityHarvestConfig(max_stabilize_attempts=3, timeout_s=5.0, post_tap_delay_s=0.0, city_level=10)
 
     def make_task(self, city, reset_fn=None):
         self.resets = 0
@@ -183,7 +183,7 @@ class TestCityHarvestBubbles(unittest.TestCase):
         self.assertEqual(report["harvested_count"], 0)
         self.assertFalse(report["resources_gained"])
         self.assertEqual(city.clicks, [])
-        self.assertIn("mineral", report["undetectable_types"])
+        self.assertEqual(report["locked_types"], ["mineral"])
 
     def test_swallowed_drag_is_retried_with_shifted_start(self):
         city = SimulatedCity([("food", *at_region("RESOURCE_A", 200, 500))], swallow_swipes=1)
@@ -348,9 +348,9 @@ class TestCityHarvestBubbles(unittest.TestCase):
 
 
 class TestBubbleDetector(unittest.TestCase):
-    def test_templates_exist_for_food_oil_steel(self):
+    def test_templates_exist_for_every_type(self):
         det = BubbleDetector(template_dir=TEMPLATE_DIR)
-        self.assertEqual(det.detectable_types, ["food", "oil", "steel"])
+        self.assertEqual(det.detectable_types, ["food", "oil", "steel", "mineral"])
 
     def test_hud_matches_are_ignored(self):
         city = SimulatedCity([])

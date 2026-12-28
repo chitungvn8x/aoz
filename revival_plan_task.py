@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 
 import city_expansion_task as ce
-from city_expansion_task import CityExpansionResult, CityExpansionTask, Counts, Screen, _button_enabled, _Stop
+from city_expansion_task import CityExpansionResult, CityExpansionTask, Counts, Screen, _button_enabled, _Stop, is_blue_button
 from screen_text import ScreenText, fold, read_text
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -115,25 +115,32 @@ def _white(img: np.ndarray) -> np.ndarray:
     return np.clip(img.min(axis=2).astype(int) - 110, 0, 90).astype(np.uint8)
 
 
-def selected_speedup(img: np.ndarray, use: Point) -> Optional[bool]:
-    """O tang toc game dang chon san (vien vang): True = loai rieng cua linh/nghien cuu, False = loai chung."""
+def _gold_frame(img: np.ndarray, use: Point) -> np.ndarray:
     height, uy = img.shape[0], use[1] / img.shape[0]
     h, s, v = _hsv(img)
     mask = (h > 18) & (h < 30) & (s > 170) & (v > 190)
     mask[:int((uy - .24) * height)] = mask[int((uy - .12) * height):] = False
-    closed = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    tiles = [b for b in _boxes(closed, 60) if 50 <= b[2] <= 80 and 50 <= b[3] <= 80]
+    return cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+
+
+def drag_to_selected(img: np.ndarray, use: Point) -> Optional[Tuple[Point, Point]]:
+    """O dang chon bi mep day o cat mat mot phan (nguoi choi/game da keo day): duong keo cho no hien du. None: khong bi cat."""
+    w = img.shape[1]
+    for x, y, bw, bh in _boxes(_gold_frame(img, use), 60):
+        if 50 <= bh <= 80 and 12 <= bw < 50:
+            cy = y + bh // 2
+            if x <= .13 * w:
+                return (round(.40 * w), cy), (round(.62 * w), cy)
+            if x + bw >= .87 * w:
+                return (round(.62 * w), cy), (round(.40 * w), cy)
+    return None
+
+
+def selected_speedup(img: np.ndarray, use: Point) -> Optional[bool]:
+    """O tang toc game dang chon san (vien vang): True = loai rieng cua linh/nghien cuu, False = loai chung."""
+    uy = use[1] / img.shape[0]
+    tiles = [b for b in _boxes(_gold_frame(img, use), 60) if 50 <= b[2] <= 80 and 50 <= b[3] <= 80]
     return ce._is_building_tile(img, tiles[0][0] + tiles[0][2] // 2, uy) if tiles else None
-
-
-def is_blue_button(img: np.ndarray, center: Tuple[float, float]) -> bool:
-    """Nut tang toc `>>` mau xanh duong. Het tang toc thi game bo nut nay va doi nut VANG ra giua: khong duoc bam mu."""
-    x, y = round(center[0]), round(center[1])
-    patch = img[max(0, y - 9):y + 9, max(0, x - 38):x + 38]
-    if patch.size == 0:
-        return False
-    hue, sat, val = cv2.split(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV))
-    return float(((hue >= 95) & (hue <= 120) & (sat >= 70) & (val >= 70)).mean()) >= .5
 
 
 def find_hot_event(img: np.ndarray) -> Tuple[Optional[Point], bool]:
@@ -216,16 +223,23 @@ def find_menu_icon(img: np.ndarray, name: str) -> Optional[Point]:
     return (loc[0] + tpl.shape[1] // 2, loc[1] + tpl.shape[0] // 2) if score >= .75 else None
 
 
+def _mentions(label: str, word: str) -> bool:
+    """`word` co trong nhan, chap nhan OCR sai mot chu cai (farm: "nghien cuu" -> "nehiencuu", "cong nghe" -> "cangnghe")."""
+    n = len(word)
+    return word in label or any(SequenceMatcher(None, word, label[i:i + n]).ratio() >= .85 for i in range(len(label) - n + 1))
+
+
 def is_commander(label: str) -> bool:
     """Cong nghe chi huy (diem ky nang nhan vat), khac cong nghe cua Trung tam khoa hoc."""
-    return "congngh" in label and "chihuy" in label
+    return _mentions(label, "congngh") and "chihuy" in label
 
 
 def menu_for(label: str) -> Optional[str]:
     """Anh nut trong menu cong trinh ung voi nhiem vu."""
     if is_commander(label):
         return None
-    if "congngh" in label or "nghiencu" in label:
+    if "congngh" in label or "nghiencu" in label or any(_mentions(label, w) for w in ("congnghe", "nghiencuu", "khacnhau")) \
+            or _mentions(label[:7], "batdau"):        # chi nhiem vu "Bat dau nghien cuu ..." mo dau bang chu nay
         return "menu_research"
     if "siquan" not in label:
         return None
@@ -259,6 +273,26 @@ def find_open_techs(img: np.ndarray) -> List[Tuple[Point, bool]]:
         cx, cy = x + bw // 2, y + bh // 2
         found.append(((cx + 26, cy - 50), _starts_with_zero(img[cy - 7:cy + 8, max(0, cx - 14):cx + 15])))
     return found
+
+
+def find_research_button(img: np.ndarray) -> Optional[Point]:
+    """Nut xanh duong "Nghien cuu" goc phai duoi bang cong nghe; None khi xam hoac doc khong ro.
+
+    Tim theo mau roi moi doc chu trong nut: bang nam giua man hinh nen moi doi may lech vai px, vung doc co dinh da cat
+    doi hang chu tren Note10+ (farm 28/12: 57 lan deu bo qua). Ngay tren nut la dong ho, dinh vao thi bi coi la nut co gia.
+    """
+    height, width = img.shape[:2]
+    h, s, v = _hsv(img)
+    mask = (h >= 95) & (h <= 120) & (s >= 70) & (v >= 70)
+    mask[:int(.68 * height)] = mask[int(.82 * height):] = False
+    mask[:, :int(.52 * width)] = mask[:, int(.92 * width):] = False
+    closed = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 15), np.uint8))
+    for x, y, bw, bh in _boxes(closed, 1500):
+        if 100 <= bw <= 160 and 24 <= bh <= 48:
+            go = ce._plain_button(img, "nghien cuu", (x / width, y / height, (x + bw) / width, (y + bh) / height))
+            if go and is_blue_button(img, go):
+                return go
+    return None
 
 
 _TREES = ("phat trien", "tai nguyen", "quan su", "phong ngu thanh pho", "chi huy")
@@ -347,7 +381,98 @@ class RevivalPlanConfig:
     dry_run: bool = False
 
 
-class RevivalPlanTask(CityExpansionTask):
+class TechResearchSteps:
+    """Cac buoc trong Trung tam khoa hoc, tu luc menu cong trinh mo ra: chon nhanh -> cong nghe -> bam Nghien cuu -> tang toc
+    rieng (khong bao gio tra vang). Ghep truoc mot task dan xuat tu CityExpansionTask, dang ky `research_handlers()`.
+
+    Task ghep vao can co: _wants_research, _leave(why), _tap_speedup(img, spot, why), _acted, _starting, _row_try, _moves,
+    _bad_reads, _slots_tried, stats["researches"].
+    """
+
+    def _wants_research(self) -> bool:
+        """Dang can nghien cuu; False thi cac buoc nay chi dong bang di ra."""
+        return self._quest is not None and not self._acted
+
+    def research_handlers(self) -> Dict[Page, Any]:
+        return {Page.SCIENCE: self._on_science, Page.SCIENCE_TREE: self._on_science_tree,
+                Page.SCIENCE_START: self._on_science_start, Page.SCIENCE_BUSY: self._on_science_busy}
+
+    def _on_science(self, img, text) -> None:
+        if not self._wants_research():
+            self._esc("roi Trung tam khoa hoc")
+            return
+        self._moves += 1
+        self._row_try += 1
+        if self._row_try > 4:
+            self._leave("khong ro can nghien cuu gi")
+            return
+        self._tap(find_ring(img) or (.733 * text.width, .31 * text.height), "Nhanh nghien cuu")
+
+    def _on_science_tree(self, img, text) -> None:
+        h, w = img.shape[:2]
+        running = _button_enabled(img, (round(.885 * w), round(.943 * h)))
+        if not self._wants_research():
+            self._esc("roi cay nghien cuu")
+            return
+        self._moves += 1
+        self._row_try += 1
+        if self._row_try > 8:
+            self._leave("khong nghien cuu duoc")
+            return
+        if running:
+            self._starting = True
+            self._tap((.885 * w, .943 * h), "Xem nghien cuu dang chay")
+            return
+        if self._starting:                            # da chay va da xong
+            self._acted = True
+            self._esc("nghien cuu xong")
+            return
+        ring = find_ring(img)
+        if ring is None:                              # game khong chi ro: chon cong nghe chua tung nghien cuu
+            techs = sorted(find_open_techs(img), key=lambda t: not t[1])
+            techs = [spot for spot, _ in techs if spot not in self._slots_tried]
+            if techs:
+                self._slots_tried.append(techs[0])
+                ring = techs[0]
+        if ring is None and self._row_try < 5:
+            self._wait(self.config.poll_s)
+            return
+        if ring is None:
+            self._leave("khong ro can nghien cuu gi")
+            return
+        self._tap(ring, "Cong nghe duoc chi dinh")
+
+    def _on_science_start(self, img, text) -> None:
+        if not self._wants_research():
+            self._esc("dong bang nghien cuu")
+            return
+        go = find_research_button(img)
+        if go is None and self._bad_reads < 2:        # bang dang hien dan
+            self._bad_reads += 1
+            self._moves += 1
+            self._wait(self.config.poll_s)
+            return
+        self._bad_reads = 0
+        if go is None:
+            self._leave("chua du dieu kien nghien cuu")
+            return
+        self.stats["researches"] += 1
+        self._starting = True
+        self._tap(go, "Nghien cuu")
+
+    def _on_science_busy(self, img, text) -> None:
+        if not self._wants_research():
+            self._esc("dong bang nghien cuu")
+            return
+        self._moves += 1
+        self._row_try += 1
+        if self._row_try > 10:
+            self._leave("dang nghien cuu, cho xong")
+            return
+        self._tap_speedup(img, (.75 * text.width, .59 * text.height), "Tang toc nghien cuu")
+
+
+class RevivalPlanTask(TechResearchSteps, CityExpansionTask):
     """Dung chung vong lap va cac chot an toan cua CityExpansionTask."""
 
     MAX_TRIES = 3                 # so lan lam mot nhiem vu ma bo dem khong nhuc nhich
@@ -396,9 +521,7 @@ class RevivalPlanTask(CityExpansionTask):
                 Page.STAR_DONE: lambda i, t: self._tap(         # ESC khong dong duoc bang nay
                     t.find("xac nhan", (.3, .66, .7, .71), .6).center, "Xac nhan thang sao"),
                 Page.TRAIN: self._on_train, Page.TRAINING: self._on_training, Page.APPOINT: self._on_appoint,
-                Page.APPOINT_PICK: self._on_appoint_pick, Page.SCIENCE: self._on_science,
-                Page.SCIENCE_TREE: self._on_science_tree, Page.SCIENCE_START: self._on_science_start,
-                Page.SCIENCE_BUSY: self._on_science_busy, Page.CONVOY: self._on_convoy,
+                Page.APPOINT_PICK: self._on_appoint_pick, **self.research_handlers(), Page.CONVOY: self._on_convoy,
                 Page.CONVOY_OPEN: self._on_convoy_open, Page.PROFILE: self._on_profile,
                 Page.COMMANDER: self._on_commander, Page.COMMANDER_SKILL: self._on_commander_skill, Page.TEAM_LOCKED: self._on_team_locked, Page.ROAD: self._on_road,
                 Screen.RESCUE_PLAN: leave("viec cua task Khai pha"), Screen.FORMATION: leave("can danh de khai pha"),
@@ -485,6 +608,8 @@ class RevivalPlanTask(CityExpansionTask):
         ring = find_ring(img)
         if ring and ring[1] > .78 * h and ring[0] < .55 * w:
             ring = None                               # vong nhac bam lai bieu tuong nhiem vu, khong phai noi can lam
+        if ring and ring[1] > .55 * h and ring[0] < .17 * w:
+            ring = None                               # chan dung tron vien xanh o cot trai (phone 4, 27/12: bam vao la bi dan di cho khac)
         self._moves += 1
         menu = menu_for(self._quest.label)
         icon = find_menu_icon(img, menu) if menu else None
@@ -738,6 +863,10 @@ class RevivalPlanTask(CityExpansionTask):
         if own is None and self._bad_reads < 4:
             self._bad_reads += 1
             self._moves += 1
+            drag = drag_to_selected(img, view.use) if view.use else None
+            if drag:
+                self._log("DRAG", "o tang toc dang chon bi mep bang cat")
+                self.adapter.swipe(*drag[0], *drag[1], 500)
             self._wait(self.config.poll_s)
             return
         self._bad_reads = 0
@@ -778,75 +907,6 @@ class RevivalPlanTask(CityExpansionTask):
             return
         self.stats["appointed"] += 1
         self._tap(go, "Bo nhiem")
-
-    # -- nghien cuu --------------------------------------------------------------------------
-    def _on_science(self, img, text) -> None:
-        if self._quest is None or self._acted:
-            self._esc("roi Trung tam khoa hoc")
-            return
-        self._moves += 1
-        self._row_try += 1
-        if self._row_try > 4:
-            self._leave("khong ro can nghien cuu gi")
-            return
-        self._tap(find_ring(img) or (.733 * text.width, .31 * text.height), "Nhanh nghien cuu")
-
-    def _on_science_tree(self, img, text) -> None:
-        h, w = img.shape[:2]
-        running = _button_enabled(img, (round(.885 * w), round(.943 * h)))
-        if self._quest is None or self._acted:
-            self._esc("roi cay nghien cuu")
-            return
-        self._moves += 1
-        self._row_try += 1
-        if self._row_try > 8:
-            self._leave("khong nghien cuu duoc")
-            return
-        if running:
-            self._starting = True
-            self._tap((.885 * w, .943 * h), "Xem nghien cuu dang chay")
-            return
-        if self._starting:                            # da chay va da xong
-            self._acted = True
-            self._esc("nghien cuu xong")
-            return
-        ring = find_ring(img)
-        if ring is None:                              # game khong chi ro: chon cong nghe chua tung nghien cuu
-            techs = sorted(find_open_techs(img), key=lambda t: not t[1])
-            techs = [spot for spot, _ in techs if spot not in self._slots_tried]
-            if techs:
-                self._slots_tried.append(techs[0])
-                ring = techs[0]
-        if ring is None and self._row_try < 5:
-            self._wait(self.config.poll_s)
-            return
-        if ring is None:
-            self._leave("khong ro can nghien cuu gi")
-            return
-        self._tap(ring, "Cong nghe duoc chi dinh")
-
-    def _on_science_start(self, img, text) -> None:
-        go = ce._plain_button(img, "nghien cuu", (.52, .74, .92, .795))
-        if self._quest is None or self._acted:
-            self._esc("dong bang nghien cuu")
-            return
-        if go is None or not _button_enabled(img, go):
-            self._leave("chua du dieu kien nghien cuu")
-            return
-        self.stats["researches"] += 1
-        self._starting = True
-        self._tap(go, "Nghien cuu")
-
-    def _on_science_busy(self, img, text) -> None:
-        if self._quest is None or self._acted:
-            self._esc("dong bang nghien cuu")
-            return
-        self._moves += 1
-        self._row_try += 1
-        if self._row_try > 10:
-            self._leave("dang nghien cuu, cho xong")
-            return
-        self._tap_speedup(img, (.75 * text.width, .59 * text.height), "Tang toc nghien cuu")
 
     # -- cong nghe chi huy --------------------------------------------------------------------
     def _commander_done(self, why: str) -> bool:

@@ -1024,6 +1024,24 @@ class EntryRecovery:
             return True
         return False
 
+    def is_loading_screen(self, screenshot: Optional[np.ndarray]) -> bool:
+        """The game's own loading picture: its logo on black. It goes away by itself, nothing to close.
+
+        Farm 2026-12-28: read as an unknown popup, it ended 8 of 16 filler jobs."""
+        if screenshot is None or screenshot.ndim != 3 or screenshot.mean() > 30:
+            return False
+        logo = getattr(self, "_loading_logo", None)
+        if logo is None:
+            logo = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns", "Shared", "loading_logo.png"))
+            if logo is None:
+                return False
+            self._loading_logo = logo
+        h, w = screenshot.shape[:2]
+        area = screenshot[int(.25 * h):int(.65 * h)]
+        if w != 400 or area.shape[0] < logo.shape[0]:
+            return False
+        return float(cv2.matchTemplate(area.astype(np.uint8), logo, cv2.TM_CCOEFF_NORMED).max()) >= 0.8
+
     def is_modal_container_confirmed(self, screenshot: np.ndarray) -> Tuple[bool, str]:
         """
         Determine whether an actual modal dialog, popup overlay, or full-screen ad is present.
@@ -1032,6 +1050,8 @@ class EntryRecovery:
         """
         if screenshot is None:
             return False, "NULL_SCREENSHOT"
+        if self.is_loading_screen(screenshot):
+            return False, "BLACK_LOADING_SCREEN"
 
         h, w = screenshot.shape[:2]
 
@@ -1129,8 +1149,8 @@ class EntryRecovery:
             return False, "BLACK_LOADING_SCREEN"
 
         is_modal, modal_reason = self.is_modal_container_confirmed(screenshot)
-        if is_modal:
-            return True, modal_reason
+        if is_modal or modal_reason == "BLACK_LOADING_SCREEN":
+            return is_modal, modal_reason
 
         # Supplementary edge check for semi-dim dialogs (edge_mean < 65.0)
         h, w = screenshot.shape[:2]

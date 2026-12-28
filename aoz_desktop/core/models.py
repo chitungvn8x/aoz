@@ -181,6 +181,11 @@ class FarmAccount(SerializableBaseModel):
         description="development_due: new land or Main Hall level since City Development last finished; hall_building: upgrade still running; "
                     "expansion_done / development_done: finished for good (see ProfileService.record_city_progress)",
     )
+    city_level: Optional[int] = Field(default=None, description="Main Hall level read in game; None = not read yet")
+    city_level_at: float = Field(default=0.0, description="Unix time of the last reading of city_level")
+    troops_full: Optional[bool] = Field(default=None, description="The last gather fleets all left full; None = not known yet")
+    troops_full_at: float = Field(default=0.0, description="Unix time of the last fleet that confirmed troops_full")
+    full_fleets: int = Field(default=0, description="Gather fleets in a row that left full")
     resource_snapshot: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Account/profile-owned resource snapshot: city_resources, field_status, raw_ocr and freshness metadata; unavailable values remain None",

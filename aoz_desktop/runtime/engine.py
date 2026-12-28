@@ -10,6 +10,7 @@ Guarantees:
 
 from __future__ import annotations
 
+import importlib
 import os
 import time
 import logging
@@ -54,6 +55,32 @@ def set_profile_blocked_reason(profile_id: str, reason: Optional[str]) -> None:
 def clear_profile_blocked_reason(profile_id: str) -> None:
     """Clear explicit audit reason for a profile."""
     _PROFILE_BLOCKED_REASONS.pop(profile_id, None)
+
+
+def city_name_shown(info_screen: Any, name: str, siblings: List[str]) -> bool:
+    """Second reading of the name line in Player Info, for names EasyOCR cannot read (Vietnamese accents).
+
+    Accents are dropped on both sides and the rest must be equal, so a sibling that differs only by accents rules it out.
+    """
+    try:
+        import numpy as np
+        from account_creation_task import shows_city_name
+        from roi_adapter import ReferenceFrame, get_viewport_insets
+        from screen_text import fold
+
+        if not fold(name) or any(fold(name) == fold(other) for other in siblings):
+            return False
+        height = info_screen.shape[0]
+        top, bottom = get_viewport_insets(height)
+        content = info_screen[top:height - bottom]
+        if len(content) not in ReferenceFrame.CONTENT:
+            return False
+        framed = np.zeros((ReferenceFrame.TOP + len(content), *info_screen.shape[1:]), info_screen.dtype)
+        framed[ReferenceFrame.TOP:] = content
+        return shows_city_name(framed, name)
+    except Exception as exc:
+        logger.debug("Second reading of the city name failed: %s", exc)
+        return False
 
 
 class ProfileRunner(QObject):
@@ -212,6 +239,44 @@ class ProfileRunner(QObject):
         except Exception as exc:
             logger.warning("RESOURCE_SCAN_FAILED account_id=%s profile_id=%s error=%s", account_id, self.profile_id, exc)
         return None
+
+    LEVEL_EVERY_S = 1800.0
+    _level_seen_at = None                    # account -> when its city level was last read on the map
+
+    def _note_city_level(self, account_id, level) -> None:
+        """Save a Main Hall level read in game, only while the city name on screen is confirmed."""
+        if level is None or not self._city_name_confirmed(account_id):
+            return
+        if self.profile_service.record_city_level(account_id, level):
+            self._emit("log_emitted", "INFO", "RESOURCES", f"City level {account_id}: {level}")
+            self._emit("resources_updated", self.profile_id, account_id)
+
+    def _note_fleet_fill(self, account_id, full, fleet_count) -> None:
+        """A gather fleet left full or not: the army task stops or resumes recruiting by it."""
+        if not self._city_name_confirmed(account_id):
+            return
+        before = self.profile_service.troops_are_full(account_id)
+        now = bool(self.profile_service.record_fleet_fill(account_id, full, fleet_count))
+        if now != before:
+            self._emit("log_emitted", "INFO", "TASK", f"{self._account_name(account_id)}: " + (
+                "quân đã đủ đầy các xe, tạm dừng tuyển thêm" if now else "có xe đi chưa đầy, tuyển quân trở lại"))
+
+    def _read_city_level_on_map(self, account_id, capture) -> None:
+        """Just arrived on the World Map: the camera is on the own city, whose label shows its level. No taps.
+        Two pictures must agree; a failure only means that the old value stays."""
+        try:
+            now, seen = time.monotonic(), self._level_seen_at or {}
+            if not self._city_name_confirmed(account_id) or now - seen.get(account_id, float("-inf")) < self.LEVEL_EVERY_S:
+                return
+            from city_level import read_own_city_level
+            level = read_own_city_level(capture())
+            if level is not None and level == read_own_city_level(capture()):
+                self._level_seen_at = {**seen, account_id: now}
+                self._note_city_level(account_id, level)
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            logger.warning("CITY_LEVEL_READ_FAILED account_id=%s error=%s", account_id, exc)
 
     def _resource_safe_point(self, account_id, automatic=False):
         if not self._city_name_confirmed(account_id):
@@ -593,6 +658,7 @@ class ProfileRunner(QObject):
         _switch_retryable then tells whether trying again can help.
         """
         self._switch_retryable = False
+        self._login_problem = ""
         self._name_read = None
         current_active = getattr(self, "_current_account_id", None) or profile.last_known_account_id
         if not current_active:
@@ -610,6 +676,7 @@ class ProfileRunner(QObject):
         )
         identity_result = self._verify_in_game_account_identity(profile, target_account_id)
         if identity_result == IDENTITY_MATCH:
+            self._login_unsure = False
             self._clear_verified_account_block(profile)
             self._verified_account_id = self._name_read = target_account_id
             self._current_account_id = target_account_id
@@ -692,7 +759,12 @@ class ProfileRunner(QObject):
 
         # Switch succeeded -> re-verify actual in-game commander identity before certifying
         post_identity = self._verify_in_game_account_identity(profile, target_account_id)
-        if post_identity == IDENTITY_UNAVAILABLE:
+        for retry in range(2):
+            if post_identity != IDENTITY_UNAVAILABLE or self._stop_event.is_set():
+                break
+            # The opening battles of a character never played have no Player Info: the caller plays them.
+            if retry and (self._opening_shown(dialog_counts=False) or self._stop_event.wait(self.NAME_RETRY_S)):
+                break
             try:
                 from entry_recovery import EntryRecovery, EntryState
 
@@ -708,21 +780,33 @@ class ProfileRunner(QObject):
                 logger.warning("Post-switch EntryRecovery failed for '%s': %s", acc.account_name, exc)
             post_identity = self._verify_in_game_account_identity(profile, target_account_id)
 
-        if post_identity == IDENTITY_MISMATCH:
+        # A new city still called "Commander<number>" has no name to compare: the login itself is the only proof.
+        # Its name was never read before; otherwise a default name means that another character is open.
+        unnamed = (post_identity == IDENTITY_UNAVAILABLE and self._unnamed_city
+                   and not getattr(acc, "resource_snapshot", None))
+        if post_identity in (IDENTITY_MISMATCH, IDENTITY_UNAVAILABLE) and not unnamed:
             self._switch_retryable = True
+            self._login_problem = (
+                f"Game đang mở một tài khoản khác, không phải '{acc.account_name}'."
+                if post_identity == IDENTITY_MISMATCH else
+                f"Đã đăng nhập '{acc.account_name}' nhưng không đọc được đúng tên thành phố này trong game. "
+                "Hãy kiểm tra tên tài khoản trong app có giống tên thành phố trong game không.")
             self._emit(
                 "log_emitted",
                 "ERROR", "ACCOUNT",
-                f"Post-switch identity verification failed for '{acc.account_name}' (result={post_identity})."
+                f"Post-switch identity verification failed for '{acc.account_name}' (result={post_identity}). "
+                f"{self._login_problem}"
             )
             return False
-        if post_identity != IDENTITY_MATCH:
+        if unnamed:
             self._emit(
                 "log_emitted",
                 "WARNING", "ACCOUNT",
-                f"Post-switch identity verification unavailable for '{acc.account_name}' (result={post_identity}); proceeding after successful switch."
+                f"Thành phố của '{acc.account_name}' còn tên mặc định của game nên không đối chiếu được. "
+                "Chạy tiếp vì vừa đăng nhập đúng tài khoản. Hãy đổi tên thành phố trong game."
             )
 
+        self._login_unsure = False
         self._clear_verified_account_block(profile)
         self._current_account_id = target_account_id
         self._verified_account_id = target_account_id
@@ -748,7 +832,11 @@ class ProfileRunner(QObject):
     # Failed account switch: tried again at once, then twice more after these pauses, then blocked.
     SWITCH_ROUNDS = 3
     SWITCH_RETRY_S = 300.0
+    NAME_RETRY_S = 5.0                       # before the last look at a city name that could not be read
     _switch_retryable = False
+    _login_problem = ""                      # why the login could not be trusted, for the block message
+    _login_unsure = False                    # the game was reopened but the right account was not confirmed: run nothing
+    _unnamed_city = False                    # Player Info showed the game's default name "Commander<number>"
 
     def _restart_stuck_game(self, profile: Profile, account_id: str, reason: str) -> bool:
         """The current step cannot go on: restart the game, once per step, before giving the phone up.
@@ -796,7 +884,8 @@ class ProfileRunner(QObject):
         shown = ("_current_task_key", "_current_task_name")
         saved = {name: getattr(self, name, None) for name in shown}
         self._verified_account_id = self._name_read = None
-        ok, problem = False, "không vào được tài khoản."
+        self._login_unsure = switch
+        ok, started_ok, problem = False, False, "không vào được tài khoản."
         try:
             if front == "android" or not closed:   # Android's "app has stopped" box or stuck: the process is alive
                 self._startup_orchestrator.restart_game(
@@ -804,7 +893,12 @@ class ProfileRunner(QObject):
             started = self._startup_orchestrator.orchestrate_startup(
                 profile=profile, adapter=self._device_adapter, target_account_id=account_id)
             if started.success:
+                started_ok = True
                 ok = not switch or self._switch_to_account_if_needed(profile, account_id)
+                if ok:
+                    self._login_unsure = False
+                elif self._login_problem:
+                    problem = self._login_problem
             else:
                 problem = str(started.message)
         except Exception as exc:
@@ -815,6 +909,11 @@ class ProfileRunner(QObject):
         finally:
             for name, value in saved.items():
                 setattr(self, name, value)
+        if (not ok and started_ok and closed and not stuck and self._switch_retryable
+                and not self._step_restarted and not self._stop_event.is_set()):
+            self._step_restarted = True      # the one restart this step may have
+            self._emit("log_emitted", "WARNING", "GAME", f"{problem} Khởi động lại game 1 lần rồi đăng nhập lại.")
+            return self._reopen_game_if_closed(profile, account_id, switch, stuck=True)
         if ok:
             self._emit("log_emitted", "INFO", "GAME", "Đã mở lại game, chạy tiếp.")
         else:
@@ -824,6 +923,11 @@ class ProfileRunner(QObject):
 
     def _run_task_watched(self, adapter_wrapper, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run a task body; it is cut short as soon as the game is no longer on screen."""
+        if self._login_unsure:               # never play on an account that may be the wrong one
+            return TaskExecutionResult(
+                task_key=getattr(adapter_wrapper, "task_key", ""), success=False, status="BLOCKED",
+                error_code="BLOCKED", result_type="BLOCKED", elapsed_seconds=0.0,
+                summary="Chưa xác nhận được đúng tài khoản sau khi mở lại game")
         device = self._device_adapter
         started = time.monotonic()
         watch = callable(getattr(device, "game_closed", None))
@@ -937,6 +1041,8 @@ class ProfileRunner(QObject):
                 return False
             self._switch_retry.pop(account_id, None)
             reason += f" ({rounds} lần liền)"
+        if self._login_problem:
+            reason += f". {self._login_problem}"
         self._emit("log_emitted", "ERROR", "SCRIPT",
                    f"Profile '{profile.name}' stopped execution for account '{account_id}' due to account switch failure.")
         self._mark_profile_blocked(profile, reason, error_code="ERR_ACCOUNT_SWITCH_FAILED")
@@ -1196,6 +1302,7 @@ class ProfileRunner(QObject):
             return IDENTITY_UNAVAILABLE
 
         dialog_opened = False
+        self._unnamed_city = False
         try:
             from switch_account_task import LandmarkPattern
             from entry_recovery import EntryRecovery, EntryState
@@ -1302,13 +1409,18 @@ class ProfileRunner(QObject):
                         if target_name in confident_candidates:
                             identity_result = IDENTITY_MATCH
                         else:
-                            sibling_names = {
-                                normalize(item.account_name or "")
+                            siblings = [
+                                item.account_name or ""
                                 for item in self.profile_service.list_accounts_for_profile(profile.id)
                                 if item.id != expected_account_id
-                            }
-                            if any(name and name in confident_candidates for name in sibling_names):
+                            ]
+                            if any(normalize(name) and normalize(name) in confident_candidates for name in siblings):
                                 identity_result = IDENTITY_MISMATCH
+                            elif city_name_shown(info_screen, acc.account_name, siblings):
+                                identity_result = IDENTITY_MATCH
+                            else:
+                                self._unnamed_city = any(
+                                    re.search(r"commander\d{6,}$", name) for name in confident_candidates)
             finally:
                 # This method opened Player Info, so it owns closing it. Always
                 # send BACK, then prove MAIN_CITY or invoke bounded recovery.
@@ -1413,8 +1525,10 @@ class ProfileRunner(QObject):
             expansion_step, last_reward_step = self._speedup_reward_steps(profile, account_id, script_id, script.tasks)
             out_of_speedups = got_rewards = False
             self._daily_jobs_phase = None
+            self._challenge_tried = False
             self._script_tasks = list(script.tasks)
             if not offset:
+                self._run_challenge_first(profile, account_id, script_id, priority_index)
                 self._run_daily_jobs_first(profile, account_id, script_id, priority_index, script.tasks)
             for step_idx, t_item in enumerate(script.tasks, 1):
                 if step_idx <= offset:
@@ -1579,10 +1693,31 @@ class ProfileRunner(QObject):
         if cfg.get("enable_soldier_promotion"):
             from soldier_promotion import PromotionLedger
             ledgers["_promotion_ledger"] = PromotionLedger(self.profile_service.storage, account_id)
+        for enabled, name, module, ledger_class in (
+                ("enable_alliance_gifts", "_alliance_ledger", "alliance_gifts", "AllianceLedger"),
+                ("enable_z_coin_shop", "_z_coin_ledger", "z_coin_shop", "ZCoinLedger"),
+                ("enable_officer_training", "_officer_ledger", "officer_training", "OfficerTrainingLedger"),
+                ("enable_tech_research", "_research_ledger", "tech_research", "ResearchLedger")):
+            if not cfg.get(enabled):
+                continue
+            try:
+                ledgers[name] = getattr(importlib.import_module(module), ledger_class)(self.profile_service.storage, account_id)
+            except Exception as e:
+                logger.error("[RUNTIME] Daily job %s is not available: %s", module, e)
         return ledgers
 
+    @staticmethod
+    def _daily_job_due(ledgers: Dict[str, Any], cfg: Dict[str, Any]) -> bool:
+        """Is there anything to do? Reads the ledgers only."""
+        ruins = ledgers.get("_ruins_ledger")
+        if ruins and not ruins.is_done():
+            return True
+        if any(ledgers[k].is_due() for k in ("_market_ledger", "_promotion_ledger", "_alliance_ledger") if ledgers.get(k)):
+            return True
+        return any(ledgers[k].is_due(cfg) for k in ("_z_coin_ledger", "_officer_ledger", "_research_ledger") if ledgers.get(k))
+
     def _run_daily_jobs_first(self, profile, account_id, script_id, priority_index, tasks) -> None:
-        """Ruins, black market and soldier promotion run before every other step: monsters use the same fuel, gathering the same army.
+        """The daily jobs (ruins, black market, soldier promotion...) run before every other step: monsters use the same fuel, gathering the same army.
 
         The quest step itself keeps its place in the script and only claims the rewards afterwards.
         """
@@ -1598,8 +1733,7 @@ class ProfileRunner(QObject):
         cfg = self.script_service.get_effective_task_config(
             account_id=account_id, script_id=script_id, task_key=task_key, profile_id=profile.id) or {}
         ledgers = self._daily_job_ledgers(account_id, cfg)
-        ruins, market, promotion = (ledgers.get(k) for k in ("_ruins_ledger", "_market_ledger", "_promotion_ledger"))
-        if not ((ruins and not ruins.is_done()) or (market and market.is_due()) or (promotion and promotion.is_due())):
+        if not self._daily_job_due(ledgers, cfg):
             return
         self._current_step_index = step
         self._current_step_text = f"Task {step}/{self._total_steps} (việc hàng ngày làm trước)"
@@ -1611,6 +1745,65 @@ class ProfileRunner(QObject):
             self._execute_single_task_with_recovery(profile, account_id, script_id, priority_index, task_key)
         finally:
             self._daily_jobs_phase = "_skip_jobs"    # for the rest of this cycle
+
+    def _challenge_first(self, account_id: str, script_id: str) -> Optional[Dict[str, Any]]:
+        """What the early challenge fights of the 7-day plan need; None when there is nothing to fight in this run."""
+        if getattr(self, "_challenge_tried", False):
+            return None
+        normalize = self.script_service.registry.normalize_key
+        task_key = next((t.task_key for t in (getattr(self, "_script_tasks", None) or [])
+                         if normalize(t.task_key) == "seven_day_plan_task"), None)
+        if task_key is None or not self.script_service.resolve_effective_task_state(
+                account_id=account_id, script_id=script_id, task_key=task_key,
+                profile_id=self.profile_id).get("enabled", True):
+            return None
+        from ruins_exploration import RuinsLedger
+        from seven_day_plan_task import ChallengeLedger
+        storage = self.profile_service.storage
+        ledger = ChallengeLedger(storage, account_id)
+        if not ledger.early_due():
+            return None
+        # The recall skill is used once a day: the ruins and these fights share one record.
+        first = {"task_key": task_key, "challenge_ledger": ledger, "_ruins_ledger": RuinsLedger(storage, account_id)}
+        if self._gathers_later(account_id, script_id):
+            first["_on_recall"] = lambda: self._void_gather_times(account_id, script_id, True)
+        return first
+
+    def _jobs_will_run(self, profile, account_id: str, script_id: str) -> bool:
+        """The daily jobs start this run and fight the challenge themselves, right after the ruins."""
+        normalize = self.script_service.registry.normalize_key
+        for step, item in enumerate(self._script_tasks, 1):
+            if normalize(item.task_key) != "quest_task":
+                continue
+            where = dict(account_id=account_id, script_id=script_id, task_key=item.task_key, profile_id=profile.id)
+            if not self.script_service.resolve_effective_task_state(**where).get("enabled", True):
+                return False
+            cfg = self.script_service.get_effective_task_config(**where) or {}
+            return step == 1 or self._daily_job_due(self._daily_job_ledgers(account_id, cfg), cfg)
+        return False
+
+    def _run_challenge_first(self, profile, account_id, script_id, priority_index) -> None:
+        """7-day challenge fights before anything that sends an army away, unless the daily jobs do them."""
+        if self._stop_event.is_set() or profile.status == "BLOCKED":
+            return
+        try:
+            from seven_day_plan_task import worth_a_visit
+            first = self._challenge_first(account_id, script_id)
+            if not worth_a_visit(first) or self._jobs_will_run(profile, account_id, script_id):
+                return
+        except Exception as e:
+            logger.error("[RUNTIME] Early challenge fights skipped: %s", e)
+            return
+        self._current_step_text = "Khiêu chiến 7 ngày (đánh trước)"
+        self._task_status = "RUNNING"
+        self._task_started_ts = time.time()
+        self._last_task_error = None
+        self._challenge_now = first
+        try:
+            self._execute_single_task_with_recovery(profile, account_id, script_id, priority_index, first["task_key"])
+        finally:
+            self._challenge_now = None
+            self._challenge_tried = True             # once in this cycle; the quest step does not repeat it
 
     def _run_steps_while_waiting(self, profile, account_id, script_id, priority_index,
                                  tasks, first_step, done, seconds) -> Optional[bool]:
@@ -1855,6 +2048,8 @@ class ProfileRunner(QObject):
                 memory = self._gather_memory.get((account_id, script_id), {})
                 cfg_copy["_refill_retries"] = memory.get("refills", 0)
                 cfg_copy["_gather_fleets"] = memory.get("fleets")
+                fleets = cfg_copy.get("fleet_count")
+                cfg_copy["_on_fleet_fill"] = lambda full: self._note_fleet_fill(account_id, full, 2 if fleets is None else fleets)
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_monster_plan_size"] = getattr(self, "_monster_plan_size", None)
             elif task_key == "monster_task":
@@ -1873,6 +2068,18 @@ class ProfileRunner(QObject):
                 phase = getattr(self, "_daily_jobs_phase", None)
                 if phase:
                     cfg_copy[phase] = True
+                first = self._challenge_first(account_id, script_id) if phase != "_skip_jobs" else None
+                if first:
+                    cfg_copy["_challenge_first"] = first
+            if city_key == "seven_day_plan_task":
+                from seven_day_plan_task import ChallengeLedger      # without it the task never fights
+                cfg_copy["challenge_ledger"] = ChallengeLedger(self.profile_service.storage, account_id)
+                if getattr(self, "_challenge_now", None):
+                    cfg_copy["_challenge_first"] = self._challenge_now
+            if city_key == "army_task":
+                cfg_copy["troops_full"] = self.profile_service.troops_are_full(account_id)
+            if city_key in ("city_harvest_task", "gather_task"):
+                cfg_copy["city_level"] = getattr(self.profile_service.storage.get_account(account_id), "city_level", None)
             if city_key == "city_expansion_task":
                 # target_pressed: pressed last time, but the app stopped before it was confirmed
                 progress = self.profile_service.city_progress(account_id)
@@ -1981,6 +2188,8 @@ class ProfileRunner(QObject):
                     return None
 
 
+            if target_entry == EntryState.WORLD_MAP_READY:
+                self._read_city_level_on_map(account_id, recovery.capture_screenshot)
             timing.record("entry_boundary", time.perf_counter() - _t_entry)
 
             # Attempt 1
@@ -2208,6 +2417,8 @@ class ProfileRunner(QObject):
                     account_id, city_key, bool(res.success), str(getattr(res, "result_type", "") or ""),
                     dict(getattr(res, "telemetry", None) or {}), getattr(res, "next_wake_at", None)),
                     str(getattr(res, "summary", "") or ""))
+            # A task that read the Main Hall panel reports it as "hall_level".
+            self._note_city_level(account_id, dict(getattr(res, "telemetry", None) or {}).get("hall_level"))
             if not res.success:
                 self._last_task_error = getattr(res, "summary", "") or getattr(res, "error_code", "") or getattr(res, "result_type", "")
 

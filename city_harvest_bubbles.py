@@ -38,8 +38,18 @@ REGION_ROUTES: Dict[str, Tuple[Tuple[str, int], ...]] = {
     # North-east oil-well row above the park, near the river.
     # Same path as ZONE_06_RESOURCE_B (re-calibrated live 2026-12-17).
     "RESOURCE_B": (("UP", 150), ("LEFT", 180), ("LEFT", 180)),
+    # The mineral mines, off-screen to the east of the RESOURCE_B view (same path as ZONE_09_MINERAL, S10+
+    # 2026-12-26). It starts with the RESOURCE_B route, so coming from there needs no camera reset.
+    "RESOURCE_MINERAL": (("UP", 150), ("LEFT", 180), ("LEFT", 180), ("LEFT", 180), ("LEFT", 90), ("UP", 90)),
 }
-DEFAULT_REGION_ORDER: Tuple[str, ...] = ("RESOURCE_A", "RESOURCE_B")
+DEFAULT_REGION_ORDER: Tuple[str, ...] = ("RESOURCE_A", "RESOURCE_B", "RESOURCE_MINERAL")
+# What a region is visited for. A bubble of another type seen there is still collected.
+REGION_TYPES: Dict[str, Tuple[str, ...]] = {
+    "RESOURCE_A": ("food", "oil", "steel"),
+    "RESOURCE_B": ("food", "oil", "steel"),
+    "RESOURCE_MINERAL": ("mineral",),
+}
+MINERAL_HALL_LEVEL = 20                # Main Hall level that unlocks the mineral mines
 
 
 @dataclass(frozen=True)
@@ -209,8 +219,11 @@ class CityCamera:
                 return True
         return False
 
-    def go_to_region(self, region: str) -> Tuple[bool, Optional[str]]:
+    def go_to_region(self, region: str, came_from: Optional[str] = None) -> Tuple[bool, Optional[str]]:
         """Reset to MAIN_ZONE then follow the region route.
+
+        ``came_from`` is the region the camera shows now; when its route is the start of this one only the
+        remaining drags are made.
 
         Returns (ok, failure_kind) with failure_kind in
         {None, "RESET_FAILED", "CAMERA_STUCK", "UNKNOWN_REGION"}.
@@ -218,7 +231,10 @@ class CityCamera:
         route = REGION_ROUTES.get(region)
         if route is None:
             return False, "UNKNOWN_REGION"
-        if not self.reset_fn():
+        done = REGION_ROUTES.get(came_from or "")
+        if done and route[:len(done)] == done:
+            route = route[len(done):]
+        elif not self.reset_fn():
             return False, "RESET_FAILED"
         for direction, distance in route:
             if not self.drag(direction, distance):

@@ -363,7 +363,8 @@ def test_multi_account_switch_preflight_and_failure_handling(env):
     Requirement 6 (Multi Account):
     - When target differs from current, runs SwitchAccountTask.
     - If switch fails: blocks profile and stops pipeline.
-    - If switch succeeds: updates last_known_account_id and continues.
+    - If switch succeeds but the city name cannot be read: retryable failure, the account is not taken over.
+    - If switch succeeds and the name matches: updates last_known_account_id and continues.
     """
     ld_prof = env["ld_prof"]
     ld_acc1 = env["ld_acc1"]  # Main_01 (currently active)
@@ -401,7 +402,14 @@ def test_multi_account_switch_preflight_and_failure_handling(env):
         mock_res.error_code = "SUCCESS"
         mock_sw_run.return_value = mock_res
 
-        sw_success = runner._switch_to_account_if_needed(ld_prof, ld_acc2.id)
+        runner.NAME_RETRY_S = 0
+        with patch.object(runner, "_verify_in_game_account_identity", return_value="UNAVAILABLE"):
+            assert runner._switch_to_account_if_needed(ld_prof, ld_acc2.id) is False
+        assert runner._switch_retryable is True
+        assert runner._current_account_id == ld_acc1.id
+
+        with patch.object(runner, "_verify_in_game_account_identity", side_effect=["UNAVAILABLE", "MATCH"]):
+            sw_success = runner._switch_to_account_if_needed(ld_prof, ld_acc2.id)
         assert sw_success is True
         assert runner._current_account_id == ld_acc2.id
         updated_prof = env["profile_service"].get_profile(ld_prof.id)

@@ -127,6 +127,12 @@
         item.className = 'aoz-select-option';
         item.setAttribute('data-value', opt.value);
         item.innerText = opt.label !== undefined ? opt.label : opt.value;
+        if (opt.note) {
+          const note = document.createElement('span');
+          note.className = 'aoz-select-note';
+          note.textContent = opt.note;
+          item.appendChild(note);
+        }
 
         if (String(opt.value) === String(this.selectedValue)) {
           item.classList.add('selected');
@@ -245,7 +251,8 @@
       this.disabled = !!disabled;
       this.element.classList.toggle('disabled', this.disabled);
       this.triggerEl.disabled = this.disabled;
-      if (this.targetSelect) {
+      // Only on a change: the observer watches this attribute, so writing it every time never ends.
+      if (this.targetSelect && this.targetSelect.disabled !== this.disabled) {
         this.targetSelect.disabled = this.disabled;
       }
       if (this.disabled && this.isOpen) {
@@ -257,7 +264,8 @@
       if (!this.targetSelect) return;
       const opts = Array.from(this.targetSelect.options).map(o => ({
         value: optValue(o),
-        label: o.text || o.innerText || o.value
+        label: o.text || o.innerText || o.value,
+        note: o.dataset?.note
       }));
       this.setDisabled(this.targetSelect.disabled);
       this.setOptions(opts, this.targetSelect.value);
@@ -299,7 +307,8 @@
 
       const options = Array.from(selectElement.options).map(opt => ({
         value: optValue(opt),
-        label: opt.text || opt.innerText || opt.value
+        label: opt.text || opt.innerText || opt.value,
+        note: opt.dataset?.note
       }));
 
       const instance = new AozSelect({

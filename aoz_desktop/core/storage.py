@@ -19,6 +19,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
@@ -525,7 +526,7 @@ class EncryptedLocalStorage:
                 ) as f:
                     f.write(encrypted_data)
                     temp_file = f.name
-                os.replace(temp_file, self.storage_path)
+                self._replace_file(temp_file)
             except Exception:
                 if temp_file and os.path.exists(temp_file):
                     try:
@@ -533,6 +534,17 @@ class EncryptedLocalStorage:
                     except OSError:
                         pass
                 raise
+
+    def _replace_file(self, temp_file: str) -> None:
+        """Windows refuses the swap while another program (antivirus, backup) reads the file: wait for it, up to 3 s."""
+        for left in range(29, -1, -1):
+            try:
+                os.replace(temp_file, self.storage_path)
+                return
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(.1)
 
     def load(self) -> None:
         """

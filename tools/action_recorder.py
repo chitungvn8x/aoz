@@ -60,6 +60,8 @@ STREAM_STALL_S = 6.0        # khong co khung moi lau hon muc nay -> coi nhu treo
 USB_BIT_RATE = "16000000"
 # Do tren Note10+ 2026-12-24: 16 Mbps qua wifi chi con ~1.5 khung/giay va tre nhieu giay; 1.5 Mbps duoc ~20 khung/giay
 WIFI_BIT_RATE = "1500000"
+SLOW_BIT_RATE = 300000      # thap hon nua thi chu khong con doc duoc
+FIRST_SHOT_S = 20.0         # cho anh chup dau tien bao lau; wifi yeu can 30 s+ cho mot anh PNG 1.5 MB
 WIFI_DECODE = ["-threads", "1", "-probesize", "32768", "-analyzeduration", "0"]   # khong gom khung truoc khi giai ma
 STREAM_LIMIT_S = 180        # screenrecord tu dung sau 180 s -> tu khoi dong lai
 
@@ -78,6 +80,33 @@ class Adb:
     def run(self, *args: str, timeout: float = 15) -> subprocess.CompletedProcess:
         return subprocess.run(self.base + list(args), capture_output=True, timeout=timeout)
 
+    def screencap(self, limit_s: float) -> Tuple[Optional[bytes], float]:
+        """(anh PNG hoac None khi qua gio, toc do nhan bit/giay)."""
+        proc = self.popen("exec-out", "screencap", "-p")
+        chunks: List[Tuple[float, bytes]] = []
+
+        def read() -> None:
+            try:
+                while True:
+                    data = proc.stdout.read(1 << 16)
+                    if not data:
+                        return
+                    chunks.append((time.time(), data))
+            except (OSError, ValueError):
+                pass
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(limit_s)
+        done, now = not reader.is_alive(), time.time()
+        if not done:
+            proc.kill()
+        got = list(chunks)
+        size = sum(len(data) for _, data in got)
+        span = (got[-1][0] if done else now) - got[0][0] if got else 0.0
+        rate = 8 * size / max(span, 0.05) if got else 0.0
+        return (b"".join(data for _, data in got) if done else None), rate
+
     def shell_text(self, cmd: str, timeout: float = 15) -> str:
         res = self.run("shell", cmd, timeout=timeout)
         return res.stdout.decode("utf-8", errors="ignore")
@@ -85,6 +114,19 @@ class Adb:
     def popen(self, *args: str) -> subprocess.Popen:
         return subprocess.Popen(self.base + list(args), stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, bufsize=0)
+
+
+def parse_wm_size(text: str) -> Optional[Tuple[int, int]]:
+    """'Override size' (neu co) dung truoc 'Physical size'."""
+    sizes = dict(re.findall(r"(Physical|Override) size:\s*(\d+x\d+)", text))
+    size = sizes.get("Override") or sizes.get("Physical")
+    return tuple(int(v) for v in size.split("x")) if size else None
+
+
+def stream_bit_rate(link_bps: float, wifi: bool) -> int:
+    """Luong video chi dung ~60% duong truyen do duoc, neu khong hinh se tre dan (USB dang chieu man hinh chi con ~10 Mbps)."""
+    low, high = (SLOW_BIT_RATE, int(WIFI_BIT_RATE)) if wifi else (2000000, int(USB_BIT_RATE))
+    return int(min(high, max(low, .6 * link_bps)))
 
 
 def discover_port(adb_path: str, serial: str, ports=(5037, 5038)) -> int:
@@ -115,14 +157,36 @@ def list_phones(adb_path: str, ports=(5037, 5038)) -> List[Tuple[int, str, str]]
     return list(found.values())
 
 
-def choose_phone(phones: List[Tuple[int, str, str]], ask=input) -> Tuple[int, str]:
+def phone_names(adb_path: str, phones: List[Tuple[int, str, str]]) -> dict:
+    """{serial adb: ten goi} theo recordings/phones.json ({so serial that: ten}); IP doi thi ten van dung."""
+    try:
+        with open(os.path.join(REPO_ROOT, "recordings", "phones.json"), encoding="utf-8") as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    names = {}
+    for port, serial, _ in phones:
+        hardware = serial
+        if ":" in serial:
+            try:
+                hardware = Adb(adb_path, port, serial).shell_text("getprop ro.serialno", timeout=8).strip()
+            except subprocess.TimeoutExpired:
+                pass
+        if hardware in known:
+            names[serial] = known[hardware]
+    return names
+
+
+def choose_phone(phones: List[Tuple[int, str, str]], ask=input, names: Optional[dict] = None) -> Tuple[int, str]:
     if not phones:
         raise SystemExit("Khong thay dien thoai nao. Cam cap / bat wifi adb roi chay lai.")
     if len(phones) == 1:
         return phones[0][:2]
     print("Dang co nhieu dien thoai:")
+    names = names or {}
+    phones = sorted(phones, key=lambda p: names.get(p[1], "~"))
     for i, (_, serial, model) in enumerate(phones, 1):
-        print(f"  {i}. {model}  {serial}")
+        print(f"  {i}. {names.get(serial, '?'):8} {model}  {serial}")
     while True:
         answer = ask("Ghi tren may so may? ").strip()
         if answer.isdigit() and 1 <= int(answer) <= len(phones):
@@ -161,7 +225,7 @@ class Frame:
 
 class StreamGrabber(threading.Thread):
     def __init__(self, adb: Adb, ffmpeg: str, screen_w: int, screen_h: int, img_w: int,
-                 keep_s: float = 4.0, h264_dir: Optional[str] = None):
+                 keep_s: float = 4.0, h264_dir: Optional[str] = None, bit_rate: int = int(WIFI_BIT_RATE)):
         super().__init__(daemon=True)
         self.adb, self.ffmpeg = adb, ffmpeg
         self.screen_w, self.screen_h = screen_w, screen_h
@@ -175,7 +239,8 @@ class StreamGrabber(threading.Thread):
         self.frames_total = 0
         self.restarts = 0
         self.stalls: List[float] = []       # thoi diem phat hien luong bi treo
-        self.stall_s = STREAM_STALL_S
+        self.bit_rate = bit_rate
+        self.stall_s = STREAM_STALL_S if bit_rate >= int(WIFI_BIT_RATE) else 2.5 * STREAM_STALL_S
         self._alive_t = time.time()
         self._procs: List[subprocess.Popen] = []
 
@@ -223,7 +288,7 @@ class StreamGrabber(threading.Thread):
             seg += 1
             sr = subprocess.Popen(
                 self.adb.base + ["exec-out", "screenrecord", "--output-format=h264",
-                                 "--bit-rate", WIFI_BIT_RATE if wifi else USB_BIT_RATE, "--time-limit", str(STREAM_LIMIT_S), "-"],
+                                 "--bit-rate", str(self.bit_rate), "--time-limit", str(STREAM_LIMIT_S), "-"],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             ff = subprocess.Popen(
                 [self.ffmpeg, "-hide_banner", "-loglevel", "error", *(WIFI_DECODE if wifi else []), "-f", "h264", "-i", "pipe:0",
@@ -522,7 +587,8 @@ class Session:
         if args.serial:
             port = args.port or discover_port(args.adb, args.serial)
         else:
-            port, args.serial = choose_phone(list_phones(args.adb, (args.port,) if args.port else (5037, 5038)))
+            phones = list_phones(args.adb, (args.port,) if args.port else (5037, 5038))
+            port, args.serial = choose_phone(phones, names=phone_names(args.adb, phones) if len(phones) > 1 else None)
         self.adb = Adb(args.adb, port, args.serial)
         stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         name = f"{stamp}_{args.name}" if args.name else stamp
@@ -549,13 +615,24 @@ class Session:
             raise SystemExit("May nay khong cho doc cam ung, can click qua Android Touch Sync (bo --no-ats)")
         dev, mx, my = touch or (None, 0, 0)
         self.touch_dev, self.touch_max = dev, (mx, my)
-        png = self.adb.run("exec-out", "screencap", "-p", timeout=15).stdout
-        img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
-        if img is None:
+        print("[recorder] Dang chup anh dau tien...", flush=True)
+        png, link = self.adb.screencap(FIRST_SHOT_S)
+        wifi = ":" in self.args.serial
+        self.bit_rate = stream_bit_rate(link, wifi)
+        img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR) if png else None
+        insets = None
+        if img is not None:
+            self.screen_h, self.screen_w = img.shape[:2]
+            cv2.imwrite(os.path.join(self.out_dir, "start.png"), img)   # lossless, dung lam tham chieu
+            insets = detect_viewport_insets(img) if detect_viewport_insets else None
+        elif png is None and parse_wm_size(wm):         # wifi qua cham: lay khung dau cua luong video thay cho anh chup
+            self.screen_w, self.screen_h = parse_wm_size(wm)
+        else:
             raise SystemExit("Khong chup duoc man hinh (screencap)")
-        self.screen_h, self.screen_w = img.shape[:2]
-        cv2.imwrite(os.path.join(self.out_dir, "start.png"), img)   # lossless, dung lam tham chieu
-        insets = detect_viewport_insets(img) if detect_viewport_insets else None
+        self.start_from_video = img is None
+        if wifi and self.bit_rate < int(WIFI_BIT_RATE):
+            print(f"[recorder] CANH BAO: wifi cua may nay rat cham ({link / 1e6:.1f} Mbps), hinh ghi se mo va tre. Nen cam cap USB, "
+                  "hoac tat chieu man hinh cac may khac roi ghi lai.", flush=True)
         self.img_scale = self.args.img_width / self.screen_w
         self.meta = {
             "serial": self.args.serial, "model": model, "wm_size": wm, "adb_port": self.adb.base[2],
@@ -565,11 +642,20 @@ class Session:
             "norm_size": [NORM_WIDTH, round(self.screen_h * NORM_WIDTH / self.screen_w)],
             "insets_screen_px": list(insets) if insets else None,
             "insets_norm_px": [round(v * NORM_WIDTH / self.screen_w) for v in insets] if insets else None,
+            "link_mbps": round(link / 1e6, 2), "start_from_video": self.start_from_video,
             "lag_s": self.args.lag, "after_delay_s": self.args.after_delay,
             "ats_log": None if self.args.no_ats else self.args.ats_log,
             "started_at": _dt.datetime.fromtimestamp(self.t0).isoformat(timespec="seconds"),
         }
         return self.meta
+
+    def _start_from(self, img: np.ndarray) -> None:
+        """Khung video dau tien thay cho anh chup lossless; vien den bi nen nen nguong cao hon."""
+        cv2.imwrite(os.path.join(self.out_dir, "start.png"), img)
+        insets = detect_viewport_insets(img, black_level=20) if detect_viewport_insets else None
+        if insets:
+            self.meta["insets_screen_px"] = [round(v * self.screen_w / img.shape[1]) for v in insets]
+            self.meta["insets_norm_px"] = [round(v * NORM_WIDTH / img.shape[1]) for v in insets]
 
     def touch_to_screen(self, tx: int, ty: int) -> Tuple[int, int]:
         mx, my = self.touch_max
@@ -688,15 +774,28 @@ class Session:
         print(f"[recorder] Luu vao: {self.out_dir}")
         h264_dir = self.out_dir if self.args.video else None
         self.grabber = StreamGrabber(self.adb, ffmpeg, self.screen_w, self.screen_h,
-                                     self.args.img_width, h264_dir=h264_dir)
+                                     self.args.img_width, h264_dir=h264_dir, bit_rate=self.bit_rate)
         self.grabber.start()
-        deadline = time.time() + 10
-        while self.grabber.frames_total == 0 and time.time() < deadline:
+        wait_s = 40                                    # du cho 2-3 lan mo lai luong khi adb nghen
+        started = time.time()
+        told = False
+        while self.grabber.frames_total == 0 and time.time() < started + wait_s:
             time.sleep(0.1)
+            if not told and time.time() > started + 8:
+                told = True
+                print("[recorder] Chua co hinh, dang thu lai...", flush=True)
         if self.grabber.frames_total == 0:
             self.grabber.stop()
-            raise SystemExit("Khong nhan duoc khung hinh nao tu screenrecord sau 10 s "
-                             "(man hinh dien thoai dang tat/khoa? hay mo man hinh roi chay lai)")
+            try:
+                awake = "Awake" in self.adb.shell_text("dumpsys power | grep mWakefulness=")
+            except subprocess.TimeoutExpired:
+                awake = None
+            why = {True: "Man hinh van sang nen do duong truyen adb bi nghen: tam tat chieu man hinh may nay hoac rut cam lai cap",
+                   False: "Man hinh dien thoai dang tat: hay mo man hinh",
+                   None: "Dien thoai khong tra loi: rut cam lai cap"}[awake]
+            raise SystemExit(f"Khong nhan duoc khung hinh nao sau {wait_s} s. {why}, roi chay lai.")
+        if self.start_from_video:
+            self._start_from(self.grabber.wait_frame_after(0).img)
         self.keyframes = KeyframeSaver(self.grabber, os.path.join(self.out_dir, "keyframes"), self.t0)
         self.keyframes.start()
         if self.touch_dev:
@@ -770,7 +869,11 @@ def main(argv=None) -> None:
     p.add_argument("--ats-log", default=default_ats_log(), help="file JSONL input log cua Android Touch Sync")
     p.add_argument("--no-ats", action="store_true", help="khong doc log Android Touch Sync")
     p.add_argument("--video", action="store_true", help="luu them luong video .h264 (xem bang ffplay/VLC)")
-    Session(p.parse_args(argv)).run()
+    try:
+        Session(p.parse_args(argv)).run()
+    except subprocess.TimeoutExpired:
+        raise SystemExit("Dien thoai khong tra loi kip (wifi yeu hoac mat ket noi). Cam cap USB, hoac tat chieu man hinh "
+                         "cac may khac, roi chay lai.")
 
 
 if __name__ == "__main__":

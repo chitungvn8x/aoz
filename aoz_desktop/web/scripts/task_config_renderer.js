@@ -21,6 +21,13 @@ const INTERNAL_CONFIG_KEYS = new Set([
   'max_individual_donations', 'accept_quick_donate'
 ]);
 
+// Level limits of building_upgrade_task: one row of number boxes, short titles, one shared hint.
+const LEVEL_LIMIT_TITLES = {
+  main_hall_max_level: 'Chủ thành:',
+  workshop_max_level: 'Xưởng cơ giới:',
+  camp_max_level: 'Doanh trại Dũng sĩ:'
+};
+
 window.TaskConfigRenderer = {
   normalizeArmyConfig: function(config = {}) {
     const level = Number(config.target_level || config.soldier_level || config.troop_level || 1);
@@ -106,11 +113,52 @@ window.TaskConfigRenderer = {
       armyPairRow.style.gridColumn = '1 / -1';
     }
 
+    const isLimitField = (k) => Object.prototype.hasOwnProperty.call(LEVEL_LIMIT_TITLES, k);
+    const limitRow = Object.keys(props).some(isLimitField) ? document.createElement('div') : null;
+    if (limitRow) {
+      limitRow.className = 'level-limit-row';
+      limitRow.style.display = 'grid';
+      limitRow.style.gridTemplateColumns = 'repeat(auto-fit, minmax(110px, 1fr))';
+      limitRow.style.gap = '6px 10px';
+      limitRow.style.alignItems = 'end';
+      limitRow.style.width = '100%';
+      limitRow.style.gridColumn = '1 / -1';
+      const heading = document.createElement('div');
+      heading.style.gridColumn = '1 / -1';
+      heading.style.fontSize = '11.5px';
+      heading.style.lineHeight = '1.35';
+      heading.style.color = 'var(--text-muted, #888)';
+      heading.innerText = 'Giới hạn cấp nâng: công trình đạt cấp này thì không nâng thêm, kể cả khi công trình khác cần.';
+      limitRow.appendChild(heading);
+    }
+    const wrappers = {};
+    const inputEls = {};
+
+    // Fields with "visible_if" sit in a block under the checkbox that switches them on.
+    const subGrids = {};
+    const rootBoxOf = (k) => {
+      let root = null;
+      for (let p = props[k]; p && p.visible_if && props[p.visible_if] && root !== p.visible_if; p = props[root]) root = p.visible_if;
+      return root;
+    };
+    Object.keys(props).forEach((k) => {
+      const root = rootBoxOf(k);
+      if (!root || subGrids[root]) return;
+      const sub = document.createElement('div');
+      sub.className = 'config-sub-grid';
+      sub.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px 14px;'
+        + 'grid-column:1/-1;padding:2px 0 4px 12px;border-left:2px solid var(--border-color,rgba(148,163,184,.35))';
+      subGrids[root] = sub;
+    });
+
     for (const [key, schemaProp] of Object.entries(props)) {
       if (!schemaProp || typeof schemaProp !== 'object') continue;
       const isGatherField = hasGatherTrio && Object.prototype.hasOwnProperty.call(gatherFieldTitles, key);
       const isArmyField = hasArmyPair && Object.prototype.hasOwnProperty.call(armyFieldTitles, key);
       let prop = isGatherField ? { ...schemaProp, title: gatherFieldTitles[key] } : schemaProp;
+      if (isLimitField(key)) prop = { ...schemaProp, title: LEVEL_LIMIT_TITLES[key] };
+      // "Ngẫu nhiên" sits right under the dropdown it switches off.
+      const isRandomBox = key === 'random_resource' && !!wrappers.resource_type;
       if (key === 'target_level') prop = { ...prop, enum: [1, 2, 3, 4, 5, 6] };
       if (isArmyField) {
         prop = { ...schemaProp, title: armyFieldTitles[key] };
@@ -136,7 +184,9 @@ window.TaskConfigRenderer = {
       if (prop.description) {
         label.title = prop.description;
       }
-      fieldWrapper.appendChild(label);
+      const rootBox = rootBoxOf(key);
+      const isSubBox = !!rootBox && prop.type === 'boolean';      // title beside the box, no "Bật/Tắt"
+      if (!isRandomBox && !isSubBox) fieldWrapper.appendChild(label);
 
       const val = (currentValues && currentValues[key] !== undefined)
         ? currentValues[key]
@@ -145,6 +195,10 @@ window.TaskConfigRenderer = {
       let inputEl;
       if (key === 'estimated_gather_time' || prop.type === 'duration') {
         inputEl = this.renderDurationPicker(prop, val, onChange, key, fieldWrapper);
+      } else if (prop.widget === 'radio') {
+        inputEl = this.renderRadio(prop, val, fieldWrapper);
+      } else if (prop.widget === 'checklist') {
+        inputEl = this.renderChecklist(prop, val, fieldWrapper);
       } else if (prop.enum && Array.isArray(prop.enum)) {
         inputEl = this.renderSelect(prop, val, onChange, key, fieldWrapper);
       } else if (prop.type === 'boolean') {
@@ -171,11 +225,16 @@ window.TaskConfigRenderer = {
 
         const spanText = document.createElement('span');
         spanText.style.fontSize = '12.5px';
-        spanText.innerText = inputEl.checked ? 'Bật' : 'Tắt';
-
-        inputEl.addEventListener('change', () => {
-          spanText.innerText = inputEl.checked ? 'Bật' : 'Tắt';
-        });
+        const showState = () => {
+          spanText.innerText = (isRandomBox || isSubBox) ? prop.title : (inputEl.checked ? 'Bật' : 'Tắt');
+        };
+        showState();
+        if (isRandomBox) {
+          checkWrap.title = prop.description || '';
+          checkWrap.style.gap = '6px';
+          checkWrap.style.whiteSpace = 'nowrap';
+        }
+        inputEl.addEventListener('change', showState);
 
         ['click', 'input', 'change'].forEach(name => checkWrap.addEventListener(name, e => e.stopPropagation()));
         checkWrap.appendChild(inputEl);
@@ -193,7 +252,20 @@ window.TaskConfigRenderer = {
         if (prop.type === 'number') {
           inputEl.step = prop.multipleOf || prop.step || 'any';
         } else {
-          inputEl.step = '1';
+          inputEl.step = prop.step || '1';
+          if (prop.step > 1) {
+            inputEl.addEventListener('change', () => {
+              const low = Number(prop.minimum) || 0;
+              const n = Math.round((parseInt(inputEl.value, 10) || 0) / prop.step) * prop.step;
+              inputEl.value = Math.max(low, Math.min(Number(prop.maximum) || n, n));
+            });
+          }
+        }
+        if (isLimitField(key)) {
+          inputEl.setAttribute('data-default', prop.default);
+          const showSaved = () => { inputEl.value = this.levelLimitValue(inputEl); };
+          showSaved();
+          inputEl.addEventListener('change', showSaved);
         }
       } else {
         inputEl = document.createElement('input');
@@ -221,13 +293,16 @@ window.TaskConfigRenderer = {
         } else if (inputEl.type === 'hidden' && !fieldWrapper.contains(inputEl)) {
           fieldWrapper.appendChild(inputEl);
         }
-        if (prop.enum && window.AozSelect && typeof window.AozSelect.replace === 'function') {
+        if (inputEl.tagName === 'SELECT' && window.AozSelect && typeof window.AozSelect.replace === 'function') {
           window.AozSelect.replace(inputEl, markDirtyAndNotify);
         }
       }
 
+      wrappers[key] = fieldWrapper;
+      inputEls[key] = inputEl;
+
       // Render hints unless suppressed for grouped fields or specific options.
-      if (!isGatherField && !isArmyField && !['use_preset', 'estimated_gather_time', 'use_resources', 'target_level', 'troop_slot'].includes(key) && prop.description && prop.title && prop.description !== prop.title) {
+      if (!isGatherField && !isArmyField && !isRandomBox && !isLimitField(key) && !['use_preset', 'estimated_gather_time', 'use_resources', 'target_level', 'troop_slot'].includes(key) && prop.description && prop.title && prop.description !== prop.title) {
         const hint = document.createElement('span');
         hint.style.fontSize = '11px';
         hint.style.color = 'var(--text-muted, #888)';
@@ -242,9 +317,71 @@ window.TaskConfigRenderer = {
       } else if (isArmyField) {
         if (!armyPairRow.parentNode) formGrid.appendChild(armyPairRow);
         armyPairRow.appendChild(fieldWrapper);
+      } else if (isRandomBox) {
+        wrappers.resource_type.appendChild(fieldWrapper);
+      } else if (isLimitField(key)) {
+        if (!limitRow.parentNode) formGrid.appendChild(limitRow);
+        limitRow.appendChild(fieldWrapper);
+      } else if (rootBox) {
+        if (prop.widget) fieldWrapper.style.gridColumn = '1 / -1';
+        subGrids[rootBox].appendChild(fieldWrapper);
       } else {
         formGrid.appendChild(fieldWrapper);
       }
+      if (subGrids[key]) {
+        fieldWrapper.style.gridColumn = '1 / -1';
+        formGrid.appendChild(subGrids[key]);
+      }
+    }
+
+    // Hidden fields keep their value and are still collected.
+    const showFields = () => {
+      const isOn = (k) => {
+        const box = props[k].visible_if ? inputEls[props[k].visible_if] : null;
+        return !box || (box.checked && isOn(props[k].visible_if));
+      };
+      for (const key of Object.keys(props)) {
+        if (rootBoxOf(key) && wrappers[key]) wrappers[key].style.display = isOn(key) ? 'flex' : 'none';
+      }
+      for (const [key, sub] of Object.entries(subGrids)) sub.style.display = inputEls[key].checked ? 'grid' : 'none';
+    };
+    if (Object.keys(subGrids).length) {
+      Object.entries(props).forEach(([, p]) => {
+        if (p && p.visible_if && inputEls[p.visible_if]) inputEls[p.visible_if].addEventListener('change', showFields);
+      });
+      showFields();
+    }
+
+    // A select that only offers the values belonging to the choice in another select.
+    for (const [key, prop] of Object.entries(props)) {
+      const by = prop && prop.options_by_parent;
+      const field = inputEls[key];
+      const parent = by ? inputEls[by.field] : null;
+      if (!field || !parent) continue;
+      const refill = () => {
+        const allowed = (by.values && by.values[parent.value]) || [];
+        const wanted = field.value;
+        field.innerHTML = '';
+        this.addOptions(field, { ...prop, enum: allowed }, allowed.includes(wanted) ? wanted : allowed[0]);
+        if (field._aozSelect) field._aozSelect.syncFromSelect();
+      };
+      refill();
+      parent.addEventListener('change', () => { refill(); field.setAttribute('data-dirty', 'true'); });
+    }
+
+    // Fields switched off by a checkbox keep their value and are still collected.
+    for (const [key, prop] of Object.entries(props)) {
+      const box = prop && prop.disabled_by ? inputEls[prop.disabled_by] : null;
+      const field = inputEls[key];
+      if (!box || !field) continue;
+      const apply = () => {
+        const off = !!box.checked || !!prop.disabled;
+        const custom = field._aozSelect;
+        field.disabled = off;
+        if (custom && typeof custom.setDisabled === 'function') custom.setDisabled(off);
+      };
+      apply();
+      box.addEventListener('change', apply);
     }
 
     if (props['estimated_gather_time']) {
@@ -296,6 +433,14 @@ window.TaskConfigRenderer = {
     container.appendChild(formGrid);
   },
 
+  /** A level limit as it will be saved: a whole number inside the allowed range, the default when left empty. */
+  levelLimitValue: function(input) {
+    const parsed = parseInt(input.value, 10);
+    if (isNaN(parsed) || parsed < 1) return parseInt(input.getAttribute('data-default'), 10) || 1;
+    const max = parseInt(input.max, 10);
+    return isNaN(max) ? parsed : Math.min(parsed, max);
+  },
+
   /**
    * Helper to render a select input for enum properties, integrated with AozSelect
    */
@@ -304,6 +449,11 @@ window.TaskConfigRenderer = {
     selectEl.className = 'form-select select-field';
     selectEl.style.height = '32px';
     selectEl.style.fontSize = '12.5px';
+    this.addOptions(selectEl, prop, val);
+    return selectEl;
+  },
+
+  addOptions: function(selectEl, prop, val) {
     const friendlyEnumLabels = {
       food: 'Lương thực',
       oil: 'Dầu mỏ',
@@ -328,7 +478,73 @@ window.TaskConfigRenderer = {
     if (val !== undefined && val !== null) {
       selectEl.value = val;
     }
-    return selectEl;
+  },
+
+  /** Hidden input that holds the value of a group of boxes, plus one labelled box per choice. */
+  renderChoices: function(kind, prop, isChecked, fieldWrapper, onPick) {
+    const hidden = document.createElement('input');
+    hidden.type = 'hidden';
+    const group = document.createElement('div');
+    group.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:4px';
+    ['click', 'input', 'change'].forEach(name => group.addEventListener(name, e => e.stopPropagation()));
+    this.choiceGroups = (this.choiceGroups || 0) + 1;
+    const boxes = (prop.enum || []).map((choice) => {
+      const line = document.createElement('label');
+      line.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;white-space:nowrap';
+      const box = document.createElement('input');
+      box.type = kind;
+      box.name = `config-choice-${this.choiceGroups}`;
+      box.value = choice;
+      box.checked = isChecked(choice);
+      box.style.cssText = 'width:16px;height:16px;flex:none';
+      const text = document.createElement('span');
+      text.innerText = (prop.enum_titles && prop.enum_titles[choice]) || choice;
+      line.append(box, text);
+      group.appendChild(line);
+      return box;
+    });
+    boxes.forEach(box => box.addEventListener('change', () => {
+      hidden.value = onPick(boxes);
+      hidden.dispatchEvent(new Event('input', { bubbles: true }));
+      hidden.dispatchEvent(new Event('change', { bubbles: true }));
+    }));
+    if (boxes.length > 8) {       // long lists: aligned columns, scrolled inside the form
+      group.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 12px;'
+        + 'margin-top:4px;max-height:176px;overflow-y:auto;padding:6px 8px;border-radius:4px;'
+        + 'border:1px solid var(--border-color,rgba(148,163,184,.35))';
+      group.querySelectorAll('label').forEach(l => {
+        l.title = l.innerText;
+        l.style.minWidth = '0';
+        l.lastChild.style.cssText = 'overflow:hidden;text-overflow:ellipsis';
+      });
+    }
+    if (!boxes.length) {
+      group.style.cssText = 'font-size:12px;font-style:italic;color:var(--text-muted,#888)';
+      group.innerText = 'Chưa có danh sách để chọn.';
+    }
+    fieldWrapper.appendChild(group);
+    return hidden;
+  },
+
+  renderRadio: function(prop, val, fieldWrapper) {
+    const chosen = (prop.enum || []).includes(val) ? val : prop.default;
+    const hidden = this.renderChoices('radio', prop, c => c === chosen, fieldWrapper,
+      boxes => (boxes.find(b => b.checked) || {}).value || prop.default);
+    hidden.value = chosen;
+    return hidden;
+  },
+
+  /** The value is a list; ticked ids the list no longer offers are kept. */
+  renderChecklist: function(prop, val, fieldWrapper) {
+    const saved = Array.isArray(val) ? val : [];
+    const unknown = saved.filter(v => !(prop.enum || []).includes(v));
+    const known = prop.enum || [];
+    const ticked = known.filter(v => saved.includes(v));       // first, so a long list shows them at once
+    const ordered = { ...prop, enum: ticked.concat(known.filter(v => !saved.includes(v))) };
+    const hidden = this.renderChoices('checkbox', ordered, c => saved.includes(c), fieldWrapper,
+      boxes => JSON.stringify(unknown.concat(boxes.filter(b => b.checked).map(b => b.value))));
+    hidden.value = JSON.stringify(saved);
+    return hidden;
   },
 
   /**
@@ -555,6 +771,10 @@ window.TaskConfigRenderer = {
 
       if (type === 'boolean') {
         values[key] = input.checked;
+      } else if (type === 'array') {
+        values[key] = JSON.parse(rawVal || '[]');
+      } else if (Object.prototype.hasOwnProperty.call(LEVEL_LIMIT_TITLES, key)) {
+        values[key] = this.levelLimitValue(input);
       } else if (type === 'integer') {
         const parsed = parseInt(rawVal, 10);
         values[key] = isNaN(parsed) ? 0 : parsed;
@@ -591,7 +811,7 @@ window.TaskConfigRenderer = {
       const baseVal = hasBase ? baseConfig[key] : undefined;
       const wasOverridden = existingOverrideConfig && Object.prototype.hasOwnProperty.call(existingOverrideConfig, key);
 
-      if (isDirty || wasOverridden || (hasBase && val !== baseVal)) {
+      if (isDirty || wasOverridden || (hasBase && JSON.stringify(val) !== JSON.stringify(baseVal))) {
         result[key] = val;
       }
     });
@@ -677,7 +897,7 @@ window.TaskConfigRenderer = {
         valueFor('estimated_harvest_time', '')
       );
       return [
-        `• Loại tài nguyên: ${resourceLabels[resource] || resource}`,
+        `• Loại tài nguyên: ${valueFor('random_resource', false) === true ? 'Ngẫu nhiên' : (resourceLabels[resource] || resource)}`,
         `• Cấp mỏ tối đa: ${valueFor('max_level', 6)}`,
         `• Thời gian thu thập dự kiến: ${this.formatDurationLossless(duration)}`,
         `• Hành quân tối đa: ${valueFor('fleet_count', 2)} xe`,
@@ -685,6 +905,11 @@ window.TaskConfigRenderer = {
       ].join('\n');
     }
 
+    const isOn = (key) => {
+      const prop = rawProps[key];
+      const on = values && values[key] !== undefined ? values[key] : prop.default;
+      return !!on && (!prop.visible_if || !rawProps[prop.visible_if] || isOn(prop.visible_if));
+    };
     const parts = [];
     const friendlyEnumLabels = {
       food: 'Lương thực',
@@ -695,14 +920,19 @@ window.TaskConfigRenderer = {
     if (rawProps && typeof rawProps === 'object') {
       for (const [key, prop] of Object.entries(rawProps)) {
         if (INTERNAL_CONFIG_KEYS.has(key) || !prop || typeof prop !== 'object') continue;
+        if (prop.visible_if && rawProps[prop.visible_if] && !isOn(prop.visible_if)) continue;
         const val = (values && values[key] !== undefined) ? values[key] : prop.default;
         if (val === undefined || val === null || val === '') continue;
         const label = prop.title || prop.description || key;
         let displayVal = val;
         if (prop.type === 'boolean') {
           displayVal = val ? 'Bật' : 'Tắt';
+        } else if (Array.isArray(val)) {
+          displayVal = val.map(v => (prop.enum_titles && prop.enum_titles[v]) || v).join(', ') || 'chưa chọn';
         } else if (prop.enum && friendlyEnumLabels[val]) {
           displayVal = friendlyEnumLabels[val];
+        } else if (prop.enum && prop.enum_titles && prop.enum_titles[val]) {
+          displayVal = prop.enum_titles[val];
         }
         parts.push(`${label}: ${displayVal}`);
       }

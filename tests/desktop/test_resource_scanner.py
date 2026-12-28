@@ -385,8 +385,10 @@ def test_switch_scans_only_when_the_new_name_was_read(runner, monkeypatch, name_
     runner._verify_in_game_account_identity = MagicMock(
         side_effect=[eng.IDENTITY_MISMATCH, *[getattr(eng, name_read)] * 20])
     runner._scan_resources_safe = MagicMock()
-    assert runner._switch_to_account_if_needed(runner.profile_service.get_profile("p"), "Hermes")
-    assert runner._current_account_id == "Hermes"
+    runner.NAME_RETRY_S = 0
+    ok = runner._switch_to_account_if_needed(runner.profile_service.get_profile("p"), "Hermes")
+    assert ok is bool(scans)                     # an unread name is a failed login (user decision 2026-12-28)
+    assert (runner._current_account_id == "Hermes") is ok
     assert runner._scan_resources_safe.call_args_list == [call("Hermes", force=False)] * scans
 
 

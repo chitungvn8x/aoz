@@ -325,6 +325,7 @@ window.AOZApp = {
   },
 
   setupBridgeSignals: function() {
+    window.DeviceViewer?.connect(this.bridges.device_bridge);
     if (this.bridges.profile_bridge && this.bridges.profile_bridge.profilesChanged) {
       this.bridges.profile_bridge.profilesChanged.connect(() => {
         console.log('[AOZApp] Signal: profilesChanged');
@@ -2914,34 +2915,7 @@ window.AOZApp = {
       if (typeof showToast === 'function') showToast('Vui lòng chọn Profile để xem màn hình!');
       return;
     }
-
-    const titleEl = document.getElementById('viewer-profile-title');
-    if (titleEl) {
-      const p = this.profiles.find(x => x.id === this.selectedProfileId);
-      titleEl.innerText = p ? `Profile: ${p.name} · ${p.device_type} (${p.resolution || '540x960'})` : 'Màn hình thiết bị';
-    }
-
-    if (this.bridges.device_bridge) {
-      this.bridges.device_bridge.captureScreen(this.selectedProfileId, (base64Img) => {
-        const activeContainer = document.getElementById('viewer-active-container');
-        if (activeContainer && base64Img && base64Img.length > 20) {
-          let imgEl = document.getElementById('viewer-screenshot-img');
-          if (!imgEl) {
-            imgEl = document.createElement('img');
-            imgEl.id = 'viewer-screenshot-img';
-            imgEl.style.maxWidth = '100%';
-            imgEl.style.maxHeight = '480px';
-            imgEl.style.borderRadius = '6px';
-            imgEl.style.border = '1px solid var(--border-subtle)';
-            activeContainer.innerHTML = '';
-            activeContainer.appendChild(imgEl);
-          }
-          imgEl.src = base64Img.startsWith('data:image') ? base64Img : `data:image/png;base64,${base64Img}`;
-        }
-      });
-    }
-
-    if (typeof openModal === 'function') openModal('modal-device-screen-viewer');
+    window.DeviceViewer.open(this.bridges.device_bridge, this.selectedProfileId);
   },
 
   openCloneLdplayerModal: function() {
@@ -5957,7 +5931,7 @@ window.AOZApp = {
           const itemId = item.id || item.account_id || '';
           const itemName = item.name || item.account_name || itemId;
           const isSelected = (itemId === selectedAccId);
-          return `<option value="${this.escapeHtml(itemId)}" ${isSelected ? 'selected' : ''}>${this.escapeHtml(itemName)}</option>`;
+          return `<option value="${this.escapeHtml(itemId)}" data-note="${this.cityLevelText(item)}" ${isSelected ? 'selected' : ''}>${this.escapeHtml(itemName)}</option>`;
         }).join('');
         accountSelectOrNameHtml = `
           <select class="select-field dash-account-select" data-profile="${this.escapeHtml(profId)}" ${isSelectorLocked ? 'disabled' : ''} onchange="AOZApp.onDashboardAccountSelect('${this.escapeHtml(profId)}', this.value)">
@@ -5971,6 +5945,7 @@ window.AOZApp = {
         <div class="accountline">
           <span class="avatar">${this.escapeHtml(initial)}</span>
           ${accountSelectOrNameHtml}
+          ${this.cityLevelBadge(accountsList.find(a => (a.id || a.account_id) === selectedAccId) || ac)}
         </div>
         <div class="detail-line">
           <span>Server:</span><b class="${serverClass}">${serverText}</b>
@@ -6179,7 +6154,7 @@ window.AOZApp = {
 
         accRowsHtml += `
           <tr style="border-bottom: 1px solid rgba(255,255,255,0.03);">
-            <td style="font-weight: 600; color: var(--text-main); font-size: 12px;">${this.escapeHtml(acc.account_name || 'Acc ' + (idx + 1))}</td>
+            <td style="font-weight: 600; color: var(--text-main); font-size: 12px;">${this.escapeHtml(acc.account_name || 'Acc ' + (idx + 1))} ${this.cityLevelBadge(acc)}</td>
             <td style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);">${this.escapeHtml(acc.game_user_id || '—')}</td>
             <td style="font-size: 11.5px; color: var(--text-secondary);">${this.escapeHtml(acc.server || acc.server_id || '—')}</td>
             <td>${activeMarker}</td>
@@ -6558,50 +6533,25 @@ window.AOZApp = {
   },
 
   openDeviceMirror: function(profileId) {
-    const p = (this.dashboardData?.rows || []).find(x => (x.id || x.profile_id) === profileId);
-    const isOnline = p ? (p.online || p.connection_status === 'ONLINE') : true;
-    if (!isOnline) {
-      this.openV6Dialog('Thiết bị offline', '<p>Không thể mở cửa sổ xem màn hình khi thiết bị mất kết nối.</p>');
-      return;
-    }
+    window.DeviceViewer.open(this.bridges.device_bridge, profileId);
+  },
 
-    const popName = 'aoz_mirror_' + String(profileId).replace(/[^a-zA-Z0-9]/g, '_');
-    const pop = window.open('', popName, 'width=460,height=740');
-    if (!pop) {
-      this.openV6Dialog('Xem màn hình · ' + profileId, '<p>Trình duyệt đã chặn cửa sổ pop-up. Vui lòng cho phép pop-up để xem màn hình thiết bị.</p>');
-      return;
-    }
+  // City level read from the game: the badge shows "—" until the bot has read it once.
+  cityLevelText: function(acc) {
+    const level = Number(acc?.city_level);
+    return Number.isInteger(level) && level > 0 ? `Lv.${level}` : '—';
+  },
 
-    const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Mirror · ${this.escapeHtml(profileId)}</title>
-      <style>
-        body{font-family:Segoe UI,Arial;background:#0b121e;color:#e5edff;display:grid;min-height:100vh;place-items:center;margin:0}
-        .frame{border:1px solid #445b77;border-radius:12px;background:#16283e;padding:26px;text-align:center;width:85%}
-        .screen{height:420px;border:2px dashed #55739a;border-radius:16px;margin:16px auto;display:grid;place-items:center;color:#9cb6d8;background:linear-gradient(160deg,#213d5a,#0f1b2c)}
-        small{color:#8ea7c6}
-      </style></head><body>
-      <div class="frame">
-        <b>${this.escapeHtml(profileId)} · Xem màn hình trực tiếp</b>
-        <div class="screen" id="screenBox">
-          <div><span style="font-size:24px;">📱</span><br>Đang tải hình ảnh từ thiết bị...<br><small>AOZ Live Screen Stream</small></div>
-        </div>
-        <small>Khung truyền hình ảnh thời gian thực từ thiết bị</small>
-      </div>
-      </body></html>`;
-    pop.document.open();
-    pop.document.write(html);
-    pop.document.close();
-
-    // Query screen frame if bridge slot available
-    if (this.bridges.device_bridge && typeof this.bridges.device_bridge.captureScreen === 'function') {
-      try {
-        const frameData = this.bridges.device_bridge.captureScreen(profileId);
-        if (frameData && pop.document.getElementById('screenBox')) {
-          pop.document.getElementById('screenBox').innerHTML = `<img src="${frameData}" style="max-width:100%;max-height:100%;border-radius:12px;" alt="Device Screen">`;
-        }
-      } catch (e) {
-        console.error('[AOZApp] Error loading device frame:', e);
-      }
+  cityLevelBadge: function(acc) {
+    const text = this.cityLevelText(acc);
+    const at = Number(acc?.city_level_at);
+    let title = 'Chưa đọc được cấp thành phố';
+    if (text !== '—') {
+      title = at > 0
+        ? `Cấp thành phố, đọc lúc ${new Date(at * 1000).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })}`
+        : 'Cấp thành phố, chưa rõ đọc lúc nào';
     }
+    return `<span class="city-level${text === '—' ? ' unknown' : ''}" title="${this.escapeHtml(title)}">${text}</span>`;
   },
 
   revalidateBlockedProfile: function(profileId) {

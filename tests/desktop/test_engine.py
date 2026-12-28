@@ -495,17 +495,18 @@ class TestPostSwitchIdentityVerification:
         MockRecovery.return_value.safe_return_to_target.assert_called_once()
         assert ph.status != "BLOCKED"
 
-    def test_post_switch_still_unavailable_after_recovery_warns_and_proceeds(self, scoped_engine_env):
+    def test_post_switch_still_unavailable_after_recovery_is_a_retryable_failure(self, scoped_engine_env):
         from aoz_desktop.runtime.engine import IDENTITY_UNAVAILABLE
 
         runner, ph, acc = self._make_runner(scoped_engine_env)
+        runner.NAME_RETRY_S = 0
         logs = []
         runner.log_emitted.connect(lambda lvl, cat, msg: logs.append((lvl, cat, msg)))
 
         with patch.object(
             runner,
             "_verify_in_game_account_identity",
-            side_effect=[IDENTITY_UNAVAILABLE, IDENTITY_UNAVAILABLE, IDENTITY_UNAVAILABLE],
+            side_effect=[IDENTITY_UNAVAILABLE] * 4,
         ) as mock_verify, \
              patch("switch_account_task.SwitchAccountTask") as MockSwitchTask, \
              patch("entry_recovery.EntryRecovery") as MockRecovery:
@@ -514,10 +515,10 @@ class TestPostSwitchIdentityVerification:
 
             ok = runner._switch_to_account_if_needed(ph, acc.id)
 
-        assert ok is True
-        assert mock_verify.call_count == 3
-        MockRecovery.return_value.safe_return_to_target.assert_called_once()
-        assert any(lvl == "WARNING" and "unavailable" in msg.lower() for lvl, _, msg in logs)
+        assert ok is False and runner._switch_retryable
+        assert mock_verify.call_count == 4
+        assert MockRecovery.return_value.safe_return_to_target.call_count == 2
+        assert any(lvl == "ERROR" and "unavailable" in msg.lower() for lvl, _, msg in logs)
         assert ph.status != "BLOCKED"
 
     def test_post_switch_explicit_mismatch_fails(self, scoped_engine_env):

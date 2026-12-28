@@ -13,6 +13,8 @@ Usage:
 import cv2
 import numpy as np
 import pickle
+import random
+import re
 import time
 import os
 from enum import Enum
@@ -48,6 +50,7 @@ class GatherResult(Enum):
     MAIN_CITY_UNREACHABLE = "MAIN_CITY_UNREACHABLE"
     TEST_LIMIT_REACHED = "TEST_LIMIT_REACHED"
     NO_TROOPS_AVAILABLE = "NO_TROOPS_AVAILABLE"
+    RESOURCE_LOCKED = "RESOURCE_LOCKED"
 
 
 class GameState(Enum):
@@ -71,6 +74,120 @@ VALID_GATHER_RESOURCES = (
     "gold_mine",
 )
 
+# Types the app offers, with their names there; a random pick is one of these (never gold).
+RESOURCE_NAMES_VI = {
+    "farmstead": "Lương thực",
+    "oil_field": "Dầu mỏ",
+    "steel_mill": "Quặng sắt",
+    "mineral_mine": "Khoáng sản",
+}
+
+# City level from which the game lets a fleet gather a type; the search tab opens before that.
+RESOURCE_CITY_LEVEL = {"steel_mill": 15, "mineral_mine": 20}
+
+
+_fleet_limit_line = None
+
+
+def fleet_limit_popup(screenshot) -> bool:
+    """The popup line "Tất cả đạo quân xuất chinh đã đạt giới hạn." (the template monster_task reads it with)."""
+    global _fleet_limit_line
+    if _fleet_limit_line is None:
+        here = os.path.dirname(os.path.abspath(__file__))
+        _fleet_limit_line = cv2.imread(os.path.join(here, "patterns", "Monster", "queue_full_popup_vn.png"))
+    if _fleet_limit_line is None or screenshot is None or getattr(screenshot, "ndim", 0) != 3:
+        return False
+    h = screenshot.shape[0]
+    band = screenshot[int(h * .30):int(h * .65)]
+    if band.shape[0] < _fleet_limit_line.shape[0] or band.shape[1] < _fleet_limit_line.shape[1]:
+        return False
+    return cv2.minMaxLoc(cv2.matchTemplate(band, _fleet_limit_line, cv2.TM_SQDIFF_NORMED))[0] < .2
+
+
+def says_locked(screenshot) -> bool:
+    """The banner "Hiện chưa mở khóa. Thành phố cần đạt cấp N mới có thể mở khóa." after the second Thu thập."""
+    if screenshot is None or getattr(screenshot, "size", 0) == 0:
+        return False
+    from screen_text import dark_on_white, read_text
+    picture = dark_on_white(screenshot, 90, 2)
+    return any(read_text(picture, (0, .2, 1, .34), scale).find("thanh pho can dat cap", threshold=.8) is not None
+               for scale in (3, 2.5, 4))
+
+
+# "in the fleet/capacity" at the top left of the formation screen. Windows OCR drops numbers like 111197, so the
+# fixed-width game font is compared with patterns/Gather/fill_digits.png (0-9 and /). Sizes in px of the
+# 400 px wide frame below the black band, enlarged 4 times.
+_FILL_X, _FILL_Y, _FILL_W, _FILL_H, _FILL_SCALE = 60, 42, 110, 22, 4
+_FILL_START, _FILL_STEP, _FILL_GLYPHS = 24, 25, "0123456789/"
+_FILL_MIN, _FILL_LEAD, _FILL_BRIGHT = 0.80, 0.05, 110
+
+
+def read_fleet_fill(img) -> Optional[Tuple[int, int]]:
+    """(troops in the fleet, capacity) from the header of the Gather formation screen; None = not sure."""
+    if not isinstance(img, np.ndarray) or img.ndim != 3 or img.shape[1] != 400:
+        return None
+    lit = np.flatnonzero(img[:img.shape[0] // 4].mean(axis=(1, 2)) > 8)
+    sheet = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns", "Gather", "fill_digits.png"),
+                       cv2.IMREAD_GRAYSCALE)
+    if not len(lit) or sheet is None:
+        return None
+    y = int(lit[0]) + _FILL_Y
+    area = img[y:y + _FILL_H, _FILL_X:_FILL_X + _FILL_W].max(axis=2)
+    if area.shape != (_FILL_H, _FILL_W):
+        return None
+    area = cv2.resize(area, None, fx=_FILL_SCALE, fy=_FILL_SCALE, interpolation=cv2.INTER_CUBIC)
+    text = ""
+    for x in range(_FILL_START, area.shape[1] - _FILL_STEP - 3, _FILL_STEP):
+        if area[24:62, x + 3:x + _FILL_STEP - 3].max() < _FILL_BRIGHT:
+            break                            # end of the number
+        window = area[20:66, x - 3:x + _FILL_STEP + 3]
+        scores = sorted(((float(cv2.matchTemplate(window, sheet[:, i * _FILL_STEP:(i + 1) * _FILL_STEP],
+                                                  cv2.TM_CCOEFF_NORMED).max()), glyph)
+                         for i, glyph in enumerate(_FILL_GLYPHS)), reverse=True)
+        if scores[0][0] < _FILL_MIN or scores[0][0] - scores[1][0] < _FILL_LEAD:
+            return None
+        text += scores[0][1]
+    match = re.fullmatch(r"([1-9]\d{0,6})/([1-9]\d{2,6})", text)
+    if not match or int(match[1]) > int(match[2]):
+        return None
+    return int(match[1]), int(match[2])
+
+
+def judge_fleet_fill(fill: Optional[Tuple[int, int]], percent: Optional[int], fleets_left: int,
+                     troops_away: bool = False) -> Optional[bool]:
+    """Does this fleet leave full? None = no conclusion.
+
+    The percentage counts from the troops at home. A fleet that is not full says "too few troops" only when it got
+    at least its even share of them (percent known, not smaller than 100/fleets_left) and no monster fleet is out.
+    Full = within 0.5%: one unit counts for up to 10 troops, so the last few places stay empty (111196/111197).
+    """
+    if fill is None:
+        return None
+    inside, capacity = fill
+    if inside * 200 >= capacity * 199:
+        return True
+    if percent is None or troops_away or percent < round(100 / max(1, fleets_left)):
+        return None
+    return False
+
+
+def selected_search_tab(img, boxes) -> Optional[str]:
+    """Tab with the yellow frame in the search panel: its name in ``boxes``, "other" for the monster tab, None = no frame seen."""
+    if not isinstance(img, np.ndarray) or img.ndim != 3:
+        return None
+    h, w = img.shape[:2]
+    strip = cv2.cvtColor(img[int(0.72 * h):int(0.90 * h)], cv2.COLOR_BGR2HSV)
+    yellow = cv2.inRange(strip, (18, 150, 170), (32, 255, 255))
+    # The two sides of the frame are the only yellow lines this long.
+    sides = np.flatnonzero((yellow > 0).sum(axis=0) >= 0.09 * w)
+    if not len(sides) or not 0.10 * w <= sides[-1] - sides[0] <= 0.16 * w:
+        return None
+    middle = (sides[0] + sides[-1]) / 2 / w
+    for name in VALID_GATHER_RESOURCES:
+        if name in boxes and boxes[name][0][0] <= middle <= boxes[name][1][0]:
+            return name
+    return "other"
+
 
 @dataclass
 class GatherConfig:
@@ -87,6 +204,8 @@ class GatherConfig:
     use_preset: bool = True  # True = select Preset 1..N at top bar; False = ratio sliders
     override_preset: bool = True  # True = re-save preset ratio on initial dispatch of session
     estimated_gather_time: Optional[str] = ""  # User estimated gather duration (HH:MM:SS)
+    city_level: Optional[int] = None  # own city when known: random never draws a type that is still locked
+    random_resource: bool = False  # True = every march draws its own type; resource_type then holds the current draw
 
 
 class GatherFrame:
@@ -238,6 +357,12 @@ class GatherTask:
         self.adapter = adapter
         self.config = config
         self.screenshot_dir = config.screenshot_dir or "debug/gather"
+        self.on_fleet_fill = None        # called with True/False after a fleet left full / not full
+        self.share_of_home = None        # (percent, fleets left, monster fleets out) when the adapter made the split
+        self._tab_refused = False
+        self.rng = random  # tests put a random.Random(seed) here
+        self._locked_resources: set = set()  # the game said: city level too low
+        self._tried_resources: List[str] = []  # types drawn for the march being prepared
 
         # Start the expensive PyTorch/EasyOCR cold load while the task is still
         # loading landmarks and navigating toward Formation.
@@ -644,6 +769,10 @@ class GatherTask:
             if detected:
                 return GameState.MAIN_CITY
 
+        # The same limit with two buttons (Trở thành VIP / Tới xưởng xe), seen on small cities
+        if fleet_limit_popup(screenshot):
+            return GameState.QUEUE_FULL
+
         return GameState.UNKNOWN
 
     def _wait_for_state(
@@ -760,6 +889,65 @@ class GatherTask:
         if "world_map_ready" not in self.frames:
             return False
         return self.frames["world_map_ready"].click_box("click", self.adapter, screenshot)
+
+    def _draw_resource(self) -> bool:
+        """Random mode: put a type not yet tried for this march into config.resource_type. False when none is left."""
+        frame = self.frames.get("resource_search")
+        boxes = getattr(frame, "boxes", None)
+        left = [t for t in RESOURCE_NAMES_VI
+                if t not in self._tried_resources and not self._is_locked(t) and (not isinstance(boxes, dict) or t in boxes)]
+        if not left:
+            return False
+        self.config.resource_type = self.rng.choice(left)
+        self._tried_resources.append(self.config.resource_type)
+        return True
+
+    def _is_locked(self, resource_type: str) -> bool:
+        level = self.config.city_level
+        return resource_type in self._locked_resources or (
+            level is not None and level < RESOURCE_CITY_LEVEL.get(resource_type, 0))
+
+    def _start_march_resource(self) -> None:
+        """Random mode: a new draw for the next march."""
+        if self.config.random_resource:
+            self._tried_resources = []
+            if self._draw_resource():
+                print(f"[RESOURCE] Đội {self._current_cycle}: ngẫu nhiên chọn {RESOURCE_NAMES_VI[self.config.resource_type]}")
+
+    def _try_other_resource(self) -> bool:
+        """Random mode: no mine of the drawn type at any level, so draw another one for the same march."""
+        if not self.config.random_resource:
+            return False
+        missing = RESOURCE_NAMES_VI.get(self.config.resource_type, self.config.resource_type)
+        why = "chưa mở khóa ở cấp thành phố này" if self._is_locked(self.config.resource_type) else "không tìm thấy mỏ"
+        if not self._draw_resource():
+            print(f"[RESOURCE] {missing}: {why}; đã thử hết các loại tài nguyên")
+            return False
+        print(f"[RESOURCE] {missing}: {why}; đổi sang {RESOURCE_NAMES_VI[self.config.resource_type]}")
+        return True
+
+    def _scan_passes(self):
+        """1..max_scan_passes, over and over: run() stops it, or draws another type after the last pass."""
+        while True:
+            for scan_pass in range(1, max(1, self.config.max_scan_passes) + 1):
+                self._tab_refused = False
+                yield scan_pass
+                if self._tab_refused:
+                    break                    # another type was drawn: it gets all its passes
+
+    def _tab_is_open(self) -> bool:
+        """Random mode: False when the drawn type's tab stays unselected after two taps (locked for this city)."""
+        want = self.config.resource_type
+        for again in (True, False):
+            shot = self._capture_screenshot()
+            tab = selected_search_tab(shot, self.frames["resource_search"].boxes) if "resource_search" in self.frames else None
+            if tab is None or tab == want:
+                return True
+            if again:
+                self._select_resource_type(shot)
+                time.sleep(0.6)
+        print(f"[RESOURCE] Ô {RESOURCE_NAMES_VI.get(want, want)} không chọn được (đang chọn: {RESOURCE_NAMES_VI.get(tab, tab)}), có thể chưa mở khóa")
+        return False
 
     def _select_resource_type(self, screenshot: cv2.Mat) -> bool:
         """Select the configured resource type in Resource Search."""
@@ -956,6 +1144,25 @@ class GatherTask:
 
         return False
 
+    def _note_fleet_fill(self, first, percent: Optional[int]) -> None:
+        """Just before Set Out: is this fleet full? Two pictures must agree. Never stops the dispatch."""
+        self._pending_fill = self._pending_full = None
+        try:
+            fill = read_fleet_fill(first)
+            if fill is None or fill != read_fleet_fill(self._capture_screenshot()):
+                return
+            left, away = max(1, (self.config.fleet_count or 1) - (getattr(self, "active_fleets_at_start", None) or 0)
+                             - self.successful_dispatches), False
+            if self.share_of_home is not None:       # split made by the adapter (monster fleets were out)
+                percent, left, away = self.share_of_home
+            self._pending_fill, self._pending_full = fill, judge_fleet_fill(fill, percent, left, away)
+            print(f"[FORMATION] Quân trên xe {fill[0]}/{fill[1]} -> "
+                  f"{ {True: 'đầy', False: 'chưa đầy', None: 'không kết luận'}[self._pending_full] }")
+        except InterruptedError:
+            raise
+        except Exception as e:
+            print(f"[GatherTask] Could not read the fleet's troops: {e}")
+
     def _click_set_out(self, screenshot: cv2.Mat) -> bool:
         """Click the Set Out button on Formation screen."""
         formation_complete_at = time.perf_counter()
@@ -969,6 +1176,7 @@ class GatherTask:
 
         # Apply formation troop ratio or preset (matching MonsterTask mechanism)
         fleet_count = getattr(self.config, 'fleet_count', None)
+        percent = 100                        # share of the troops at home; None = an old preset, share not known
         if fleet_count is not None and fleet_count > 1:
             current_index = self.successful_dispatches + 1
             use_preset = getattr(self.config, 'use_preset', True)
@@ -988,6 +1196,7 @@ class GatherTask:
                             current_fleet_index=current_index,
                         )
                         if ratio_pct is not None:
+                            percent = ratio_pct
                             print(f"[GatherTask] Initial setup: Overriding Preset {preset_idx} with {ratio_pct}% troops (fleet {current_index}/{fleet_count})...")
                             if not apply_formation_ratio(self.adapter, ratio_pct):
                                 print("[GatherTask] FAIL-CLOSED: formation ratio failed; Set Out aborted.")
@@ -1004,6 +1213,7 @@ class GatherTask:
                         else:
                             print(f"[GatherTask] Fleet {current_index}/{fleet_count}: using 100% remaining troops (no preset needed)")
                     else:
+                        percent = None
                         print(f"[GatherTask] Fleet {current_index}/{fleet_count}: selecting formation Preset [{preset_idx}]...")
                         if not select_formation_preset(
                             self.adapter,
@@ -1047,6 +1257,7 @@ class GatherTask:
         except Exception as e:
             print(f"[GatherTask] Could not read formation travel time: {e}")
         self._travel_time_read = travel_sec is not None
+        self._note_fleet_fill(fresh, percent)
         travel_sec = travel_sec or 60
         self.last_travel_time_seconds = travel_sec
         self._pending_fleet_travel_time = travel_sec
@@ -1225,6 +1436,9 @@ class GatherTask:
         """Select resource type and reset level to maximum."""
         self._select_resource_type(screenshot)
         time.sleep(0.3)
+        if self.config.random_resource and not self._tab_is_open():
+            self._tab_refused = True
+            return
         self._reset_level_to_max(screenshot)
         time.sleep(0.3)
 
@@ -1629,6 +1843,10 @@ class GatherTask:
             print(f"[GATHER 2] -> NO_TROOPS_AVAILABLE")
             return True, GameState.NO_TROOPS_AVAILABLE
         else:
+            if state == GameState.WORLD_MAP_READY and says_locked(screenshot):
+                print(f"[GATHER 2] {self.config.resource_type} is locked at this city level")
+                self._locked_resources.add(self.config.resource_type)
+                return False, state
             # Wait a bit more
             print(f"[GATHER 2] waiting for formation, current state={state.value}")
             found, state = self._wait_for_state(
@@ -1746,7 +1964,15 @@ class GatherTask:
                 "travel_time": int(t_sec),
                 "travel_read": bool(getattr(self, "_travel_time_read", False)),
                 "dispatch_timestamp": getattr(self, "_set_out_at", None) or time.time(),
+                "resource_type": self.config.resource_type,
+                "fill": getattr(self, "_pending_fill", None),
+                "full": getattr(self, "_pending_full", None),
             }
+            if fleet_info["full"] is not None and callable(self.on_fleet_fill):
+                try:
+                    self.on_fleet_fill(fleet_info["full"])
+                except Exception as e:
+                    print(f"[GatherTask] Could not save the fleet's troops: {e}")
             if not hasattr(self, "dispatched_fleets") or self.dispatched_fleets is None:
                 self.dispatched_fleets = []
             self.dispatched_fleets.append(fleet_info)
@@ -1895,7 +2121,12 @@ class GatherTask:
         """Gather the mine whose action menu is open; same result as a scan pass."""
         success, next_state = self._handle_resource_found()
         if not success:
-            self._ensure_world_map()
+            on_map, _ = self._ensure_world_map()
+            if self.config.resource_type in self._locked_resources and on_map:
+                if not self.config.random_resource:
+                    return False, GatherResult.RESOURCE_LOCKED
+                self._tab_refused = True        # run() draws another type for this march
+                return False, None
             return False, GatherResult.TRANSITION_FAILED
         if next_state == GameState.QUEUE_FULL:
             _, queue_result = self._handle_queue_full()
@@ -1924,6 +2155,8 @@ class GatherTask:
         # Select resource type and reset level
         screenshot = self._capture_screenshot()
         self._select_and_reset_level(screenshot)
+        if self._tab_refused:
+            return False, None
         print(f"[RESOURCE] selected {self.config.resource_type}")
         print(f"[LEVEL RESET] logical level={self.config.max_level}")
 
@@ -1966,10 +2199,11 @@ class GatherTask:
         After run() completes, self.last_world_state contains the final
         detected GameState (or None if never reached world map).
         """
-        print(f"[GatherTask] Starting Gather task for {self.config.resource_type}")
+        print(f"[GatherTask] Starting Gather task for "
+              f"{'a random resource per march' if self.config.random_resource else self.config.resource_type}")
 
         # Validate resource type
-        if self.config.resource_type not in VALID_GATHER_RESOURCES:
+        if not self.config.random_resource and self.config.resource_type not in VALID_GATHER_RESOURCES:
             print(f"[GatherTask] Unsupported resource_type: {self.config.resource_type}")
             print(f"[GatherTask] Valid types: {', '.join(VALID_GATHER_RESOURCES)}")
             self.last_world_state = None
@@ -1996,8 +2230,10 @@ class GatherTask:
             self._current_cycle = cycle_num
             print(f"[CYCLE {cycle_num}] dispatches={self.successful_dispatches}/{self.config.max_dispatches or 'unlimited'}")
 
+            self._start_march_resource()
+
             # Run scan passes for this cycle
-            for scan_pass in range(1, self.config.max_scan_passes + 1):
+            for scan_pass in self._scan_passes():
                 self.scan_pass = scan_pass
                 print(f"[GatherTask] Starting scan pass {scan_pass}")
 
@@ -2033,7 +2269,10 @@ class GatherTask:
                 print(f"[GatherTask] Scan pass {scan_pass} completed without finding resource")
 
                 # If this was the last scan pass, return RESOURCE_NOT_FOUND
-                if scan_pass == self.config.max_scan_passes:
+                if (scan_pass >= self.config.max_scan_passes or self._tab_refused) and not self._try_other_resource():
+                    if self.config.resource_type in self._locked_resources:
+                        self.last_world_state = GameState.WORLD_MAP_READY      # the search is closed already
+                        return GatherResult.RESOURCE_NOT_FOUND
                     # Press ESC to close Resource Search
                     self._press_esc()
                     time.sleep(0.5)

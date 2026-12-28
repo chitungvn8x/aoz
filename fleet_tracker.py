@@ -37,13 +37,74 @@ BROADCAST_X_MIN_SCORE = 0.50
 LIST_HIDDEN_WAIT_S = 120.0
 
 
-def close_broadcast(adapter, screenshot) -> bool:
-    """Tap the ✕ of a system broadcast that covers the march list. True when tapped."""
-    pos = FleetTracker.find_broadcast_close(screenshot)
-    if pos is None:
+BROADCAST_MAX_SHOT_S = 2.0  # a screenshot slower than this is too old to tap on
+HUD_STRIP_H = 55            # avatar + resource bar: same pixels as long as the map is on top
+
+
+def _shoot(adapter):
+    take = getattr(adapter, "capture_game_area", None) or getattr(adapter, "take_screenshot", None)
+    return take() if callable(take) else None
+
+
+def _same_page(before, after) -> bool:
+    """The top bar did not change: no page opened and nothing darkened the map (real frames: <= 3, else >= 12)."""
+    if after is None or getattr(after, "shape", None) != before.shape:
         return False
+    a, b = (_strip_top_inset(f)[:HUD_STRIP_H].astype(np.int16) for f in (before, after))
+    return a.shape == b.shape and float(np.abs(a - b).mean()) < 8.0
+
+
+def _leave_opened_page(adapter, before) -> None:
+    """The tap opened a page (advert, event): close it. ESC only while the map's own menu is not showing."""
+    try:
+        from daily_job import DailyJob, close_advert, on_home
+    except ImportError as exc:
+        print(f"[FleetTracker] Cannot check the page after the tap: {exc}")
+        return
+    job = DailyJob(adapter, sleep_fn=time.sleep)
+    for _ in range(3):
+        img, text = job._look()
+        if text is None:
+            time.sleep(1.0)
+        elif on_home(text):
+            return
+        elif not close_advert(job, img):
+            job._esc("dong trang mo nham khi tat truyen thanh")
+        if _same_page(before, _shoot(adapter)):
+            return
+    print("[FleetTracker] The page opened by the tap is still there.")
+
+
+def close_broadcast(adapter, screenshot) -> bool:
+    """Get a system broadcast off the march list. True: something changed, look again. False: no broadcast.
+
+    The broadcast can end between the picture and the tap; the tap would then open the event icon behind it.
+    So the ✕ must still be on a fresh, quickly taken picture. When that picture is slow, wait instead: the
+    broadcast goes away by itself within a minute.
+    """
+    if FleetTracker.find_broadcast_close(screenshot) is None:
+        return False
+    started = time.monotonic()
+    fresh = _shoot(adapter)
+    took = time.monotonic() - started
+    if fresh is None:
+        return False
+    pos = FleetTracker.find_broadcast_close(fresh)
+    if pos is None:
+        print("[FleetTracker] The system broadcast ended by itself.")
+        return True
+    if took > BROADCAST_MAX_SHOT_S:
+        print(f"[FleetTracker] Screenshot took {took:.1f}s: waiting for the system broadcast to end, no tap.")
+        time.sleep(2.0)
+        return True
     print(f"[FleetTracker] Closing the system broadcast over the march list at {pos}.")
     adapter.click(*pos)
+    time.sleep(1.0)
+    if not _same_page(fresh, _shoot(adapter)):
+        time.sleep(1.0)                      # a passing effect, or a page that is still opening
+        if not _same_page(fresh, _shoot(adapter)):
+            print("[FleetTracker] The tap opened another page: closing it.")
+            _leave_opened_page(adapter, fresh)
     return True
 
 

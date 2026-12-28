@@ -1139,70 +1139,7 @@
     /* V4.6 INTERACTION RECOVERY & FULL COMPONENT IMPLEMENTATION                */
     /* ════════════════════════════════════════════════════════════════════════ */
 
-    /* ── 1. DEVICE SCREEN VIEWER (LDPLAYER & PHONE FARM) ── */
-    function openDeviceScreenViewer(profileName) {
-      const currentProfile = profileName || (document.getElementById('detail-profile-name') ? document.getElementById('detail-profile-name').innerText : 'Farm_1');
-      const typeBadge = document.getElementById('detail-profile-type-badge');
-      const isPhone = typeBadge && typeBadge.innerText.includes('PHONE');
-
-      const titleEl = document.getElementById('viewer-profile-title');
-      const fpsEl = document.getElementById('viewer-fps');
-      const resEl = document.getElementById('viewer-render-res');
-      const adbEl = document.getElementById('viewer-adb-status');
-      const modeEl = document.getElementById('viewer-stream-mode');
-      const badgeEl = document.getElementById('viewer-status-badge');
-
-      if (isPhone) {
-        if (titleEl) titleEl.innerText = `Thiết bị: ${currentProfile} · Phone Farm USB (ADB Serial: 988b19283a)`;
-        if (fpsEl) fpsEl.innerText = 'FPS: 60';
-        if (resEl) resEl.innerText = 'STREAM: 1080x2400';
-        if (adbEl) adbEl.innerText = 'ADB: Port 5038';
-        if (modeEl) modeEl.innerText = '● Đang truyền hình ảnh thời gian thực qua DeviceViewerService';
-        if (badgeEl) badgeEl.innerHTML = '<span class="status-dot green"></span>Đang truyền hình ảnh';
-      } else {
-        if (titleEl) titleEl.innerText = `Profile: ${currentProfile} · LDPlayer 9 (400×652 px)`;
-        if (fpsEl) fpsEl.innerText = 'FPS: 30';
-        if (resEl) resEl.innerText = 'RENDER: 400x652';
-        if (adbEl) adbEl.innerText = 'ADB: OK';
-        if (modeEl) modeEl.innerText = '● Đang theo dõi thời gian thực qua RenderWindow';
-        if (badgeEl) badgeEl.innerHTML = '<span class="status-dot green"></span>Đang hiển thị';
-      }
-
-      const activeBox = document.getElementById('viewer-active-container');
-      const unavailBox = document.getElementById('viewer-unavailable-container');
-      if (activeBox) activeBox.style.display = 'block';
-      if (unavailBox) unavailBox.style.display = 'none';
-
-      openModal('modal-device-screen-viewer');
-    }
-
-    function closeDeviceScreenViewer() {
-      closeModal('modal-device-screen-viewer');
-    }
-
-    function toggleViewerAvailability() {
-      const activeBox = document.getElementById('viewer-active-container');
-      const unavailBox = document.getElementById('viewer-unavailable-container');
-      const badgeEl = document.getElementById('viewer-status-badge');
-
-      if (activeBox && activeBox.style.display !== 'none') {
-        activeBox.style.display = 'none';
-        if (unavailBox) unavailBox.style.display = 'block';
-        if (badgeEl) {
-          badgeEl.className = 'badge badge-danger';
-          badgeEl.innerHTML = '<span class="status-dot red"></span>Không khả dụng';
-        }
-        showToast('Đã chuyển mô phỏng: Thiết bị không khả dụng / Mất kết nối');
-      } else {
-        if (activeBox) activeBox.style.display = 'block';
-        if (unavailBox) unavailBox.style.display = 'none';
-        if (badgeEl) {
-          badgeEl.className = 'badge badge-success';
-          badgeEl.innerHTML = '<span class="status-dot green"></span>Đang hiển thị';
-        }
-        showToast('Đã chuyển mô phỏng: Thiết bị sẵn sàng kết nối');
-      }
-    }
+    /* ── 1. DEVICE SCREEN VIEWER: see device_viewer.js ── */
 
     /* ── 2. CONNECTION TEST (REPEATABLE, WITH FEEDBACK STATE) ── */
     let isTestingConnection = false;

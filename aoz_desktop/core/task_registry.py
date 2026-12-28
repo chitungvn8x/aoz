@@ -743,6 +743,9 @@ INTERNAL_FIELD_KEYS: set[str] = {
     "scan_detail_level",
     "override_preset",
     "max_dispatches",
+    # Filled in by the engine
+    "city_level",
+    "troops_full",
 }
 
 # Authoritative business parameters whitelist for known tasks on UI
@@ -763,6 +766,20 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
         "market_speedup_build",
         "market_speedup_heal",
         "enable_soldier_promotion",
+        "enable_alliance_gifts",
+        "enable_z_coin_shop",
+        "z_sell_purple",
+        "z_buy_orange",
+        "z_orange_officers",
+        "z_buy_equipment",
+        "z_equipment",
+        "enable_officer_training",
+        "officer_type",
+        "officer_name",
+        "officer_exp_per_day",
+        "enable_tech_research",
+        "research_branch",
+        "research_use_speedups",
     ],
     "monster_task": [
         "configured_level",
@@ -781,16 +798,18 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
         "target_level",
         "troop_slot",
         "use_resources",
+        "stop_when_full",
     ],
     "gather_task": [
         "resource_type",
+        "random_resource",
         "max_level",
         "estimated_gather_time",
         "fleet_count",
         "use_preset",
     ],
-    "building_upgrade_task": ["target_building", "use_resources"],
-    "building_upgrade": ["target_building", "use_resources"],
+    "building_upgrade_task": ["target_building", "use_resources", "main_hall_max_level", "workshop_max_level", "camp_max_level"],
+    "building_upgrade": ["target_building", "use_resources", "main_hall_max_level", "workshop_max_level", "camp_max_level"],
     "city_expansion_task": [],
     "city_development_task": [],
     "revival_plan_task": [],
@@ -898,6 +917,13 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "iron": "Quặng sắt",
                 "mineral": "Khoáng sản",
             },
+            "disabled_by": "random_resource",
+        },
+        "random_resource": {
+            "title": "Ngẫu nhiên",
+            "type": "boolean",
+            "default": False,
+            "description": "Mỗi đội xe đi thu thập một loại tài nguyên ngẫu nhiên; loại nào không tìm thấy mỏ thì đổi sang loại khác",
         },
         "min_level": {
             "title": "Cấp mỏ tối thiểu",
@@ -1082,6 +1108,12 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "type": "boolean",
             "default": False,
             "description": "",
+        },
+        "stop_when_full": {
+            "title": "Dừng tuyển khi đủ quân cho các xe",
+            "type": "boolean",
+            "default": True,
+            "description": "Khi các xe thu thập gần nhất đều đi đầy quân, bot chỉ thu lính đã huấn luyện xong và không tuyển thêm. Tự tuyển lại khi có xe đi chưa đầy.",
         },
     },
     "officer_recruit_task": {
@@ -1348,6 +1380,7 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "description": "Mỗi ngày một lần, chạy trước khi đánh quái và thu thập. Gửi toàn bộ quân, chờ quân về rồi mới gửi lượt tiếp. Tự dò tầng cao nhất đánh được ở từng khu vực. Mỗi lượt tốn 5 xăng.",
         },
         "ruins_max_power_ratio": {
+            "visible_if": "enable_ruins_exploration",
             "title": "Phế tích: thử tầng mới khi quái mạnh tối đa (lần)",
             "type": "number",
             "default": 1.5,
@@ -1363,24 +1396,28 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "description": "Bán tài nguyên, đổi và mua các món được chọn bên dưới. Hàng làm mới sau 8 giờ, chạy ở lần thức dậy kế tiếp theo lịch. Không bao giờ dùng vàng.",
         },
         "market_commander_xp": {
+            "visible_if": "enable_black_market",
             "title": "Chợ đen: mua Kinh nghiệm nhân vật",
             "type": "boolean",
             "default": True,
             "description": "Ưu tiên mua đầu tiên.",
         },
         "market_speedup": {
+            "visible_if": "enable_black_market",
             "title": "Chợ đen: lấy Tăng tốc dùng chung",
             "type": "boolean",
             "default": True,
             "description": "Mua và đổi lấy, ưu tiên thứ hai.",
         },
         "market_speedup_build": {
+            "visible_if": "enable_black_market",
             "title": "Chợ đen: lấy Tăng tốc xây dựng",
             "type": "boolean",
             "default": True,
             "description": "Mua và đổi lấy, ưu tiên thứ ba.",
         },
         "market_speedup_heal": {
+            "visible_if": "enable_black_market",
             "title": "Chợ đen: lấy Tăng tốc chữa trị",
             "type": "boolean",
             "default": True,
@@ -1391,6 +1428,113 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "type": "boolean",
             "default": False,
             "description": "Nhận lính đã thăng chức xong rồi gửi đợt mới: chỉ lính cấp I và II, cấp thấp trước, giữ nguyên số lượng game điền sẵn. Không có lính phù hợp thì bỏ qua. Không dùng vàng, không tăng tốc.",
+        },
+        "enable_alliance_gifts": {
+            "title": "Lễ vật liên minh",
+            "type": "boolean",
+            "default": False,
+            "description": "Nhận nhiệm vụ liên minh hàng ngày, lễ vật liên minh và rương bảng xếp hạng. Tòa nhà không có hộp quà thì bỏ qua.",
+        },
+        "enable_z_coin_shop": {
+            "title": "Giao dịch xu Z",
+            "type": "boolean",
+            "default": False,
+            "description": "Bán hết mảnh sĩ quan màu xanh lấy xu Z, dùng xu Z mua tăng tốc dùng chung và tăng tốc xây dựng. Không bán mảnh cam, không dùng vàng làm mới.",
+        },
+        "z_sell_purple": {
+            "visible_if": "enable_z_coin_shop",
+            "title": "Bán cả mảnh sĩ quan màu tím",
+            "type": "boolean",
+            "default": False,
+            "description": "Bỏ chọn thì chỉ bán mảnh màu xanh.",
+        },
+        "z_buy_orange": {
+            "visible_if": "enable_z_coin_shop",
+            "title": "Mua mảnh sĩ quan màu cam",
+            "type": "boolean",
+            "default": False,
+            "description": "Chỉ mua mảnh của các sĩ quan được chọn. Thứ tự mua: mảnh sĩ quan cam, mảnh thiết bị, rồi tăng tốc. Không đủ xu cho món ưu tiên thì mua món tiếp theo.",
+        },
+        "z_orange_officers": {
+            "visible_if": "z_buy_orange",
+            "widget": "checklist",
+            "title": "Mua mảnh của sĩ quan",
+            "type": "array",
+            "default": [],
+            "description": "Danh sách sẽ được bổ sung khi gặp thêm sĩ quan trong cửa hàng.",
+        },
+        "z_buy_equipment": {
+            "visible_if": "enable_z_coin_shop",
+            "title": "Mua mảnh thiết bị",
+            "type": "boolean",
+            "default": False,
+            "description": "Chỉ mua mảnh của các thiết bị được chọn.",
+        },
+        "z_equipment": {
+            "visible_if": "z_buy_equipment",
+            "widget": "checklist",
+            "title": "Mảnh thiết bị muốn mua",
+            "type": "array",
+            "default": [],
+            "description": "Danh sách sẽ được bổ sung khi gặp thêm thiết bị trong cửa hàng.",
+        },
+        "enable_officer_training": {
+            "title": "Bồi dưỡng sĩ quan",
+            "type": "boolean",
+            "default": False,
+            "description": "Mỗi ngày một lần, dùng thẻ kinh nghiệm bồi dưỡng một sĩ quan đúng số kinh nghiệm đã đặt.",
+        },
+        "officer_type": {
+            "visible_if": "enable_officer_training",
+            "title": "Loại sĩ quan",
+            "type": "string",
+            "default": "",
+            "description": "Chọn loại trước, danh sách sĩ quan bên cạnh đổi theo.",
+        },
+        "officer_name": {
+            "visible_if": "enable_officer_training",
+            "title": "Sĩ quan được bồi dưỡng",
+            "type": "string",
+            "default": "",
+            "description": "Tài khoản chưa có sĩ quan này thì bỏ qua.",
+        },
+        "officer_exp_per_day": {
+            "visible_if": "enable_officer_training",
+            "title": "Kinh nghiệm mỗi ngày",
+            "type": "integer",
+            "default": 1000,
+            "minimum": 500,
+            "maximum": 100000,
+            "step": 500,
+            "description": "Bội số của 500. Ưu tiên thẻ lớn trước: 4000 = 1 thẻ 3000 + 1 thẻ 1000.",
+        },
+        "enable_tech_research": {
+            "title": "Nghiên cứu công nghệ",
+            "type": "boolean",
+            "default": False,
+            "description": "Nghiên cứu mỗi khi Trung tâm khoa học trống, ở các lần thức dậy theo lịch. Chọn công nghệ đủ điều kiện đầu tiên từ trái sang phải rồi xuống dưới. Không dùng vàng.",
+        },
+        "research_branch": {
+            "visible_if": "enable_tech_research",
+            "widget": "radio",
+            "title": "Nhánh xem trước tiên",
+            "type": "string",
+            "default": "resources",
+            "enum": ["resources", "development", "defense", "military"],
+            "enum_titles": {
+                "resources": "Tài nguyên",
+                "development": "Phát triển",
+                "defense": "Phòng ngự thành phố",
+                "military": "Quân sự",
+            },
+            "description": "Nhánh này không có công nghệ nào đủ điều kiện thì xem tiếp các nhánh còn lại.",
+        },
+        "research_use_speedups": {
+            "visible_if": "enable_tech_research",
+            "title": "Sử dụng tăng tốc",
+            "type": "boolean",
+            "default": False,
+            "description": "Chỉ dùng tăng tốc nghiên cứu (màu cam), không dùng tăng tốc dùng chung.",
         },
         "enable_chapter_quest": {
             "title": "Nhận nhiệm vụ chương / cốt truyện",
@@ -1558,7 +1702,7 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "building_training_grounds": "Bãi tập binh",
                 "building_mineral_mine": "Mỏ khoáng sản",
                 "building_medic_station": "Căn cứ phục hồi",
-                "building_camp": "Trại bộ binh",
+                "building_camp": "Doanh trại Dũng sĩ",
                 "building_factory": "Xưởng công nghệ",
                 "building_workshop": "Xưởng cơ giới",
                 "building_dispatch_center": "Trung tâm điều hành",
@@ -1576,6 +1720,30 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "max_dependency_depth": {
             "type": "integer",
             "default": 3
+        },
+        "main_hall_max_level": {
+            "type": "integer",
+            "title": "Giới hạn cấp Chủ thành",
+            "description": "Chủ thành đạt cấp này thì không nâng thêm, kể cả khi công trình khác cần",
+            "default": 20,
+            "minimum": 1,
+            "maximum": 30
+        },
+        "workshop_max_level": {
+            "type": "integer",
+            "title": "Giới hạn cấp Xưởng cơ giới",
+            "description": "Xưởng cơ giới đạt cấp này thì không nâng thêm, kể cả khi công trình khác cần",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 30
+        },
+        "camp_max_level": {
+            "type": "integer",
+            "title": "Giới hạn cấp Doanh trại Dũng sĩ",
+            "description": "Doanh trại Dũng sĩ đạt cấp này thì không nâng thêm, kể cả khi công trình khác cần",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 30
         },
         "dependency_policy": {
             "type": "string",
@@ -1856,8 +2024,8 @@ TASK_METADATA_CATALOG: List[TaskMetadata] = [
         name_vi="Kế hoạch 7 ngày",
         name_en="Seven-Day Plan",
         category="DAILY_EVENTS",
-        description_vi="Dành cho tài khoản mới, chỉ có trong 7 ngày đầu: khi biểu tượng 7 ngày có hộp quà đỏ thì vào nhận mọi phần quà đã đủ điều kiện. Hết 7 ngày thì tự bỏ qua.",
-        description_en="For new accounts during their first seven days: claims every finished reward when the event icon shows a red gift. Does nothing once the event is over.",
+        description_vi="Dành cho tài khoản mới, chỉ có trong 7 ngày đầu: khi biểu tượng 7 ngày có hộp quà đỏ thì vào nhận mọi phần quà đã đủ điều kiện, nhận quà điểm tích lũy và đánh lần lượt các cấp Nhiệm vụ khiêu chiến (tối đa khoảng 15 phút). Hết 7 ngày thì tự bỏ qua.",
+        description_en="For new accounts during their first seven days: claims every finished reward and the point gifts when the event icon shows a red gift, and fights the challenge levels in turn (up to about 15 minutes). Does nothing once the event is over.",
         icon="gift",
         supports_dynamic_wake=False,
         phone_supported=True,
@@ -1987,7 +2155,32 @@ def get_task_config_schema(task_key: str) -> Dict[str, Any]:
         schema['target_building']['enum_titles'] = dict(
             FALLBACK_SCHEMAS['building_upgrade_task']['target_building']['enum_titles']
         )
+    if canon_key == 'quest_task':
+        _add_officer_choices(schema)
     return schema
+
+
+def _add_officer_choices(schema: Dict[str, Any]) -> None:
+    """Officer and equipment lists of the daily jobs come from data files; a missing file leaves an empty list."""
+    from daily_config import load_json
+
+    def choices(rows: Any) -> Dict[str, str]:
+        rows = rows if isinstance(rows, list) else []
+        return {str(r["id"]): str(r.get("name") or r["id"]) for r in rows if isinstance(r, dict) and r.get("id")}
+
+    data = load_json("officers.json", {})
+    types, officers = choices(data.get("types")), choices(data.get("officers"))
+    orange, equipment = (choices(load_json(name, [])) for name in ("z_orange_officers.json", "z_equipment.json"))
+    for key, options in (("z_orange_officers", orange), ("z_equipment", equipment), ("officer_type", types), ("officer_name", officers)):
+        if key in schema:
+            schema[key].update(enum=list(options), enum_titles=options)
+    by_type = {t: [str(o["id"]) for o in data.get("officers") or [] if isinstance(o, dict) and o.get("id") and o.get("type") == t]
+               for t in types}
+    first = next((t for t in types if by_type[t]), "")
+    if "officer_type" in schema and "officer_name" in schema:
+        schema["officer_type"]["default"] = first
+        schema["officer_name"].update(default=by_type[first][0] if first else "",
+                                      options_by_parent={"field": "officer_type", "values": by_type})
 
 
 def get_task_ui_schema(task_key: str) -> Dict[str, Any]:
@@ -2021,6 +2214,7 @@ def has_user_parameters(task_key: str) -> bool:
 TASK_AUTHORITATIVE_DEFAULTS: Dict[str, Dict[str, Any]] = {
     "gather_task": {
         "resource_type": "food",
+        "random_resource": False,
         "min_level": 1,
         "max_level": 6,
         "estimated_gather_time": "",
@@ -2070,6 +2264,16 @@ TASK_AUTHORITATIVE_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "market_speedup_build": True,
         "market_speedup_heal": True,
         "enable_soldier_promotion": False,
+        "enable_alliance_gifts": False,
+        "enable_z_coin_shop": False,
+        "z_sell_purple": False,
+        "z_buy_orange": False,
+        "z_buy_equipment": False,
+        "enable_officer_training": False,
+        "officer_exp_per_day": 1000,
+        "enable_tech_research": False,
+        "research_branch": "resources",
+        "research_use_speedups": False,
         "enable_chapter_quest": True,
         "enable_daily_quest": True,
     },
@@ -2081,6 +2285,7 @@ TASK_AUTHORITATIVE_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "target_level": 1,
         "use_resources": False,
         "troop_slot": 1,
+        "stop_when_full": True,
     },
     "daily_login_task": {
         "modal_timeout_s": 5.0,

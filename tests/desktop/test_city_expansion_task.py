@@ -3,6 +3,7 @@ import os
 import sys
 
 import cv2
+import numpy as np
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -371,6 +372,7 @@ def test_fully_opened_city_is_judged_by_its_hall_level(monkeypatch, level, expec
                                "world": ("after_world", [(*toggle, "away")], None)}, "away")
     done = task.last_result()
     assert result == expected and done.payload["target_reached"] == (level >= 13) and f"Lv.{level}" in done.summary
+    assert done.payload["hall_level"] == level
 
 
 def test_peeking_at_the_hall_reads_the_level_and_never_upgrades(monkeypatch):
@@ -542,7 +544,8 @@ def test_island_that_never_lets_go_is_reported():
 # -- khai pha ket thuc khi Chu thanh len cap dich ------------------------------
 @pytest.mark.parametrize("name,level", [
     ("up_days_note10", 17), ("up_forward", 6), ("up_free", 1), ("up_needs_training", 8), ("up_paid", 4),
-    ("up_science", 5), ("dev_up_gold", 4)])
+    ("up_science", 5), ("dev_up_gold", 4),
+    ("panel_camp_7", 7), ("panel_workshop_4", 4)])
 def test_level_on_the_upgrade_panel(name, level):
     assert ce.read_upgrade_level(frame(name)) == level
 
@@ -726,3 +729,68 @@ def test_needed_building_is_named_only_when_the_text_is_clear():
     assert ce.needed_building(["baitopluyen", "baltapluyen"]) == "building_training_grounds"
     assert ce.needed_building(["cicht", "citht", "tuogcich"]) == "building_city_wall"
     assert ce.needed_building(["cicht", "citht"]) is None and ce.needed_building([]) is None
+
+
+# -- nho lien minh giup truoc khi tang toc ------------------------------------
+def with_hand(name, *spots):
+    """Dan ban tay that (cat tu anh farm city_glitter) len anh thanh pho."""
+    farm = cv2.imread(os.path.join(os.path.dirname(__file__), "fixtures", "farm_1228", "city_glitter.png"))
+    hand, img = farm[434:470, 322:358], frame(name).copy()
+    for x, y in spots:
+        img[y - 18:y + 18, x - 18:x + 18] = hand
+    return img
+
+
+def test_help_hand_is_found_only_when_it_is_there():
+    farm = cv2.imread(os.path.join(os.path.dirname(__file__), "fixtures", "farm_1228", "city_glitter.png"))
+    (x, y), = ce.find_help_hands(farm)
+    assert abs(x - 340) <= 3 and abs(y - 452) <= 3
+    for name in ("city", "menu", "plot_open", "plot_locked", "team_busy", "dev_plots", "beacon_only", "after_base"):
+        assert ce.find_help_hands(frame(name)) == [], name
+    near, far = ce.find_help_hands(with_hand("city", (120, 250), (200, 330)))
+    assert abs(near[0] - 200) <= 3 and abs(far[0] - 120) <= 3
+
+
+class HandGame(FakeGame):
+    def capture(self):
+        name = self.states[self.now][0]
+        return name if isinstance(name, np.ndarray) else super().capture()
+
+
+@pytest.mark.parametrize("late", [0, 1, 2])
+def test_asks_the_alliance_before_any_speedup(late):
+    """Vua bam Nang cap: bam ban tay (hien ra cham vai giay cung cho), xong moi mo bang doi xay de tang toc."""
+    states = dict(SPEEDUP_STATES, paid=("up_paid", [(301, 807, 25, "wait")], None),
+                  wait=("city", [], None),
+                  hand=(with_hand("city", (200, 330)), [(200, 330, 15, "busy_city")], None))
+    game = HandGame(states, "paid")
+    seen = []
+
+    def capture():
+        if game.now == "wait":
+            seen.append(1)
+            if len(seen) > late:
+                game.now = "hand"
+        return HandGame.capture(game)
+    game.capture = capture
+    task = ce.CityExpansionTask(game, ce.CityExpansionConfig(), sleep_fn=lambda s: None)
+    assert task.run() == R.OUT_OF_SPEEDUPS, game.log
+    assert game.log[:4] == ["paid>wait", "hand>busy_city", "busy_city>team", "team>s1"]
+    assert task.stats["upgrades"] == 1
+
+
+def test_no_alliance_no_hand_goes_on_to_the_speedups():
+    states = dict(SPEEDUP_STATES, paid=("up_paid", [(301, 807, 25, "busy_city")], None))
+    game, task, result = play(states, "paid")
+    assert result == R.OUT_OF_SPEEDUPS and game.log[:3] == ["paid>busy_city", "busy_city>team", "team>s1"], game.log
+
+
+def test_a_hand_that_stays_is_tapped_once():
+    img = with_hand("city", (200, 330))
+    states = dict(SPEEDUP_STATES, paid=("up_paid", [(301, 807, 25, "hand")], None),
+                  hand=(img, [(200, 330, 15, "hand"), (30, 179, 12, "team")], None))
+    states["team"] = ("team_busy", [(317, 360, 20, "s1")], "busy_city")
+    game = HandGame(states, "paid")
+    task = ce.CityExpansionTask(game, ce.CityExpansionConfig(), sleep_fn=lambda s: None)
+    assert task.run() == R.OUT_OF_SPEEDUPS, game.log
+    assert game.log[:4] == ["paid>hand", "hand>hand", "hand>team", "team>s1"]

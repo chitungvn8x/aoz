@@ -78,7 +78,7 @@ BUILDINGS = dict(zip([
 ], [
     'Chủ thành', 'Xưởng xe', 'Kho tài nguyên', 'Bệnh viện', 'Trung tâm khoa học',
     'Đại sứ quán', 'Trung tâm trinh sát', 'Tường thành', 'Nông trại', 'Mỏ dầu',
-    'Mỏ thép', 'Bãi tập binh', 'Mỏ khoáng sản', 'Căn cứ phục hồi', 'Trại bộ binh',
+    'Mỏ thép', 'Bãi tập binh', 'Mỏ khoáng sản', 'Căn cứ phục hồi', 'Doanh trại Dũng sĩ',
     'Xưởng công nghệ', 'Xưởng cơ giới', 'Trung tâm điều hành', 'Nhà dân',
 ]))
 BUILDINGS = {'building_'+k: v for k,v in BUILDINGS.items()}

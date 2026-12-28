@@ -66,7 +66,7 @@ def test_stuck_camera_gives_up_after_all_offsets():
     adapter = PannableAdapter(stuck=True)
     nav = _nav(adapter)
     nav.execute_swipe_step(ZoneSwipeStep(step=1, direction="LEFT", distance=180), 400, 844)
-    assert len(adapter.swipes) == 5
+    assert len(adapter.swipes) == 2             # one retry: twice in vain means the edge of the city
 
 
 def test_verification_off_by_default_keeps_single_swipe():

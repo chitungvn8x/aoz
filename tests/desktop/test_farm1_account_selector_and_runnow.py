@@ -15,6 +15,7 @@ from copy import deepcopy
 from unittest.mock import patch, MagicMock
 import pytest
 
+import entry_recovery
 from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.core.models import (
     Profile,
@@ -390,7 +391,7 @@ def test_05_preflight_switches_or_logs_in_to_aphrodite_before_monster_task(farm1
         )
 
     def fake_task_execute(self_adapter_wrapper, effective_cfg):
-        call_order.append(("dispatch_task", self_adapter_wrapper.canonical_key, deepcopy(effective_cfg)))
+        call_order.append(("dispatch_task", self_adapter_wrapper.canonical_key, dict(effective_cfg)))
         runner.request_stop()
         res_mock = MagicMock()
         res_mock.success = True
@@ -399,8 +400,16 @@ def test_05_preflight_switches_or_logs_in_to_aphrodite_before_monster_task(farm1
         res_mock.payload = {}
         return res_mock
 
+    # Hermes is open, then Aphrodite's city name is read: without that name the task may not start.
+    names = ["MISMATCH", "MATCH"]
+    recovery = MagicMock()
+    recovery.detect_state.return_value = (entry_recovery.EntryState.WORLD_MAP_READY, 1.0)
+    recovery.is_modal_container_confirmed.return_value = (False, "")
+
     with patch("switch_account_task.SwitchAccountTask.run", fake_switch_run), patch(
         "aoz_desktop.runtime.engine.UnifiedTaskAdapter.execute", fake_task_execute
+    ), patch.object(runner, "_verify_in_game_account_identity", side_effect=names), patch.object(
+        entry_recovery, "EntryRecovery", return_value=recovery
     ):
         runner._run_loop()
 

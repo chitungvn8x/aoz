@@ -126,6 +126,7 @@ class TestTaskUiSchemaFiltering:
         schema = get_task_ui_schema("gather_task")
         expected_keys = {
             "resource_type",
+            "random_resource",
             "max_level",
             "estimated_gather_time",
             "fleet_count",
@@ -164,6 +165,7 @@ class TestTaskUiSchemaFiltering:
             "target_level",
             "use_resources",
             "troop_slot",
+            "stop_when_full",
         }
         assert set(schema.keys()) == expected_keys
         for removed in ("barracks_1", "barracks_2", "vehicle_factory_1", "vehicle_factory_2", "tech_factory", "biolab"):
@@ -203,6 +205,20 @@ class TestTaskUiSchemaFiltering:
             "market_speedup_build",
             "market_speedup_heal",
             "enable_soldier_promotion",
+            "enable_alliance_gifts",
+            "enable_z_coin_shop",
+            "z_sell_purple",
+            "z_buy_orange",
+            "z_orange_officers",
+            "z_buy_equipment",
+            "z_equipment",
+            "enable_officer_training",
+            "officer_type",
+            "officer_name",
+            "officer_exp_per_day",
+            "enable_tech_research",
+            "research_branch",
+            "research_use_speedups",
         ]
 
     def test_read_email_task_ui_schema(self):
@@ -238,6 +254,7 @@ class TestTaskUiSchemaFiltering:
         gather_schema = json.loads(gather_schema_json)
         assert set(gather_schema.keys()) == {
             "resource_type",
+            "random_resource",
             "max_level",
             "estimated_gather_time",
             "fleet_count",
@@ -345,6 +362,7 @@ class TestTaskConfigRendererDisplay:
         controls = renderer.controls
         expected_keys = {
             "resource_type",
+            "random_resource",
             "max_level",
             "estimated_gather_time",
             "fleet_count",

@@ -14,6 +14,7 @@ class ProfileService:
 
     def __init__(self, storage: EncryptedLocalStorage):
         self.storage = storage
+        self._level_doubts: Dict[str, Dict[str, Any]] = {}   # account -> odd city level waiting to be seen again
 
     def list_profiles(self) -> List[Profile]:
         """Return all saved profiles."""
@@ -238,6 +239,20 @@ class ProfileService:
         """Return all farm accounts bound to the given profile."""
         return self.storage.list_accounts(profile_id=profile_id)
 
+    @staticmethod
+    def _login_key(username: Optional[str]) -> str:
+        """What makes a login the same. The bot logs in with the user name alone (no server, no login type).
+        Mail addresses ignore upper case; for plain names the game's rule is not known, so they must be equal."""
+        name = str(username or "").strip()
+        return name.casefold() if "@" in name else name
+
+    def _refuse_used_login(self, username: Optional[str], account_id: Optional[str] = None) -> None:
+        """Two accounts with one login would play the same city. Every phone counts, not only this profile."""
+        key = self._login_key(username)
+        if key and any(a.id != account_id and self._login_key(a.username) == key for a in self.storage.list_accounts()):
+            raise ValueError("Tên đăng nhập này đã được dùng cho một tài khoản khác trong app. "
+                             "Mỗi tài khoản cần một tên đăng nhập riêng.")
+
     def add_farm_account(
         self,
         profile_id: str,
@@ -248,7 +263,8 @@ class ProfileService:
         coord_x: Optional[str] = None,
         coord_y: Optional[str] = None,
     ) -> FarmAccount:
-        """Add an encrypted farm account to a profile."""
+        """Add an encrypted farm account to a profile. ValueError when the login is already used."""
+        self._refuse_used_login(username)
         return self.storage.create_account(
             profile_id=profile_id,
             account_name=account_name,
@@ -270,11 +286,17 @@ class ProfileService:
         coord_x: Optional[str] = None,
         coord_y: Optional[str] = None,
     ) -> Optional[FarmAccount]:
-        """Update account metadata and/or password."""
+        """Update account metadata and/or password. ValueError when the login is changed to a used one."""
         acc = self.storage.get_account(account_id)
         if not acc:
             return None
-        
+
+        # Duplicates saved by older versions can still be edited as long as their login stays the same.
+        if username is not None and self._login_key(username) != self._login_key(acc.username):
+            self._refuse_used_login(username, account_id)
+            acc.city_level, acc.city_level_at = None, 0.0        # another login is another city
+            acc.troops_full, acc.troops_full_at, acc.full_fleets = None, 0.0, 0
+            self._level_doubts.pop(account_id, None)
         if account_name is not None:
             acc.account_name = account_name
         if username is not None:
@@ -312,6 +334,59 @@ class ProfileService:
             return acc
         acc.creation_state = state
         return self.storage.save_account(acc)
+
+    MAX_CITY_LEVEL = 40
+    LEVEL_JUMP = 3                   # a rise bigger than this must be seen twice, a fall three times ...
+    LEVEL_AGAIN_S = 600.0            # ... at least this long apart (one bad picture must not decide)
+
+    def record_city_level(self, account_id: str, level: Any, now: Optional[float] = None) -> bool:
+        """Save the Main Hall level of an account whose city name was confirmed. True when it was accepted.
+
+        A level never falls in game, so a lower reading means that this one or the saved one was misread:
+        the saved one stays until the same lower level was read three times.
+        """
+        acc = self.storage.get_account(account_id)
+        if (not acc or not isinstance(level, int) or isinstance(level, bool)
+                or not 1 <= level <= self.MAX_CITY_LEVEL):
+            return False
+        now = time.time() if now is None else now
+        old = acc.city_level
+        if old is not None and not 0 <= level - old <= self.LEVEL_JUMP:
+            doubt = self._level_doubts.get(account_id)
+            if not doubt or doubt["level"] != level:
+                doubt = self._level_doubts[account_id] = {"level": level, "times": 1, "at": now}
+            elif now - doubt["at"] >= self.LEVEL_AGAIN_S:
+                doubt["times"], doubt["at"] = doubt["times"] + 1, now
+            if doubt["times"] < (2 if level > old else 3):
+                return False
+        self._level_doubts.pop(account_id, None)
+        acc.city_level, acc.city_level_at = level, now
+        self.storage.save_account(acc)
+        return True
+
+    TROOPS_FULL_VALID_S = 3 * 86400.0        # without a newer gather fleet the army recruits again
+
+    def record_fleet_fill(self, account_id: str, full: bool, fleet_count: int, now: Optional[float] = None) -> Optional[bool]:
+        """A gather fleet of a confirmed account left: full or not. Returns the account's new troops_full.
+
+        One fleet that is not full = too few troops. Enough = as many fleets in a row left full as the account sends.
+        """
+        acc = self.storage.get_account(account_id)
+        if not acc or not isinstance(full, bool):
+            return None
+        if full:
+            acc.full_fleets += 1
+            if acc.troops_full or acc.full_fleets >= max(1, int(fleet_count or 1)):
+                acc.troops_full, acc.troops_full_at = True, time.time() if now is None else now
+        else:
+            acc.troops_full, acc.troops_full_at, acc.full_fleets = False, time.time() if now is None else now, 0
+        self.storage.save_account(acc)
+        return acc.troops_full
+
+    def troops_are_full(self, account_id: str, now: Optional[float] = None) -> bool:
+        acc = self.storage.get_account(account_id)
+        return bool(acc and acc.troops_full
+                    and (time.time() if now is None else now) - acc.troops_full_at < self.TROOPS_FULL_VALID_S)
 
     # City Development is over after this many runs in a row without any icon, spread over this long.
     EMPTY_RUNS_NEEDED = 3

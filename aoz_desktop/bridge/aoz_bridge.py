@@ -51,6 +51,7 @@ from aoz_desktop.core.task_registry import TaskRegistry
 import wifi_devices
 from aoz_desktop.services.device_discovery_service import DeviceDiscoveryService
 from aoz_desktop.services.device_factory import DeviceAdapterFactory
+from aoz_desktop.bridge.device_viewer import DeviceViewer
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +282,13 @@ def refresh_account_resources(profile_id, account_id, *, engine, storage):
     except Exception:
         logger.exception("Standalone resource refresh failed profile_id=%s account_id=%s", profile_id, account_id)
         return {"status": "OFFLINE", "message": "Thiết bị chưa sẵn sàng"}
+
+
+def profile_blocked_reason(profile: Any) -> Optional[str]:
+    from aoz_desktop.runtime.engine import get_profile_blocked_reason
+    metadata = getattr(profile, "metadata", None)
+    return (get_profile_blocked_reason(profile.id) or getattr(profile, "blocked_reason", None)
+            or (metadata.get("blocked_reason") if isinstance(metadata, dict) else None))
 
 
 def build_dashboard_data(
@@ -684,6 +692,8 @@ def build_dashboard_data(
                 "username": acc.username,
                 "avatar_initial": (acc.account_name[:1].upper() if acc.account_name else "?"),
                 "server": getattr(acc, "server", None) or "",
+                "city_level": getattr(acc, "city_level", None),
+                "city_level_at": getattr(acc, "city_level_at", None) or None,
                 "coord_x": getattr(acc, "coord_x", None) or "",
                 "coord_y": getattr(acc, "coord_y", None) or "",
                 "x": getattr(acc, "coord_x", None) or "",
@@ -717,6 +727,8 @@ def build_dashboard_data(
                 "name": target_acc.account_name,
                 "avatar_initial": (target_acc.account_name[:1].upper() if target_acc.account_name else "?"),
                 "server": getattr(target_acc, "server", None) or "",
+                "city_level": getattr(target_acc, "city_level", None),
+                "city_level_at": getattr(target_acc, "city_level_at", None) or None,
                 "coord_x": getattr(target_acc, "coord_x", None) or "",
                 "coord_y": getattr(target_acc, "coord_y", None) or "",
                 "x": getattr(target_acc, "coord_x", None) or "",
@@ -852,6 +864,9 @@ def build_dashboard_data(
             "connection_status": "ONLINE" if is_connected else "OFFLINE",
             "bot_status": bot_status,
             "state": v6_state,
+            # Also set while the phone is offline: a lost connection is a common reason for the lock.
+            "is_blocked": p.status == "BLOCKED",
+            "blocked_reason": profile_blocked_reason(p) if p.status == "BLOCKED" else None,
             "armed": is_armed,
             "queue_count": len(accounts),
             "queue": queue_data,
@@ -1011,7 +1026,7 @@ class ProfileBridge(QObject):
                 "is_connected": is_connected,
                 "connection_status": "ONLINE" if is_connected else "OFFLINE",
                 "status": status,
-                "blocked_reason": (__import__("aoz_desktop.runtime.engine", fromlist=["get_profile_blocked_reason"]).get_profile_blocked_reason(p.id) or getattr(p, "blocked_reason", None) or (p.metadata.get("blocked_reason") if hasattr(p, "metadata") and isinstance(p.metadata, dict) else None)),
+                "blocked_reason": profile_blocked_reason(p),
                 "is_orphan": is_orphan,
                 "classification": classification,
                 "account_count": len(accounts),
@@ -3824,24 +3839,59 @@ class ExecutionBridge(QObject):
 
 
 class DeviceBridge(QObject):
-    """Bridge for device screen preview, capture, and device inventory."""
+    """Bridge for the live device screen (one device at a time) and device inventory."""
     devicesChanged = Signal()
+    viewerFrame = Signal(str)
+    viewerState = Signal(str)
 
-    def __init__(self, profile_service: ProfileService, parent: Optional[QObject] = None):
+    def __init__(self, profile_service: ProfileService, parent: Optional[QObject] = None, engine: Optional[Any] = None):
         super().__init__(parent)
         self.profile_service = profile_service
+        self.engine = engine
+        self.viewer = DeviceViewer(
+            get_profile=profile_service.get_profile if profile_service else lambda _pid: None,
+            make_adapter=lambda profile: DeviceAdapterFactory.create_for_profile(profile),
+            get_runner=lambda pid: (getattr(self.engine, "_runners", None) or {}).get(pid),
+            on_frame=lambda data: self._emit(self.viewerFrame, data),
+            on_state=lambda data: self._emit(self.viewerState, data),
+        )
+
+    @staticmethod
+    def _emit(signal: Any, data: Dict[str, Any]) -> None:
+        try:
+            signal.emit(json.dumps(data, ensure_ascii=False))
+        except RuntimeError:                      # the window is already gone
+            pass
 
     @Slot(str, result=str)
-    def captureScreen(self, profile_id: str) -> str:
-        """Safely capture screenshot from device and return base64 data URL."""
-        p = self.profile_service.get_profile(profile_id)
-        if not p:
-            return ""
+    def openViewer(self, profile_id: str) -> str:
+        """Start the live view, always view-only. Pictures arrive through viewerFrame."""
         try:
-            return DeviceAdapterFactory.capture_screenshot_base64(p)
+            return json.dumps(self.viewer.open(profile_id), ensure_ascii=False)
         except Exception as e:
-            logger.error("captureScreen error: %s", e)
-            return ""
+            logger.error("openViewer failed (%s)", type(e).__name__)
+            return json.dumps({"success": False, "error": "Không mở được màn hình thiết bị."}, ensure_ascii=False)
+
+    @Slot(int)
+    def closeViewer(self, session: int) -> None:
+        """0 = whatever is open."""
+        self.viewer.close(session or None)
+
+    @Slot(int, bool, bool, result=str)
+    def setViewerControl(self, session: int, unlocked: bool, confirmed: bool) -> str:
+        return json.dumps(self.viewer.set_control(session, unlocked, confirmed), ensure_ascii=False)
+
+    @Slot(int, float, float, int, result=str)
+    def viewerTap(self, session: int, fx: float, fy: float, hold_ms: int) -> str:
+        return json.dumps(self.viewer.tap(session, fx, fy, hold_ms), ensure_ascii=False)
+
+    @Slot(int, float, float, float, float, int, result=str)
+    def viewerSwipe(self, session: int, fx1: float, fy1: float, fx2: float, fy2: float, ms: int) -> str:
+        return json.dumps(self.viewer.drag(session, fx1, fy1, fx2, fy2, ms), ensure_ascii=False)
+
+    @Slot(int, result=str)
+    def viewerBack(self, session: int) -> str:
+        return json.dumps(self.viewer.back(session), ensure_ascii=False)
 
     @Slot(str, result=str)
     def restartGame(self, profile_id: str) -> str:

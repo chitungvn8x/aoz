@@ -15,13 +15,13 @@ from aoz_desktop.qt_runtime import ensure_qt_runtime
 ensure_qt_runtime()
 
 try:
-    from PySide6.QtCore import QUrl
+    from PySide6.QtCore import QCoreApplication, QUrl
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtWebEngineCore import QWebEngineSettings, QWebEngineProfile
     from PySide6.QtWebChannel import QWebChannel
 except ImportError:
     try:
-        from PyQt6.QtCore import QUrl
+        from PyQt6.QtCore import QCoreApplication, QUrl
         from PyQt6.QtWebEngineWidgets import QWebEngineView
         from PyQt6.QtWebEngineCore import QWebEngineSettings, QWebEngineProfile
         from PyQt6.QtWebChannel import QWebChannel
@@ -103,7 +103,7 @@ class AOZWebEngineView(QWebEngineView):
         self.script_bridge = ScriptBridge(self.script_service)
         self.task_bridge = TaskBridge(self.registry)
         self.execution_bridge = ExecutionBridge(engine=self.engine)
-        self.device_bridge = DeviceBridge(self.profile_service)
+        self.device_bridge = DeviceBridge(self.profile_service, engine=self.engine)
         self.dashboard_bridge = DashboardBridge(self.profile_service, script_service=self.script_service, engine=self.engine)
         self.alert_bridge = AlertBridge(self.phone_alerts, self.profile_service, engine=self.engine)
 
@@ -118,6 +118,17 @@ class AOZWebEngineView(QWebEngineView):
 
         if hasattr(self, 'page') and self.page():
             self.page().setWebChannel(self.channel)
+        self._stop_viewer_with_the_page()
+
+    def _stop_viewer_with_the_page(self):
+        """The live screen view must not outlive the page or the app."""
+        if not hasattr(self, "loadStarted"):
+            return
+        self.loadStarted.connect(self.device_bridge.viewer.close)
+        self.renderProcessTerminated.connect(lambda *_: self.device_bridge.viewer.close())
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.device_bridge.viewer.shutdown)
 
     def _configure_settings(self):
         """Enforce offline security settings on webengine."""

@@ -136,6 +136,15 @@ def read_text(image: np.ndarray, crop: Optional[Box] = None, scale: float = 2.5)
 _TIME_RE = re.compile(r"(?:(\d+)\s*d\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?")
 
 
+def dark_on_white(image: np.ndarray, floor: int = 110, gain: float = 1.76) -> np.ndarray:
+    """Light letters (white, red, yellow) on a dark picture -> black on white, everything darker than floor blank.
+
+    Windows OCR often returns nothing for one short line on a dark background; with this it reads."""
+    bright = image.max(axis=2).astype(np.int16)
+    gray = 255 - np.clip((bright - floor) * gain, 0, 255).astype(np.uint8)
+    return np.dstack([gray] * 3)
+
+
 def parse_duration(text: str) -> Optional[int]:
     """'03:34:01' -> 12841, '34:00' -> 2040, '1d 02:00:00' -> 93600; None neu khong doc duoc."""
     clean = text.replace("O", "0").replace("o", "0").replace("l", "1")

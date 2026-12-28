@@ -42,6 +42,7 @@ class UiFieldDescriptor:
     options: Optional[List[Tuple[str, str]]] = None  # (raw_value, display_label)
     category: UiFieldCategory = UiFieldCategory.USER
     disabled: bool = False
+    disabled_by: Optional[str] = None  # key of the checkbox that switches this field off
 
 
 # Internal keys that MUST NOT be shown in standard user forms
@@ -101,6 +102,7 @@ INTERNAL_FIELD_KEYS = {
 FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     # (Label, Help text)
     "use_resources": ("Sử dụng túi tài nguyên", "Tự động sử dụng rương/túi tài nguyên khi thiếu nguyên liệu (tuyệt đối không dùng vàng)"),
+    "stop_when_full": ("Dừng tuyển khi đủ quân cho các xe", "Khi các xe thu thập gần nhất đều đi đầy quân, bot chỉ thu lính đã huấn luyện xong, không tuyển thêm. Tự tuyển lại khi có xe đi chưa đầy."),
     "target_level": ("Cấp độ quân huấn luyện", ""),
     "troop_slot": ("Loại quân huấn luyện", ""),
     "barracks_1": ("Doanh trại dũng sĩ 1", "Huấn luyện tại Doanh trại dũng sĩ 1"),
@@ -110,6 +112,7 @@ FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     "tech_factory": ("Xưởng công nghệ [Đang triển khai]", "Công trình đang trong quá trình phát triển"),
     "biolab": ("Phòng thí nghiệm [Đang triển khai]", "Công trình đang trong quá trình phát triển"),
     "resource_type": ("Loại tài nguyên thu gom", "Chọn loại tài nguyên cần xuất quân thu gom trên bản đồ"),
+    "random_resource": ("Ngẫu nhiên", "Mỗi đội xe đi thu thập một loại tài nguyên ngẫu nhiên; loại nào không tìm thấy mỏ thì đổi sang loại khác"),
     "min_level": ("Cấp độ mỏ tối thiểu", "Cấp bậc mỏ tài nguyên thấp nhất tìm kiếm"),
     "max_level": ("Cấp độ mỏ tối đa", "Cấp bậc mỏ tài nguyên cao nhất tìm kiếm"),
     "fleet_count": ("Số xe tối đa (Fleets)", "Số xe/đạo quân tối đa hoạt động đồng thời trên bản đồ (mặc định 2). Chia đều quân theo số xe, xe về tiếp tục đánh."),
@@ -128,6 +131,18 @@ FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     "market_speedup_build": ("Chợ đen: lấy Tăng tốc xây dựng", "Mua và đổi lấy, ưu tiên thứ ba."),
     "market_speedup_heal": ("Chợ đen: lấy Tăng tốc chữa trị", "Mua và đổi lấy, ưu tiên cuối."),
     "enable_soldier_promotion": ("Thăng chức binh sĩ", "Nhận lính đã thăng chức xong rồi gửi đợt mới: chỉ lính cấp I và II, cấp thấp trước, giữ nguyên số lượng game điền sẵn. Không có lính phù hợp thì bỏ qua. Không dùng vàng, không tăng tốc."),
+    "enable_alliance_gifts": ("Lễ vật liên minh", "Nhận nhiệm vụ liên minh hàng ngày, lễ vật liên minh và rương bảng xếp hạng. Tòa nhà không có hộp quà thì bỏ qua."),
+    "enable_z_coin_shop": ("Giao dịch xu Z", "Bán hết mảnh sĩ quan màu xanh lấy xu Z, dùng xu Z mua tăng tốc dùng chung và tăng tốc xây dựng. Không bán mảnh cam, không dùng vàng làm mới."),
+    "z_sell_purple": ("Bán cả mảnh sĩ quan màu tím", "Bỏ chọn thì chỉ bán mảnh màu xanh."),
+    "z_buy_orange": ("Mua mảnh sĩ quan màu cam", "Chỉ mua mảnh của các sĩ quan được chọn. Thứ tự mua: mảnh sĩ quan cam, mảnh thiết bị, rồi tăng tốc. Không đủ xu cho món ưu tiên thì mua món tiếp theo."),
+    "z_buy_equipment": ("Mua mảnh thiết bị", "Chỉ mua mảnh của các thiết bị được chọn."),
+    "enable_officer_training": ("Bồi dưỡng sĩ quan", "Mỗi ngày một lần, dùng thẻ kinh nghiệm bồi dưỡng một sĩ quan đúng số kinh nghiệm đã đặt."),
+    "officer_type": ("Loại sĩ quan", "Chọn loại trước, danh sách sĩ quan bên cạnh đổi theo."),
+    "officer_name": ("Sĩ quan được bồi dưỡng", "Tài khoản chưa có sĩ quan này thì bỏ qua."),
+    "officer_exp_per_day": ("Kinh nghiệm mỗi ngày", "Bội số của 500. Ưu tiên thẻ lớn trước: 4000 = 1 thẻ 3000 + 1 thẻ 1000."),
+    "enable_tech_research": ("Nghiên cứu công nghệ", "Nghiên cứu mỗi khi Trung tâm khoa học trống, ở các lần thức dậy theo lịch. Chọn công nghệ đủ điều kiện đầu tiên từ trái sang phải rồi xuống dưới. Không dùng vàng."),
+    "research_branch": ("Nhánh xem trước tiên", "Nhánh này không có công nghệ nào đủ điều kiện thì xem tiếp các nhánh còn lại."),
+    "research_use_speedups": ("Sử dụng tăng tốc", "Chỉ dùng tăng tốc nghiên cứu (màu cam), không dùng tăng tốc dùng chung."),
     "search_only": ("Chỉ tìm kiếm (Không đánh)", "Chỉ tìm vị trí quái và định vị, không gửi quân tấn công"),
     "enable_free_recruit": ("Chiêu mộ miễn phí", "Tự động nhận lượt chiêu mộ sĩ quan miễn phí hàng ngày nếu có"),
     "enable_normal_recruit": ("Chiêu mộ thường x10", "Tự động thực hiện chiêu mộ thường 10 lần khi có đủ từ 9 vé trở lên"),
@@ -148,6 +163,9 @@ FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     "scan_detail_level": ("Mức độ quét chi tiết", "Độ sâu khi quét thông tin thành phố"),
     "estimated_gather_time": ("Thời gian khai thác dự kiến (HH:MM:SS)", ""),
     'target_building': ("Công trình mục tiêu", "Chọn loại công trình cần nâng cấp trong Main City (19 công trình)"),
+    "main_hall_max_level": ("Giới hạn cấp Chủ thành", "Chủ thành đạt cấp này thì không nâng thêm, kể cả khi công trình khác cần"),
+    "workshop_max_level": ("Giới hạn cấp Xưởng cơ giới", "Xưởng cơ giới đạt cấp này thì không nâng thêm, kể cả khi công trình khác cần"),
+    "camp_max_level": ("Giới hạn cấp Doanh trại Dũng sĩ", "Doanh trại Dũng sĩ đạt cấp này thì không nâng thêm, kể cả khi công trình khác cần"),
     'max_dependency_depth': ("Độ sâu giải quyết phụ thuộc", "Cấp độ phụ thuộc tối đa tự động nhảy tới nâng cấp trước (tối đa 3)"),
 }
 
@@ -178,7 +196,7 @@ ENUM_LOCALIZATION_VI: Dict[str, Dict[str, str]] = {
         'building_training_grounds': 'Bãi tập binh',
         'building_mineral_mine': 'Mỏ khoáng sản',
         'building_medic_station': 'Căn cứ phục hồi',
-        'building_camp': 'Trại bộ binh',
+        'building_camp': 'Doanh trại Dũng sĩ',
         'building_factory': 'Xưởng công nghệ',
         'building_workshop': 'Xưởng cơ giới',
         'building_dispatch_center': 'Trung tâm điều hành',
@@ -208,8 +226,8 @@ class TaskUiSchemaAdapter:
             else:
                 category = UiFieldCategory.USER
 
-            # Only expose USER category to the default form
-            if category == UiFieldCategory.INTERNAL:
+            # Only expose USER category to the default form (lists exist only in the web form)
+            if category == UiFieldCategory.INTERNAL or spec.get("type") == "array":
                 continue
 
             # Resolve labels
@@ -299,6 +317,7 @@ class TaskUiSchemaAdapter:
                 options=options,
                 category=category,
                 disabled=is_disabled,
+                disabled_by=spec.get("disabled_by"),
             )
             descriptors.append(desc)
 

@@ -21,6 +21,7 @@ from aoz_desktop.core.models import SavedScript, ScriptTaskItem
 logger = logging.getLogger(__name__)
 
 SEEDED_SETTING_KEY = "default_scripts_seeded"
+MIGRATED_SETTING_KEY = "default_scripts_migrated"
 
 DAILY_LIMITED_SCRIPT_ID = "default_daily_limited"
 CONTINUOUS_SCRIPT_ID = "default_continuous"
@@ -83,7 +84,6 @@ DEFAULT_SCRIPTS: List[Dict[str, Any]] = [
         "tasks": [
             ("city_expansion_task", {}),
             ("seven_day_plan_task", {}),
-            ("revival_plan_task", {}),
             ("read_email_task", {}),
             ("quest_task", {}),
             ("city_development_task", {}),
@@ -92,11 +92,41 @@ DEFAULT_SCRIPTS: List[Dict[str, Any]] = [
 ]
 
 
+def _drop_revival_plan(storage) -> None:
+    """2026-12-28: the user took the revival plan out of script 3. Remove it once from storages seeded earlier."""
+    script = storage.get_script(NEW_ACCOUNT_SCRIPT_ID)
+    if script is None:
+        return
+    kept = [t for t in script.tasks if t.task_key != "revival_plan_task"]
+    if len(kept) != len(script.tasks):
+        script.tasks = kept
+        storage.save_script(script)
+
+
+# Each runs once per storage, so a user who puts the task back keeps it.
+MIGRATIONS = {"new_account_without_revival_plan": _drop_revival_plan}
+
+
+def migrate_default_scripts(script_service) -> None:
+    storage = script_service.storage
+    try:
+        done = list(storage.load_raw_setting(MIGRATED_SETTING_KEY) or [])
+        pending = [name for name in MIGRATIONS if name not in done]
+        if not pending:
+            return
+        for name in pending:
+            MIGRATIONS[name](storage)
+        storage.save_raw_setting(MIGRATED_SETTING_KEY, done + pending)
+    except Exception:
+        logger.exception("Could not update the default scripts")
+
+
 def seed_default_scripts(script_service) -> bool:
     """Add the starter scripts once; edited or deleted ones are never restored.
 
     Returns True when they were added by this call.
     """
+    migrate_default_scripts(script_service)
     storage = script_service.storage
     seeded = storage.load_raw_setting(SEEDED_SETTING_KEY)
     if seeded is True:                          # written before the third script existed

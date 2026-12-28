@@ -30,6 +30,10 @@ from roi_adapter import adapt_box_pixel, adapt_box_center, get_anchor_for_frame,
 # Config / Contract
 # ---------------------------------------------------------------------------
 
+def _as_bool(value: Any) -> bool:
+    return value.strip().lower() in ("true", "1", "yes") if isinstance(value, str) else bool(value)
+
+
 @dataclass
 class ArmyConfig:
     """Application-contract config_schema. use_resources default false."""
@@ -37,6 +41,8 @@ class ArmyConfig:
     target_level: int = 1  # 1..4
     troop_slot: int = 1    # 1..2
     collect_only: bool = False
+    stop_when_full: bool = True   # no recruiting while troops_full
+    troops_full: bool = False     # set by the engine: the last gather fleets all left full
     screenshot_dir: Optional[str] = None
 
     @classmethod
@@ -46,6 +52,8 @@ class ArmyConfig:
             target_level=int(d.get("target_level", 1)),
             troop_slot=int(d.get("troop_slot", 1)),
             collect_only=bool(d.get("collect_only", False)),
+            stop_when_full=_as_bool(d.get("stop_when_full", True)),
+            troops_full=_as_bool(d.get("troops_full", False)),
             screenshot_dir=d.get("screenshot_dir"),
         )
 
@@ -1608,6 +1616,14 @@ class ArmyTask:
         if self.config.collect_only:
             self._close_army_menu()
             self.lifecycle_state = "COMPLETED"
+            self._last_result = col_result
+            return col_result
+
+        if _as_bool(self.config.stop_when_full) and _as_bool(self.config.troops_full):
+            self._close_army_menu()
+            self.lifecycle_state = "COMPLETED"
+            col_result.summary = (f"Đã đủ quân cho các xe: thu {self.collected_count} lượt lính huấn luyện xong, "
+                                  "không tuyển thêm. Sẽ tuyển lại khi có xe thu thập đi chưa đầy.")
             self._last_result = col_result
             return col_result
 

@@ -237,6 +237,9 @@ class UnifiedTaskAdapter:
         elif self.canonical_key == "quest_task":
             return self._run_quest_task(cfg)
 
+        elif self.canonical_key == "seven_day_plan_task" and cfg.get("_challenge_first"):
+            return self._run_challenge_first(cfg)
+
         # 5. ADR-0005 Standard Tasks
         else:
             return self._run_adr0005_standard_task(cfg)
@@ -497,6 +500,10 @@ class UnifiedTaskAdapter:
             "iron": "steel_mill",
             "mineral": "mineral_mine",
         }
+        random_resource = cfg.get("random_resource")
+        if isinstance(random_resource, str):
+            random_resource = random_resource.strip().lower() in ("true", "1", "yes")
+        random_resource = bool(random_resource)
         raw_res_type = str(cfg.get("resource_type") or "food")
         mapped_res_type = GATHER_RESOURCE_MAP.get(raw_res_type, raw_res_type)
 
@@ -507,7 +514,7 @@ class UnifiedTaskAdapter:
 
         logger.info(
             "[GatherAdapter] Initializing GatherTask: resource_type='%s' (mapped='%s'), max_level=%d, fleet_count=%d, estimated_time='%s'",
-            raw_res_type, mapped_res_type, target_max_lvl, fleet_count, cfg.get("estimated_gather_time", "")
+            "random" if random_resource else raw_res_type, "random" if random_resource else mapped_res_type, target_max_lvl, fleet_count, cfg.get("estimated_gather_time", "")
         )
 
         raw_estimated = cfg.get("estimated_gather_time") or cfg.get("estimated_harvest_time") or ""
@@ -546,7 +553,11 @@ class UnifiedTaskAdapter:
             use_preset=bool(cfg.get("use_preset", True)),
             override_preset=bool(cfg.get("override_preset", True)),
             estimated_gather_time=str(raw_estimated) if raw_estimated else "",
+            random_resource=random_resource,
+            city_level=cfg.get("city_level"),
         )
+        if random_resource:
+            mapped_res_type = "random"           # replaced by the types really sent after the run
         self._task_instance = GatherTask(self.device_adapter, g_cfg)
 
         # Proactive active fleet check via FleetTracker. Never interpret a Main
@@ -639,6 +650,7 @@ class UnifiedTaskAdapter:
         gather_max_disp = share_plan.slots if share_plan is not None else available_dispatches
         g_cfg.max_dispatches = gather_max_disp
         self._task_instance.active_fleets_at_start = active_fleets
+        self._task_instance.on_fleet_fill = cfg.get("_on_fleet_fill")
 
         # Real-time World Map active fleet check before each scan pass:
         # Enforces concurrent fleet limit on map (never dispatch beyond fleet_count).
@@ -726,6 +738,8 @@ class UnifiedTaskAdapter:
                 if percent < 100 and not apply_formation_ratio(self.device_adapter, percent):
                     logger.warning("[GatherAdapter] Formation ratio failed; Set Out aborted.")
                     return False
+                self._task_instance.share_of_home = (
+                    percent, share_plan.slots - share_plan.sent, share_plan.pending > 0)
                 # "Final fleet" = set out with the formation as it is, no preset.
                 self._task_instance.successful_dispatches = max(current_dispatches, fc - 1)
                 try:
@@ -791,13 +805,27 @@ class UnifiedTaskAdapter:
             )
 
         res_str = raw_res.value if hasattr(raw_res, "value") else str(raw_res)
+        sent_note = ""
+        if random_resource:
+            from gather_task import RESOURCE_NAMES_VI
+            sent = [f["resource_type"] for f in dispatched_fleets if f.get("resource_type")]
+            mapped_res_type = sent[-1] if sent else "random"
+            if sent:
+                sent_note = "; ngẫu nhiên đã gửi: " + ", ".join(RESOURCE_NAMES_VI.get(t, t) for t in sent)
+            else:
+                sent_note = "; tài nguyên ngẫu nhiên, chưa gửi được đội nào"
+
+        elif raw_res == GatherResult.RESOURCE_LOCKED:
+            from gather_task import RESOURCE_CITY_LEVEL, RESOURCE_NAMES_VI
+            sent_note = (f"; {RESOURCE_NAMES_VI.get(mapped_res_type, mapped_res_type)} chưa mở khóa, thành phố cần đạt cấp "
+                         f"{RESOURCE_CITY_LEVEL.get(mapped_res_type, '?')}")
 
         return TaskExecutionResult(
             task_key=self.canonical_key,
             success=success,
             status="COMPLETED" if success else "FAILED",
             result_type=res_str,
-            summary=f"Gather completed with result: {res_str}",
+            summary=f"Gather completed with result: {res_str}{sent_note}",
             elapsed_seconds=elapsed,
             next_wake_at=plan["next_wake_at"],
             telemetry={
@@ -1095,28 +1123,76 @@ class UnifiedTaskAdapter:
         def call_home():
             from troop_recall import TroopRecall
             if self._go_to_map():
-                TroopRecall(self.device_adapter, on_recall=recalled, to_map=self._go_to_map,
-                            should_stop=should_stop).call_home()
+                return TroopRecall(self.device_adapter, on_recall=recalled, to_map=self._go_to_map,
+                                   should_stop=should_stop).call_home()
         return call_home
+
+    def _fight_challenge(self, first: Dict[str, Any], should_stop) -> str:
+        """The 7-day challenge fights at the start of a run. first: ProfileRunner._challenge_first."""
+        from seven_day_plan_task import SevenDayPlanConfig, SevenDayPlanTask
+        task = SevenDayPlanTask(self.device_adapter, SevenDayPlanConfig(
+            challenge_ledger=first["challenge_ledger"], fight_first=True,
+            call_home=self._troops_home_hook(first, first["_ruins_ledger"], should_stop)))
+        before, self._task_instance = self._task_instance, task      # Stop reaches the running fight
+        try:
+            if should_stop():
+                return ""
+            task.run()
+            return task.last_result().summary
+        finally:
+            self._task_instance = before
+
+    def _run_challenge_first(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
+        """The fights alone, before every step of the script. Never a failed step."""
+        try:
+            summary = self._fight_challenge(cfg["_challenge_first"],
+                                            lambda: self._stop_event.is_set() or self._cancel_event.is_set())
+        except Exception as exc:
+            logger.exception("[SevenDayAdapter] Challenge fights failed; continuing")
+            summary = f"Khiêu chiến 7 ngày lỗi: {exc}"
+        self._monster_stop_check()
+        return TaskExecutionResult(
+            task_key=self.canonical_key, success=True, status="COMPLETED", result_type="CHALLENGE_FIRST",
+            summary=summary, elapsed_seconds=time.time() - self._start_time)
 
     def _go_to_port(self) -> bool:
         """Put the city camera at its start position, where the port (Cảng mậu dịch) is in view."""
         from building_upgrade_task import BuildingUpgradeTask
         return bool(BuildingUpgradeTask(adapter=self.device_adapter).reset_to_main_zone())
 
-    def _go_to_gate(self) -> bool:
-        """City camera from its start position to the troop gate (Quản lý bộ đội), left end of the wall."""
+    def _move_camera(self, *swipes) -> bool:
+        """City camera to its start position, then the given (direction, distance) swipes."""
         from building_upgrade_task import BuildingUpgradeTask, ZoneSwipeStep
         task = BuildingUpgradeTask(adapter=self.device_adapter)
         if not task.reset_to_main_zone():
             return False
         task.navigator.verify_swipes = True
-        for step, (direction, distance) in enumerate((("UP", 250), ("RIGHT", 80)), 1):
+        for step, (direction, distance) in enumerate(swipes, 1):
             task.navigator.execute_swipe_step(ZoneSwipeStep(step, direction, distance))
         return True
 
+    def _go_to_gate(self) -> bool:
+        """The troop gate (Quản lý bộ đội), left end of the wall."""
+        return self._move_camera(("UP", 250), ("RIGHT", 80))
+
+    def _go_to_science(self) -> bool:
+        """The science centre (zone 02)."""
+        return self._move_camera(("LEFT", 170), ("DOWN", 50))
+
+    def _go_to_alliance(self) -> bool:
+        """The alliance building and the statistics station beside it (first swipe of zone 03)."""
+        return self._move_camera(("LEFT", 230))
+
+    def _go_to_distribution(self) -> bool:
+        """The distribution centre with the Z coin shop (zone 05)."""
+        return self._move_camera(("LEFT", 260), ("LEFT", 90), ("UP", 300))
+
+    def _go_to_command(self) -> bool:
+        """The command centre with the officers (zone 01, stopped earlier so it is clear of the event icons)."""
+        return self._move_camera(("RIGHT", 150), ("UP", 50))
+
     def _run_daily_jobs(self, cfg: Dict[str, Any]) -> List[str]:
-        """Ruins, black market, soldier promotion: the daily quests the bot plays itself, before their rewards are claimed.
+        """Ruins, black market, soldier promotion, alliance gifts, Z coins, officers, research: the daily quests the bot plays itself, before their rewards are claimed.
 
         Never fails the quest task: a job that went wrong is reported and the next one still runs.
         """
@@ -1129,8 +1205,9 @@ class UnifiedTaskAdapter:
         should_stop = lambda: self._stop_event.is_set() or self._cancel_event.is_set()
         notes: List[str] = []
 
-        ledger = cfg.get("_ruins_ledger")
+        ledger, ruins_ran = cfg.get("_ruins_ledger"), False
         if ticked("enable_ruins_exploration") and not (ledger and ledger.is_done()):
+            ruins_ran = True
             try:
                 from ruins_exploration import RuinsExploration
                 try:
@@ -1145,6 +1222,18 @@ class UnifiedTaskAdapter:
             except Exception as exc:
                 logger.exception("[QuestAdapter] Ruins exploration failed; continuing")
                 notes.append(f"Thăm dò phế tích lỗi: {exc}")
+            self._monster_stop_check()
+
+        # Every soldier is home now; the promotion below takes some away.
+        first = cfg.get("_challenge_first")
+        if first:
+            try:
+                from seven_day_plan_task import worth_a_visit
+                if worth_a_visit(first, ruins_ran):
+                    notes.append(self._fight_challenge(first, should_stop))
+            except Exception as exc:
+                logger.exception("[QuestAdapter] Challenge fights failed; continuing")
+                notes.append(f"Khiêu chiến 7 ngày lỗi: {exc}")
             self._monster_stop_check()
 
         ledger = cfg.get("_market_ledger")
@@ -1172,7 +1261,47 @@ class UnifiedTaskAdapter:
                 logger.exception("[QuestAdapter] Soldier promotion failed; continuing")
                 notes.append(f"Thăng chức binh sĩ lỗi: {exc}")
             self._monster_stop_check()
+
+        # The alliance gifts may hold Z coins, so they come before the shop.
+        for enabled, ledger_key, name, start in (
+                ("enable_alliance_gifts", "_alliance_ledger", "Lễ vật liên minh", self._start_alliance_gifts),
+                ("enable_z_coin_shop", "_z_coin_ledger", "Giao dịch xu Z", self._start_z_coin_shop),
+                ("enable_officer_training", "_officer_ledger", "Bồi dưỡng sĩ quan", self._start_officer_training),
+                ("enable_tech_research", "_research_ledger", "Nghiên cứu công nghệ", self._start_tech_research)):
+            if not ticked(enabled):
+                continue
+            ledger = cfg.get(ledger_key)
+            try:
+                due = ledger is None or (ledger.is_due() if ledger_key == "_alliance_ledger" else ledger.is_due(cfg))
+                if due:
+                    notes.append(start(cfg, ledger, should_stop).run().summary)
+            except ModuleNotFoundError as exc:
+                logger.error("[QuestAdapter] %s is not available: %s", name, exc)
+            except Exception as exc:
+                logger.exception("[QuestAdapter] %s failed; continuing", name)
+                notes.append(f"{name} lỗi: {exc}")
+            self._monster_stop_check()
         return notes
+
+    def _start_alliance_gifts(self, cfg, ledger, should_stop):
+        from alliance_gifts import AllianceGifts
+        return AllianceGifts(self.device_adapter, ledger, go_to_alliance=self._go_to_alliance,
+                             to_map=self._go_to_map, should_stop=should_stop)
+
+    def _start_z_coin_shop(self, cfg, ledger, should_stop):
+        from z_coin_shop import ZCoinShop
+        return ZCoinShop(self.device_adapter, cfg, ledger, go_to_start=self._go_to_distribution,
+                         to_map=self._go_to_map, should_stop=should_stop)
+
+    def _start_officer_training(self, cfg, ledger, should_stop):
+        from officer_training import OfficerTraining
+        return OfficerTraining(self.device_adapter, cfg, ledger, go_to_start=self._go_to_command,
+                               to_map=self._go_to_map, should_stop=should_stop)
+
+    def _start_tech_research(self, cfg, ledger, should_stop):
+        from tech_research import TechResearch
+        return TechResearch(self.device_adapter, cfg, ledger, go_to_start=self._go_to_science,
+                            to_map=self._go_to_map, should_stop=should_stop)
 
     def _run_quest_task(self, cfg: Dict[str, Any]) -> TaskExecutionResult:
         """Run QuestTask."""

@@ -84,7 +84,7 @@ def test_storage_seeded_before_the_new_account_script_only_gets_that_one(path):
     assert {s.id for s in scripts.list_scripts()} == {DAILY_LIMITED_SCRIPT_ID, NEW_ACCOUNT_SCRIPT_ID}
     new = scripts.get_script(NEW_ACCOUNT_SCRIPT_ID)
     assert [t.task_key for t in new.tasks] == [
-        "city_expansion_task", "seven_day_plan_task", "revival_plan_task", "read_email_task", "quest_task",
+        "city_expansion_task", "seven_day_plan_task", "read_email_task", "quest_task",
         "city_development_task"]
     assert scripts.has_auto_schedule_task(new.tasks)
 
