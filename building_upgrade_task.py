@@ -3803,6 +3803,9 @@ class BuildingUpgradeTask:
         """Locate the Forward destination; never return an unverified fixed point.
 
         Order of evidence:
+        0. A true circle (``_find_true_ring``) on this frame, or the last one
+           seen during the pan mapped onto this frame. Once one was seen,
+           nothing weaker may replace it: a blue building also passes 1 and 3.
         1. Exactly one hollow cyan focus ring on this frame (CYAN_RING).
         2. The ring seen while the camera was still panning, mapped onto this
            frame through the camera transform (RING_TRACKED). The game shows the
@@ -3814,6 +3817,13 @@ class BuildingUpgradeTask:
         if screen is None or screen.size == 0:
             return None
         h, w = screen.shape[:2]
+        true_ring = self._find_true_ring(screen)
+        if true_ring is not None:
+            return (*true_ring, "TRUE_RING")
+        if getattr(self, "_dependency_true_ring_seen", False):
+            obs_frame, (ox, oy) = self._dependency_ring_observation
+            mapped = self._map_point_between_frames(obs_frame, screen, ox, oy)
+            return None if mapped is None else (mapped[0], mapped[1], "TRUE_RING_TRACKED")
         focus_rings = self._find_focus_rings(screen)
         if len(focus_rings) == 1:
             return (focus_rings[0][0], focus_rings[0][1], "CYAN_RING")
@@ -3853,6 +3863,58 @@ class BuildingUpgradeTask:
                 if score >= .60 and (best is None or score > best[2]):
                     best = ((x0+loc[0]+tw/2)/w, (y0+loc[1]+th/2)/h, score)
         return (*best[:2], "GARAGE_TEMPLATE") if best else None
+
+    # The ring kept in _dependency_ring_observation is a true circle, not a guess.
+    _dependency_true_ring_seen = False
+
+    @staticmethod
+    def _find_true_ring(screen: Optional[np.ndarray]) -> Optional[Tuple[float, float]]:
+        """The game's blue circle by its round shape; blue buildings do not pass."""
+        if screen is None or getattr(screen, "size", 0) == 0:
+            return None
+        from revival_plan_task import find_ring     # it imports this module's callers
+        h, w = screen.shape[:2]
+        frame = screen if w == 400 else cv2.resize(screen, (400, max(1, round(h * 400 / w))))
+        top, bottom = int(.12 * frame.shape[0]), int(.80 * frame.shape[0])
+        spot = find_ring(frame[top:bottom])
+        return None if spot is None else (spot[0] / 400, (top + spot[1]) / frame.shape[0])
+
+    def _weak_ring_is_building(self, screen: np.ndarray, target: Tuple[Any, ...], cancel_token=None):
+        """Tell a faded ring from a blue building when no true circle was seen.
+
+        The ring goes out after a few seconds, a building keeps its colour.
+        Returns (is_building, latest frame); a true circle seen meanwhile is kept.
+        """
+        def blue(frame, x, y):
+            h, w = frame.shape[:2]
+            part = frame[max(0, int((y - .07) * h)):int((y + .07) * h), max(0, int((x - .13) * w)):int((x + .13) * w)]
+            if part.size == 0:
+                return 0.
+            return float((cv2.inRange(cv2.cvtColor(part, cv2.COLOR_BGR2HSV), (85, 101, 151), (115, 255, 255)) > 0).mean())
+
+        observation = getattr(self, "_dependency_ring_observation", None)
+        if target[2] == "RING_TRACKED" and observation is not None:
+            before = blue(observation[0], *observation[1])
+        else:
+            before = blue(screen, target[0], target[1])
+        still_there = False
+        for _ in range(4):
+            self.sleep_fn(1.0)
+            if self._check_cancellation(cancel_token):
+                break
+            frame = self._capture_screen()
+            if frame is None or frame.size == 0:
+                continue
+            screen = frame
+            true_ring = self._find_true_ring(frame)
+            if true_ring is not None:
+                self._dependency_ring_observation = (frame.copy(), true_ring)
+                self._dependency_true_ring_seen = True
+                return False, frame
+            still_there = before > 0 and blue(frame, target[0], target[1]) >= .7 * before
+            logger.info("[DEPENDENCY] weak ring check: blue %.3f -> %.3f",
+                        before, blue(frame, target[0], target[1]))
+        return still_there, screen
 
     def _find_focus_rings(self, screen: Optional[np.ndarray]) -> List[Tuple[float, float]]:
         """Hollow cyan rings (Forward focus / selection highlight) on the city view.
@@ -4031,6 +4093,7 @@ class BuildingUpgradeTask:
         # The Forward focus ring is only visible for a few seconds while the
         # camera pans; remember the last frame that showed exactly one ring.
         self._dependency_ring_observation = None
+        self._dependency_true_ring_seen = False
         for index in range(11):
             if self._check_cancellation(cancel_token):
                 return None
@@ -4038,11 +4101,13 @@ class BuildingUpgradeTask:
             if screen is None or screen.size == 0:
                 return None
             if self._match_landmark(screen, "building_upgrade_panel") is None:
-                rings = self._find_focus_rings(screen)
-                if len(rings) == 1:
+                true_ring = self._find_true_ring(screen)
+                rings = [true_ring] if true_ring is not None else self._find_focus_rings(screen)
+                if len(rings) == 1 and (true_ring is not None or not self._dependency_true_ring_seen):
                     self._dependency_ring_observation = (screen.copy(), rings[0])
-                    logger.info("[DEPENDENCY] focus ring seen at (%.3f, %.3f) in camera sample %d",
-                                rings[0][0], rings[0][1], index)
+                    self._dependency_true_ring_seen = true_ring is not None
+                    logger.info("[DEPENDENCY] %s ring seen at (%.3f, %.3f) in camera sample %d",
+                                "true" if true_ring is not None else "focus", rings[0][0], rings[0][1], index)
             h, w = screen.shape[:2]
             crop = screen[int(.20*h):int(.65*h), int(.20*w):int(.80*w)]
             small = cv2.resize(crop, (120, 100))
@@ -4188,6 +4253,15 @@ class BuildingUpgradeTask:
             return fail("Forward camera did not settle")
         diagnostics.append(("settled", screen))
         target, dep_key, building = locate(screen)
+        if target is not None and target[2] in ("CYAN_RING", "RING_TRACKED"):
+            is_building, screen = self._weak_ring_is_building(screen, target, cancel_token)
+            if self._check_cancellation(cancel_token):
+                return BuildingUpgradeResult.CANCELLED
+            diagnostics.append(("ring_checked", screen))
+            if is_building:
+                return fail("The blue shape did not go out like a focus ring; it is a building, refusing to tap it")
+            if self._dependency_true_ring_seen:
+                target, dep_key, building = locate(screen)
         if target is None:
             return fail("No focus ring (live or tracked) or Garage template; refusing a blind tap")
         self._last_dependency_key = dep_key
