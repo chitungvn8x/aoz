@@ -115,6 +115,7 @@ class Page(str, Enum):
     FORMATION = "FORMATION"
     LOADING = "LOADING"          # da vao trang nhung noi dung chua hien
     POPUP = "POPUP"              # Cap phon vinh gia tang
+    RESIDENTS_FULL = "RESIDENTS_FULL"   # hoi "Da dat gioi han cu dan toi da ... Tiep tuc tan cong khong?"
     QUEST = "QUEST"              # bang nhiem vu hoac the nhiem vu
     UNKNOWN = "UNKNOWN"
 
@@ -125,6 +126,8 @@ def classify(text: ScreenText) -> Page:
     if f("cap phon vinh gia tang", (.2, .39, .8, .48), .68) \
             or f("tham do phe tich thanh pho thu nhan cu dan", (.1, .62, .9, .72), .65):
         return Page.POPUP
+    if f("da dat gioi han cu dan toi da", (.05, .60, .60, .72), .72) and find_continue(text):
+        return Page.RESIDENTS_FULL
     if f("thanh pho hoang tan", (.2, 0, .8, .05), .72):
         return Page.FORMATION if f("tat ca", (.05, .10, .35, .20), .75) else Page.LOADING
     if f("tham do thanh pho", (.2, 0, .8, .05), .72):
@@ -137,6 +140,12 @@ def classify(text: ScreenText) -> Page:
     if find_ring(text):
         return Page.RING
     return Page.MAP if on_home(text) else Page.UNKNOWN
+
+
+def find_continue(text: ScreenText) -> Optional[Point]:
+    """Nut xanh duong "Tiep tuc tham do" cua bang cu dan day (nut xanh la phia tren la mua them cho o: khong bam)."""
+    hit = text.find("tiep tuc tham do", (.5, .72, .95, .83), .72)
+    return hit.center if hit else None
 
 
 def find_ring(text: ScreenText) -> Optional[Point]:
@@ -516,6 +525,7 @@ class RuinsExploration(DailyJob):
 
     def _see(self):
         """Mot lan nhin; bang Cap phon vinh thi ESC tung cai (co the xep chong) roi nhin lai."""
+        full = 0
         while True:
             self._check_stop()
             if self.clock() > self._deadline:
@@ -523,6 +533,14 @@ class RuinsExploration(DailyJob):
             img, text = self._look()
             page = self._page(img, text)
             self._last_img = img
+            if page == Page.RESIDENTS_FULL and full < 3:
+                full += 1                   # bang co the con dang mo: cho roi lay vi tri nut cua lan nhin sau
+                self._wait(.8)
+                img, text = self._look()
+                if self._page(img, text) == Page.RESIDENTS_FULL:
+                    self._tap(find_continue(text), "cu dan da day: Tiep tuc tham do")
+                    self._wait(1.0)
+                continue
             if page != Page.POPUP:
                 return img, text, page
             # Nhin lai mot lan: ESC khi bang dang tu dong lai se mo hop thoai thoat game.
@@ -915,6 +933,8 @@ class RuinsExploration(DailyJob):
             previous = page
             if same == 2 and page in (Page.ZONES, Page.TIERS, Page.FORMATION):
                 self._tap(BACK_ARROW, "mui ten lui")
+            elif page == Page.RESIDENTS_FULL and not same % 2 and (cancel := text.find("huy", (.2, .72, .45, .83), .75)):
+                self._tap(cancel.center, "cu dan da day: Huy")
             else:
                 self._esc(f"roi {page.value}")
 

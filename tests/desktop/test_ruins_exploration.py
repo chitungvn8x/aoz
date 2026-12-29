@@ -46,7 +46,8 @@ def page_of(name):
     ("quest_growth_p2", "QUEST"), ("quest_daily_p3", "QUEST"), ("card_p3", "QUEST"), ("ring_p3", "RING"),
     ("zones_p3", "ZONES"), ("s10_zones", "ZONES"), ("loading_p3", "LOADING"), ("tiers_1_2left_p2", "TIERS"),
     ("tiers_4_2left_p3", "TIERS"), ("tiers_0left_p3", "TIERS"), ("s10_cu_dan", "TIERS"), ("s10_quan_su", "TIERS"),
-    ("formation_10_p3", "FORMATION"), ("formation_p2", "FORMATION"), ("popup_2_p3", "POPUP"), ("popup_1_p3", "POPUP")])
+    ("formation_10_p3", "FORMATION"), ("formation_p2", "FORMATION"), ("popup_2_p3", "POPUP"), ("popup_1_p3", "POPUP"),
+    ("residents_full_p1", "RESIDENTS_FULL")])
 def test_pages(name, page):
     assert page_of(name).value == page
 
@@ -238,6 +239,7 @@ class FakeGame:
         self.zone = self.plan = self.sent_at = None
         self.sent, self.exit_dialog, self.stacked, self.after_send, self.arrow_only = [], False, 0, "map", False
         self.ring_works = True
+        self.full, self.asking, self.continued, self.cancelled = None, False, 0, 0   # full: None | "ok" | "stuck"
 
     def away(self):
         return self.sent_at is not None and self.clock() - self.sent_at < 2 * self.TRAVEL
@@ -259,6 +261,8 @@ class FakeGame:
             if self.away():
                 with_bar(img, going() if self.clock() - self.sent_at < self.TRAVEL else coming_back(), row)
             return img
+        if self.asking:
+            return frame("residents_full_p1")
         if self.page == "tiers":
             return self.zones[self.zone].render()
         if self.page == "formation":
@@ -278,6 +282,17 @@ class FakeGame:
         near = lambda px, py, dx=30, dy=14: abs(x - px) <= dx and abs(y - py) <= dy
         wrong = AssertionError(f"wrong tap {x},{y} on {self.page}")
         assert not self.popup_open(), "tapped under the popup"
+        if self.asking:                         # never the green "Tang gioi han" button at (320, 543)
+            if near(285, 636, 50):
+                self.continued += 1
+                if self.full == "ok":
+                    self.page, self.zone, self.asking = "tiers", "cu_dan", False
+            elif near(121, 637, 45):
+                self.cancelled += 1
+                self.asking = False
+            else:
+                raise wrong
+            return
         if self.arrow_only and near(25, 17):
             self.back()
         elif self.page in ("city", "map") and near(114, 793, 20, 25):
@@ -296,6 +311,9 @@ class FakeGame:
         elif self.page == "zones":
             for name, (cx, cy) in {"cu_dan": (103, 205), "khoa_hoc": (298, 205), "thi_chinh": (103, 392)}.items():
                 if near(cx, cy, 80, 70):
+                    if name == "cu_dan" and self.full:
+                        self.asking = True
+                        return
                     self.page, self.zone = "tiers", name
                     return
             raise wrong
@@ -338,6 +356,8 @@ class FakeGame:
         assert key == "{ESC}"
         if self.popup_open():
             self.stacked -= 1
+            return
+        if self.asking:
             return
         if self.page in ("map", "city", "ring"):
             self.exit_dialog = True
@@ -545,3 +565,22 @@ def test_a_new_city_with_every_zone_locked_is_done_for_today():
     game.picture = lambda: frame("zones_all_locked") if game.page == "zones" else real()
     result, ledger = play(game)
     assert result.done and ledger.is_done() and game.sent == [] and game.page in ("map", "ring")
+
+
+def test_residents_full_question_is_answered_with_continue():
+    """Phone 1, 2026-12-29: the question covered the zones page, the job gave up and the next jobs failed too."""
+    game = FakeGame()
+    game.full = "ok"
+    result, ledger = play(game)
+    assert game.sent[:2] == [("cu_dan", 4, 1), ("cu_dan", 5, 1)] and len(game.sent) == 6
+    assert (result.done, game.page, game.asking) == (True, "map", False) and ledger.is_done()
+    assert game.continued >= 1 and game.cancelled == 0
+
+
+def test_residents_full_question_that_stays_is_cancelled_on_the_way_out():
+    game = FakeGame()
+    game.full = "stuck"
+    result, _ = play(game)
+    assert not result.done and not game.sent
+    assert (game.page, game.asking) == ("map", False) and game.cancelled >= 1
+    assert game.continued <= 9
