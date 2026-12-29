@@ -313,7 +313,7 @@ class CityDevelopmentTask(CityExpansionTask):
     def __init__(self, adapter=None, config: Optional[CityDevelopmentConfig] = None, **kwargs):
         super().__init__(adapter, config or CityDevelopmentConfig(), **kwargs)
         self.stats = ce.Counts({k: 0 for k in (
-            "repaired", "cleared", "clear_lost", "clear_skipped", "built", "free_upgrades", "views", "icons")})       # icons: so bieu tuong viec can lam da thay, lam duoc hay khong
+            "repaired", "cleared", "clear_lost", "clear_forced", "built", "free_upgrades", "views", "icons")})       # icons: so bieu tuong viec can lam da thay, lam duoc hay khong
 
     def _reset_flow(self) -> None:
         super()._reset_flow()
@@ -339,6 +339,7 @@ class CityDevelopmentTask(CityExpansionTask):
         self._built_here = False
         self._won = False
         self._clear_lost = False
+        self._forced = False
         self._menu_moved = False
         self._menu_blocked = 0                        # so lan bam Nang cap lai trung bang Ke hoach giai cuu
         self._full_plots = 0                          # so o trong lien tiep khong xay duoc
@@ -385,15 +386,20 @@ class CityDevelopmentTask(CityExpansionTask):
             return
         self._tries += 1
         self._phase = "FIGHT"
+        self._won = self._clear_lost = self._forced = False      # moi tran mot ket qua rieng
         self._tap(go.center if go else (.5 * text.width, .955 * text.height), "Cong")
 
     def _on_clear_confirm(self, img, text) -> None:
-        """Game canh bao quan yeu hon dich: danh la thua va mat quan, nen bo qua o nay (nguoi dung chon)."""
-        if self._target is not None:
-            self.stats["clear_skipped"] += 1
-            self._finish_target("quan yeu hon dich, bo qua")
-        no = text.find("huy", (.1, .50, .5, .62), .7)
-        self._tap(no.center if no else (.32 * text.width, .547 * text.height), "Huy (quan yeu hon dich)")
+        """Game canh bao quan yeu hon dich: van danh, chap nhan thua va mat quan (nguoi dung chon 2026-12-29)."""
+        if self._target is None:
+            no = text.find("huy", (.1, .50, .5, .62), .7)
+            self._tap(no.center if no else (.32 * text.width, .547 * text.height), "Huy (khong co muc tieu)")
+            return
+        if not self._forced:
+            self._forced = True
+            self.stats["clear_forced"] += 1
+        go = text.find("cong", (.5, .50, .9, .62), .7)
+        self._tap(go.center if go else (.685 * text.width, .547 * text.height), "Cong (quan yeu hon dich, van danh)")
 
     def _on_clear_won(self, img, text) -> None:
         if not self._won:
@@ -403,7 +409,7 @@ class CityDevelopmentTask(CityExpansionTask):
 
     def _on_clear_lost(self, img, text) -> None:
         if not self._clear_lost:
-            self._clear_lost = True                  # danh lai ngay chi mat them quan: de lan sau
+            self._clear_lost = True                  # o nay de lan sau; cac o khac van danh tiep
             self.stats["clear_lost"] += 1
         super()._on_clear_lost(img, text)
 
@@ -467,7 +473,7 @@ class CityDevelopmentTask(CityExpansionTask):
             state = (f"doi xay dung con {remaining // 60} phut" if remaining is not None
                      else "khong doc duoc gio doi xay dung" if busy else "doi xay dung dang ranh")
             self._finish = _Stop(CityExpansionResult.COMPLETED, "Da lam het viec mien phi; "
-                                 f"{'co o dat can them quan moi chiem duoc; ' if self._clear_lost or self.stats['clear_skipped'] else ''}{state}")
+                                 f"{'co o dat can them quan moi chiem duoc; ' if self.stats['clear_lost'] else ''}{state}")
 
     def _on_speedup(self, img, text) -> None:
         if self._closing:
@@ -504,8 +510,6 @@ class CityDevelopmentTask(CityExpansionTask):
     def _wanted(self, t: Target) -> bool:
         if t.kind == TargetKind.PLOT and self._full_plots >= 2:
             return False                             # cac o con lai cung se bao da dat toi da
-        if t.kind == TargetKind.CLEAR and self._clear_lost:
-            return False                             # quan chua du manh
         return not self._is_done(t)
 
     def _track(self, img: np.ndarray) -> None:

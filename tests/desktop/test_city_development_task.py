@@ -99,19 +99,31 @@ def test_lost_plot_battle_is_reported_and_not_repeated():
     assert moves(game).count("enemy>panel") == 1, game.log
 
 
-def test_plot_with_stronger_enemy_is_skipped_without_fighting():
+@pytest.mark.parametrize("won", [True, False])
+def test_plot_with_stronger_enemy_is_attacked_anyway(won):
+    """User's rule of 2026-12-29: tap "Cong" on the warning too, even if the battle may be lost."""
     states = {
         "enemy": ("dev_clear", [(206, 309, 12, "panel")], None),
         "panel": ("dev_clear_panel", [(200, 800, 20, "confirm")], "enemy"),
-        "confirm": ("dev_clear_confirm", [(274, 463, 20, "battle"), (126, 463, 20, "panel")], None),
-        "battle": ("dev_battle", [], None),
+        "confirm": ("dev_clear_confirm", [(274, 463, 20, "result"), (126, 463, 20, "panel")], None),
+        "result": ("dev_clear_won", [(194, 582, 25, "enemy")], None) if won else
+                  ("dev_clear_lost", [(200, 510, 25, "enemy")], None),
         "team": ("team_busy", [], "enemy"),
     }
     game, task, result = play(states, "enemy")
-    assert moves(game)[:4] == ["enemy>panel", "panel>confirm", "confirm>panel", "panel>ESC>enemy"], game.log
-    assert moves(game).count("enemy>panel") == 1 and "confirm>battle" not in moves(game)
-    assert task.stats["clear_skipped"] == 1 and task.stats["cleared"] == task.stats["clear_lost"] == 0
-    assert task.last_result().payload["icons"] >= 1              # van con viec: khong duoc tinh la da het
+    assert moves(game)[:4] == ["enemy>panel", "panel>confirm", "confirm>result", "result>enemy"], game.log
+    assert moves(game).count("enemy>panel") == 1 and "confirm>panel" not in moves(game), game.log
+    assert (task.stats["clear_forced"], task.stats["cleared"], task.stats["clear_lost"]) == (1, int(won), int(not won))
+
+
+def test_a_lost_plot_does_not_stop_the_other_plots():
+    task = cd.CityDevelopmentTask(FakeCity({}, None), sleep_fn=lambda s: None)
+    task._reset_flow()
+    lost, other = cd.Target(K.CLEAR, 100, 300, .9), cd.Target(K.CLEAR, 250, 450, .9)
+    task._target = lost
+    task._clear_lost = True
+    task._finish_target("danh khong thang")
+    assert not task._wanted(lost) and task._wanted(other)
 
 
 def test_forced_event_then_build_and_never_pays_gold():

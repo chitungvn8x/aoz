@@ -137,7 +137,7 @@ def test_empty_runs_do_not_count_before_the_hall_is_finished(env, clock):
 
 def test_three_days_without_progress_is_told_once(env, clock):
     expanded(env)
-    stuck = {"icons": 2, "views": 23, "clear_skipped": 2}
+    stuck = {"icons": 2, "views": 23, "clear_lost": 2}
     events = []
     for _ in range(30):
         events += record(env, DEVELOP, **stuck)
