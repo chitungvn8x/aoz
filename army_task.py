@@ -41,6 +41,7 @@ class ArmyConfig:
     use_resources: bool = False
     target_level: int = 1  # 1..4
     troop_slot: int = 1    # 1..2
+    auto_level_4: bool = False   # each building trains Lv.4 once its Lv.4 tab is open (building Lv.10)
     collect_only: bool = False
     stop_when_full: bool = True   # no recruiting while troops_full
     troops_full: bool = False     # set by the engine: troop_check found enough troops for every fleet
@@ -52,6 +53,7 @@ class ArmyConfig:
             use_resources=bool(d.get("use_resources", False)),
             target_level=int(d.get("target_level", 1)),
             troop_slot=int(d.get("troop_slot", 1)),
+            auto_level_4=_as_bool(d.get("auto_level_4", False)),
             collect_only=bool(d.get("collect_only", False)),
             stop_when_full=_as_bool(d.get("stop_when_full", True)),
             troops_full=_as_bool(d.get("troops_full", False)),
@@ -212,6 +214,27 @@ COLLECT_MATCH_THRESHOLDS: Dict[str, float] = {
 COLLECT_PHONE_MATCH_THRESHOLDS: Dict[str, float] = {
     slot_id: COLLECT_PHONE_MATCH_THRESHOLD for slot_id in COLLECT_SLOT_IDS
 }
+
+
+_TAB_LOCK = None
+
+
+def open_troop_level(img) -> Optional[int]:
+    """Highest troop level (1-4) this building can train, from the padlocks on the level tabs; None when unreadable.
+
+    The padlock of level n hangs left of its tab: 235 px for Lv.3, 322 px for Lv.4 on a 400 px wide frame.
+    """
+    global _TAB_LOCK
+    if _TAB_LOCK is None:
+        _TAB_LOCK = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns", "Army", "tab_lock.png"))
+    if img is None or _TAB_LOCK is None or img.ndim != 3 or img.shape[1] != 400:
+        return None
+    th, tw = _TAB_LOCK.shape[:2]
+    for level, x in ((2, 148), (3, 234), (4, 321)):
+        strip = img[0:62, x - 6:x + tw + 6]
+        if strip.shape[0] >= th and cv2.matchTemplate(strip, _TAB_LOCK, cv2.TM_CCOEFF_NORMED).max() >= .75:
+            return level - 1
+    return 4
 
 
 def collect_match_threshold(slot_id: str, screenshot, adapter=None) -> float:
@@ -628,6 +651,8 @@ class ArmyTask:
         self.collected_count = 0
         self.troop_ledger = None      # troop_check.TroopLedger, set by the adapter
         self.check_troops = None      # goes to the garage and updates the ledger
+        self._level_4_too_dear = False
+        self._chosen_level: Optional[int] = None
         self.resource_terminated = False
         self.training_slots: List[Dict[str, Any]] = []
         self._facility_context: Optional[str] = None  # "barracks" | "mech"
@@ -1266,6 +1291,13 @@ class ArmyTask:
             time.sleep(0.5)
         return False
 
+    def _level_for(self, wanted: int, screenshot) -> int:
+        """Level to train in the open building: never a locked one, and Lv.4 as soon as it is open when asked for."""
+        limit = open_troop_level(screenshot)
+        if limit is None or wanted > 4:
+            return wanted
+        return 4 if limit == 4 and _as_bool(self.config.auto_level_4) and not self._level_4_too_dear else min(wanted, limit)
+
     def _select_level(self, target_level: int, screenshot=None) -> Tuple[bool, Optional[str]]:
         """
         Level reset protocol: click Level2 tab anchor first, re-detect, then click target level tab.
@@ -1286,6 +1318,7 @@ class ArmyTask:
         if not self._is_present("frame_level_tab_strip", ss2):
             return False, ArmyErrorCode.ERR_STRIP_NOT_DETECTED.value
         # click target level offset
+        target_level = self._chosen_level = self._level_for(target_level, ss2)
         target_offset = LEVEL_STRIP_OFFSETS[target_level]
         ok2 = self._click_strip_offset("frame_level_tab_strip", target_offset, ss2)
         if not ok2:
@@ -1452,6 +1485,7 @@ class ArmyTask:
             return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
 
         recruited = 0
+        wanted = lvl
         while True:
             if self._check_cancel():
                 break
@@ -1471,7 +1505,9 @@ class ArmyTask:
                 return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
 
             # Level reset + target selection
-            ok, err = self._select_level(lvl)
+            self._level_4_too_dear, self._chosen_level = False, None
+            ok, err = self._select_level(wanted)
+            lvl = self._chosen_level or wanted
             if not ok:
                 # ESC recovery to menu
                 self._press_esc()
@@ -1493,6 +1529,17 @@ class ArmyTask:
 
             # Resource popup branch
             action, err_code = self._handle_resource_popup()
+            if action == "terminated" and lvl > wanted:
+                # Not enough for Lv.4: train the level the user chose instead of leaving the building empty.
+                self.resource_terminated, self._level_4_too_dear, self._chosen_level = False, True, None
+                time.sleep(0.5)
+                ok, err = self._select_level(wanted)
+                lvl = self._chosen_level or wanted
+                if not ok or not self._select_troop_type(lvl, slot)[0] or not self._click_recruit():
+                    self._press_esc()
+                    self._recover_to_main_city_best_effort()
+                    return self._build_result(False, ArmyResultType.FAILED.value, error_code=err or ArmyErrorCode.ERR_UNKNOWN_STATE.value)
+                action, err_code = self._handle_resource_popup()
             if action == "fail_closed":
                 self._press_esc()
                 self._recover_to_main_city_best_effort()
@@ -1747,4 +1794,5 @@ class ArmyTask:
             "target_level": {"type": "integer", "default": 1, "minimum": 1, "maximum": 6, "enum": [1, 2, 3, 4, 5, 6], "description": ""},
             "troop_slot": {"type": "integer", "default": 1, "minimum": 1, "maximum": 2, "enum": [1, 2], "description": ""},
             "use_resources": {"type": "boolean", "default": False, "description": ""},
+            "auto_level_4": {"type": "boolean", "default": False, "description": ""},
         }

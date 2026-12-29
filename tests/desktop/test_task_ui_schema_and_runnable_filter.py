@@ -166,6 +166,7 @@ class TestTaskUiSchemaFiltering:
             "target_level",
             "use_resources",
             "troop_slot",
+            "auto_level_4",
             "stop_when_full",
         }
         assert set(schema.keys()) == expected_keys

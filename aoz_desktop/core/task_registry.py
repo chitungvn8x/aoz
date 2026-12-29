@@ -798,6 +798,7 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
     "army_task": [
         "target_level",
         "troop_slot",
+        "auto_level_4",
         "use_resources",
         "stop_when_full",
     ],
@@ -1115,6 +1116,12 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "type": "boolean",
             "default": False,
             "description": "",
+        },
+        "auto_level_4": {
+            "title": "Tự lên lính cấp 4 khi nhà lính đã mở",
+            "type": "boolean",
+            "default": False,
+            "description": "Doanh trại hay Xưởng cơ giới nào đã mở lính cấp 4 (nhà Lv.10) thì tuyển cấp 4, nhà chưa mở vẫn tuyển cấp đã chọn. Thiếu tài nguyên cho cấp 4 thì tuyển cấp đã chọn.",
         },
         "stop_when_full": {
             "title": "Dừng tuyển khi đủ quân cho các xe",
@@ -2293,6 +2300,7 @@ TASK_AUTHORITATIVE_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "target_level": 1,
         "use_resources": False,
         "troop_slot": 1,
+        "auto_level_4": False,
         "stop_when_full": True,
     },
     "daily_login_task": {

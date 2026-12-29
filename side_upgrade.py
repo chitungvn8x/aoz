@@ -327,6 +327,7 @@ def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sl
         config.target_building = kind
         config.use_resources = False                     # khong bao gio mo ruong cho viec phu
         config.search_other_zones = False
+        config.lowest_first = False                      # SideTask tu tim ban thap nhat
         config.max_scan_passes = 0                       # tai khoan chua co loai do thi thoi, khong keo ban do di tim
         task = SideTask(adapter, config, entry_recovery=recovery, sleep_fn=sleep_fn)
         task.need, task.pick, task.deadline, task.note = need, pick, deadline, note

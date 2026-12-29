@@ -147,7 +147,7 @@ def test_capped_building_is_not_upgraded_as_a_dependency():
 
 def run_over(monkeypatch, target, answers, depth=0):
     """run() with one tap answer per copy found in the first zone."""
-    task = make(target, np.zeros((844, 400, 3), np.uint8))
+    task = make(target, np.zeros((844, 400, 3), np.uint8), lowest_first=False)
     answers, tapped, pressed = list(answers), [], []
     monkeypatch.setattr(task, "_normalize_entry_state", lambda: (True, None, task.screen))
     monkeypatch.setattr(task, "_detect_queue_status", lambda *a, **k: ("IDLE", None, {}))

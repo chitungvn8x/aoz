@@ -26,7 +26,7 @@ import logging
 from enum import Enum
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import NamedTuple, Any, Callable, Dict, List, Optional, Set, Tuple
 
 import cv2
 import numpy as np
@@ -396,11 +396,22 @@ class BuildingUpgradeConfig:
     main_hall_max_level: int = 20
     workshop_max_level: int = 10
     camp_max_level: int = 10
+    # Several copies of one type (mines, barracks...): look at all of them, then upgrade the lowest. None = auto.
+    lowest_first: Optional[bool] = None
     # Obey the limits above. None = auto (on for PhoneFarmAdapter, whose panels can be read).
     enforce_level_limits: Optional[bool] = None
 
 
 BUILD_DONE_BUFFER_S = 60.0
+SURVEY_BUDGET_S = 300.0                  # after this the lowest copy seen so far is taken
+
+
+class Copy(NamedTuple):
+    """One copy of a building type; sorts by level."""
+    level: int
+    zone: str
+    x: float
+    y: float
 
 
 @dataclass
@@ -1548,6 +1559,8 @@ class BuildingUpgradeTask:
         self._level_limits = level_limits(self.config) if (
             self.config.enforce_level_limits if self.config.enforce_level_limits is not None else self._phone_checks
         ) else {}
+        self._lowest_first = self._phone_checks and self.config.lowest_first is not False
+        self._pick: Optional[Copy] = None                # lowest copy found by the survey of this run
         self._limit_note: Optional[str] = None           # what the last level check said, for the user
         self.scanner = CityScanner(
             adapter=self.adapter,
@@ -2502,6 +2515,12 @@ class BuildingUpgradeTask:
             debug_info["reason"] = "NULL_SCREEN"
             return "UNKNOWN", None, debug_info
 
+        count = self._team_count(screen)
+        if count is not None:
+            (busy, total), spot = count
+            debug_info["reason"] = f"COUNT_{busy}/{total}"
+            return ("IDLE" if busy < total else "BUSY"), spot, debug_info
+
         tmpl_idle = self.store.get_template("building_queue_idle")
         tmpl_busy = self.store.get_template("building_queue_busy")
         if tmpl_idle is None or tmpl_busy is None:
@@ -2628,6 +2647,16 @@ class BuildingUpgradeTask:
 
         debug_info["reason"] = "LOW_CONFIDENCE"
         return "UNKNOWN", None, debug_info
+
+    def _team_count(self, screen: np.ndarray) -> Optional[Tuple[Tuple[int, int], Tuple[float, float, float]]]:
+        """((busy, total), place) of the construction teams; "1/2" still has a free team. None when not surely read."""
+        if not self._phone_checks:
+            return None
+        from city_expansion_task import find_build_team_icon, read_team_count
+        h, w = screen.shape[:2]
+        icon = find_build_team_icon(screen, .66) if w == 400 else None
+        count = read_team_count(screen, icon)
+        return (count, (icon[0] / w, icon[1] / h, 1.0)) if count else None
 
     # -- Construction time (wake time of the auto schedule) ---------------------
 
@@ -3171,7 +3200,7 @@ class BuildingUpgradeTask:
                 # Queue is 1/1 busy -> Safe Stop
                 self._result = BuildingUpgradeResult.QUEUE_BUSY
                 self._error_code = "ERR_QUEUE_BUSY"
-                self._report_progress("QUEUE_CHECK", "Construction queue is 1/1 busy. Safe stopping.")
+                self._report_progress("QUEUE_CHECK", "All construction teams are busy. Safe stopping.")
                 self._read_team_panel_time()
                 return self._finalize_run()
             elif q_status == "UNKNOWN":
@@ -3182,7 +3211,7 @@ class BuildingUpgradeTask:
                 self._report_progress("QUEUE_CHECK", self._error)
                 return self._finalize_run()
             else:
-                self._report_progress("QUEUE_CHECK", "Construction queue is 0/1 idle. Proceeding.")
+                self._report_progress("QUEUE_CHECK", "A construction team is free. Proceeding.")
 
             # 3. Target Building Navigation & Candidate Selection
             self._set_state(BuildingUpgradeState.CITY_SCANNING)
@@ -3190,6 +3219,23 @@ class BuildingUpgradeTask:
             target_zones = self.navigator.get_zones_for_building(target_key)
             if self._search_other_zones and target_zones:
                 target_zones = target_zones + self.navigator.get_other_zones(target_key)
+            self._pick = None
+            if self._lowest_first and target_zones and target_key not in UNIQUE_BUILDING_KEYS:
+                survey = self._survey_copies(cancel_token)
+                if self._check_cancellation(cancel_token):
+                    self._result = BuildingUpgradeResult.CANCELLED
+                    return self._finalize_run()
+                if not survey.fit and survey._result in NOTHING_TO_UPGRADE:
+                    self._result = survey._result       # every copy was opened: do not open them all again
+                    self._error, self._error_code, self._limit_note = survey._error, survey._error_code, survey._limit_note
+                    return self._finalize_run()
+                if survey.fit:
+                    self._pick = min(survey.fit)
+                    self._report_progress("CITY_SCANNING", f"{len(survey.fit)} copies can be upgraded; lowest is Lv.{self._pick.level}.")
+                    target_zones = [self._pick.zone] + [z for z in target_zones if z != self._pick.zone]
+                self._mark_zone00_verified(False, "UNKNOWN_ZONE")       # the survey left the camera anywhere
+                self.navigator.current_zone_id = "UNKNOWN_ZONE"
+                self._set_state(BuildingUpgradeState.CITY_SCANNING)
             tried: List[Tuple[str, np.ndarray, float, float]] = []      # (zone, frame, x, y) of every candidate tapped
             self._report_progress("CITY_SCANNING", f"Navigating zones for target building: {target_key} (zones: {target_zones})...")
 
@@ -3248,6 +3294,9 @@ class BuildingUpgradeTask:
                             return self._finalize_run()
 
                         candidates = self.scanner.scan_current_view(screen_zone, zone_id=zid)
+                        if self._pick is not None and zid == self._pick.zone:
+                            pick = self._pick
+                            candidates = sorted(candidates, key=lambda c: np.hypot(c.norm_x - pick.x, c.norm_y - pick.y))
                         tapped_here = False
                         for cand in candidates:
                             cand.zone_id = zid
@@ -4512,6 +4561,17 @@ class BuildingUpgradeTask:
         self._error = "Dependency panel verified; waiting for user upgrade approval"
         return BuildingUpgradeResult.DEPENDENCY_APPROVAL_REQUIRED
 
+    def _survey_copies(self, cancel_token=None) -> "CopySurvey":
+        """Open the panel of every copy without pressing anything; ``fit`` lists those that can be upgraded."""
+        import dataclasses
+        self._report_progress("CITY_SCANNING", "Looking for the lowest copy first...")
+        survey = CopySurvey(self.adapter, dataclasses.replace(self.config, lowest_first=False),
+                            entry_recovery=self.entry_recovery, sleep_fn=self.sleep_fn, on_progress=self.on_progress)
+        survey.parent, survey.token = self, cancel_token
+        survey._capture_screen = self._capture_screen if "_capture_screen" in self.__dict__ else survey._capture_screen
+        survey.run()
+        return survey
+
     def _level_hold(self, screen: Optional[np.ndarray], expected: Optional[str]) -> Optional[BuildingUpgradeResult]:
         """None when the building on the open panel may be upgraded; otherwise why it may not.
 
@@ -4646,6 +4706,8 @@ class BuildingUpgradeTask:
                 self._press_esc()
                 return BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
 
+            if self.LOOK_ONLY:
+                return BuildingUpgradeResult.SUCCESS     # could be upgraded after its prerequisite
             # Click forward button to jump to prerequisite building
             current_depth += 1
             self._dependency_depth = current_depth
@@ -4672,6 +4734,8 @@ class BuildingUpgradeTask:
         self._press_esc()
         self.last_error_code = BuildingUpgradeErrorCode.ERR_DEPENDENCY_DEPTH.value
         return BuildingUpgradeResult.MAX_DEPENDENCY_DEPTH_EXCEEDED
+
+    LOOK_ONLY = False
 
     def _upgrade_single_building(self, target_key: str) -> BuildingUpgradeResult:
         """Initialize canonical dependency provenance for a single selected building."""
@@ -4863,3 +4927,50 @@ class BuildingUpgradeTask:
         )
 
         return self._result
+
+
+# Results after which the survey has already said everything there is to say.
+NOTHING_TO_UPGRADE = LEVEL_HOLD_RESULTS | {BuildingUpgradeResult.BLOCKED_BY_CITY_HALL}
+
+
+class CopySurvey(BuildingUpgradeTask):
+    """Opens the panel of every copy of the target, notes the level of those that can be upgraded, presses nothing."""
+
+    LOOK_ONLY = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fit: List[Copy] = []
+        self.parent: Optional[BuildingUpgradeTask] = None
+        self.token = None
+        self._here: Tuple[str, float, float] = ("", 0.0, 0.0)
+        self._deadline = time.time() + SURVEY_BUDGET_S
+        # Mines come at Lv.5 for free, so a copy at that level cannot be beaten: stop looking.
+        from side_upgrade import MINE_FLOOR, MINES
+        target = BUILDING_KEY_ALIASES.get(self.config.target_building, self.config.target_building)
+        self._floor = MINE_FLOOR if target in MINES else 1
+
+    def _check_cancellation(self, cancel_token=None) -> bool:
+        if self.parent is not None and self.parent._check_cancellation(self.token):
+            return True
+        if self.fit and (time.time() > self._deadline or min(self.fit).level <= self._floor):
+            return True
+        return super()._check_cancellation(cancel_token)
+
+    def _evaluate_candidate(self, cand, zone_id=None, cancel_token=None):
+        if self._check_cancellation(cancel_token):
+            return False, BuildingUpgradeResult.CANCELLED
+        self._here = (zone_id or "", cand.norm_x, cand.norm_y)
+        return super()._evaluate_candidate(cand, zone_id=zone_id, cancel_token=cancel_token)
+
+    def _resolve_dependencies(self, cancel_token=None, target_key=None) -> BuildingUpgradeResult:
+        result = super()._resolve_dependencies(cancel_token, target_key)
+        if result is BuildingUpgradeResult.SUCCESS:
+            level = read_panel_level(self._capture_screen())
+            self.fit.append(Copy(level if level is not None else GAME_MAX_LEVEL + 1, *self._here))
+            self._report_progress("CITY_SCANNING", f"This copy is Lv.{level if level is not None else '?'}.")
+            return BuildingUpgradeResult.BLOCKED_BY_CITY_HALL        # closes the panel and goes on to the next copy
+        return result
+
+    def _handle_resource_guard(self) -> BuildingUpgradeResult:       # never reached; must never press
+        return BuildingUpgradeResult.CANCELLED

@@ -224,7 +224,8 @@ class City:
 
 def expansion(monkeypatch, found=None, idle=True, **cfg):
     asked = []
-    monkeypatch.setattr(ce, "build_team_is_idle", lambda img, icon: idle)
+    for name in ("build_team_is_idle", "build_team_is_free"):
+        monkeypatch.setattr(ce, name, lambda img, icon: idle)
     monkeypatch.setattr(su, "run_side_job", lambda *a, **k: asked.append((a[4], a[5])) or found or su.SideResult())
     monkeypatch.setattr(ce.CityExpansionTask, "_peek_hall_level", lambda self: None)
     game = City()

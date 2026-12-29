@@ -103,6 +103,7 @@ FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     # (Label, Help text)
     "use_resources": ("Sử dụng túi tài nguyên", "Tự động sử dụng rương/túi tài nguyên khi thiếu nguyên liệu (tuyệt đối không dùng vàng)"),
     "stop_when_full": ("Dừng tuyển khi đủ quân cho các xe", "Bot vào Xưởng xe đọc tổng quân số, số xe và sức chứa một xe. Tổng quân đủ đầy mọi xe thì chỉ thu lính đã huấn luyện xong, không tuyển thêm. Chưa đủ thì xem lại sau mỗi lần thu lính; đủ rồi thì xem lại sau 7 ngày hoặc khi Xưởng xe lên cấp."),
+    "auto_level_4": ("Tự lên lính cấp 4 khi nhà lính đã mở", "Doanh trại hay Xưởng cơ giới nào đã mở lính cấp 4 (nhà Lv.10) thì tuyển cấp 4, nhà chưa mở vẫn tuyển cấp đã chọn. Thiếu tài nguyên cho cấp 4 thì tuyển cấp đã chọn."),
     "target_level": ("Cấp độ quân huấn luyện", ""),
     "troop_slot": ("Loại quân huấn luyện", ""),
     "barracks_1": ("Doanh trại dũng sĩ 1", "Huấn luyện tại Doanh trại dũng sĩ 1"),

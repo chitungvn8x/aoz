@@ -201,6 +201,42 @@ def build_team_is_idle(img: np.ndarray, icon: Optional[Tuple[int, int]]) -> bool
     return float(cv2.matchTemplate(area, tpl, cv2.TM_CCOEFF_NORMED).max()) >= .80
 
 
+_TEAM_DIGITS: Dict[str, Dict[int, np.ndarray]] = {}
+
+
+def read_team_count(img: np.ndarray, icon: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
+    """(so doi dang xay, tong so doi) duoi bieu tuong bua: 0/1, 1/1, 0/2, 1/2, 2/2. None khi doc khong chac.
+
+    Do tren 114 anh that: chu so dung >= .50 va hon chu so khac it nhat .16; duoi .60 thi thoi, coi nhu khong doc duoc.
+    """
+    if icon is None:
+        return None
+    if not _TEAM_DIGITS:
+        for side, digits in (("busy", (0, 1, 2)), ("total", (1, 2))):
+            _TEAM_DIGITS[side] = {d: cv2.imread(os.path.join(_HERE, "patterns", "CityExpansion", f"team_{side}_{d}.png"),
+                                                cv2.IMREAD_GRAYSCALE) for d in digits}
+    x, y = icon
+    found = []
+    for side, x0 in (("busy", x - 9), ("total", x + 2)):
+        area = img[y + 18:y + 35, max(0, x0 - 2):x0 + 11].min(axis=2)     # chu trang, nen co mau thi toi di
+        marks = []
+        for digit, tpl in _TEAM_DIGITS[side].items():
+            if tpl is None or area.shape[0] < tpl.shape[0] or area.shape[1] < tpl.shape[1]:
+                return None
+            marks.append((float(cv2.matchTemplate(area, tpl, cv2.TM_CCOEFF_NORMED).max()), digit))
+        marks.sort(reverse=True)
+        if marks[0][0] < .60 or marks[0][0] - marks[1][0] < .12:
+            return None
+        found.append(marks[0][1])
+    return (found[0], found[1]) if found[0] <= found[1] else None
+
+
+def build_team_is_free(img: np.ndarray, icon: Optional[Tuple[int, int]]) -> bool:
+    """Con doi xay nao ranh khong: 0/1, 0/2 va ca 1/2 (hai doi, mot doi dang xay)."""
+    count = read_team_count(img, icon)
+    return count[0] < count[1] if count else build_team_is_idle(img, icon)
+
+
 def _lit(img: np.ndarray, region: Tuple[float, float, float, float]) -> bool:
     """Vung nay co chu trang sang (khong bi bang khac lam toi)."""
     h, w = img.shape[:2]
@@ -1406,7 +1442,7 @@ class CityExpansionTask:
         budget = min(600.0, self._started + self.config.max_runtime_s - now - 60)
         skip = "khong ro cong trinh chinh thieu tai nguyen gi" if not short else "sap het gio cua task" if budget < 60 \
             else f"moi tim khap cach day khong lau, con {int(self._side_wait - now) // 60} phut" if now < self._side_wait \
-            else "doi xay khong ranh" if not build_team_is_idle(img, find_build_team_icon(img, .66)) else None
+            else "doi xay khong ranh" if not build_team_is_free(img, find_build_team_icon(img, .66)) else None
         if skip:
             self._log("SIDE", f"Khong tim viec phu: {skip}")
             return
