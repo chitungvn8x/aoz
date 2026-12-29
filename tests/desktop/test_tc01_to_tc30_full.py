@@ -158,6 +158,7 @@ def test_tc09_tc10_account_inheritance_and_own_script(env):
 def test_tc11_tc12_account_script_toggle_and_reenable(env):
     """TC11 & TC12: Tắt Script tại Account 1 (Profile & Account 2 giữ nguyên), bật lại giữ Task state."""
     env["pb"].assignProfileScript(env["p1"].id, env["sa"].id)
+    env["pb"].setProfileScriptToggle(env["p1"].id, env["sa"].id, True)
     # TC11: Tắt A tại A1
     env["pb"].setAccountScriptToggle(env["a1"].id, env["sa"].id, False)
     eff_a1 = json.loads(env["pb"].getAccountEffectiveScripts(env["p1"].id, env["a1"].id))

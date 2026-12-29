@@ -104,10 +104,10 @@ def test_account_customization_queue_rendering_and_layout():
 
 
 # ==============================================================================
-# UI-03: Auto Schedule mặc định OFF khi gán Script lần đầu
+# UI-03: Script mới gán vào Profile thì tắt cả lịch; gán cho tài khoản thì bật luôn lịch (29/12/2026)
 # ==============================================================================
 def test_initial_assignment_auto_schedule_defaults_to_false(customization_env):
-    """Verify UI-03: Newly assigned script has auto_schedule_enabled = False (OFF) for Profile and Account."""
+    """Verify UI-03: A new script is off on the Profile, schedule too; giving it to one account opens both at once."""
     pb: ProfileBridge = customization_env["profile_bridge"]
     ps: ProfileService = customization_env["profile_service"]
     ss: ScriptService = customization_env["script_service"]
@@ -127,6 +127,7 @@ def test_initial_assignment_auto_schedule_defaults_to_false(customization_env):
     assert prof_ovr.auto_schedule_enabled is False, (
         "UI-03 violation: ProfileScriptOverride.auto_schedule_enabled must default to False on first assignment"
     )
+    assert prof_ovr.enabled is False
 
     # Verify effective schedule resolution reflects auto_schedule_enabled = False
     eff_prof = ss.resolve_effective_schedule(profile_id=p.id, script_id=s_once.id)
@@ -140,17 +141,12 @@ def test_initial_assignment_auto_schedule_defaults_to_false(customization_env):
     # Check stored override in storage
     acc_ovr = ps.storage.get_override(acc.id, s_gather.id)
     assert acc_ovr is not None
-    assert acc_ovr.auto_schedule_enabled is False, (
-        "UI-03 violation: AccountScriptOverride.auto_schedule_enabled must default to False on first assignment"
-    )
+    assert acc_ovr.auto_schedule_enabled is True
 
-    # Verify effective schedule resolution reflects auto_schedule_enabled = False
     eff_acc = ss.resolve_effective_schedule(profile_id=p.id, account_id=acc.id, script_id=s_gather.id)
-    assert eff_acc["auto_schedule_enabled"] is False
+    assert eff_acc["auto_schedule_enabled"] is True
 
-    # 3. Existing override already set to True MUST NOT be overwritten on subsequent toggle/call
-    acc_ovr.auto_schedule_enabled = True
-    ps.storage.save_override(acc_ovr)
+    # 3. Assigning it again changes nothing
 
     # Re-call assignAccountScript on existing override
     pb.assignAccountScript(acc.id, s_gather.id)

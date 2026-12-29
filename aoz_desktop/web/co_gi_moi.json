@@ -1,0 +1,28 @@
+[
+  {
+    "date": "29/12/2026",
+    "items": [
+      "Mỗi máy chỉ còn một nút: Chạy ngay, chạy được thì đổi thành Dừng và ngược lại. Chạy một farm không chờ đến lượt nằm trong menu ba chấm.",
+      "Bấm vào từng loại tài nguyên ở hàng tổng để xếp mọi farm từ nhiều đến ít.",
+      "Mỗi farm có hình màn hình riêng và tọa độ thành phố. Bấm vào tọa độ để nhập hoặc sửa.",
+      "Danh sách máy ở Hồ sơ & Thiết bị có địa chỉ IP, cổng ADB và proxy của điện thoại.",
+      "Kịch bản mới thêm vào máy ở trạng thái tắt. Bật kịch bản ở máy hoặc ở một tài khoản thì lịch tự động bật theo, tắt thì tắt theo.",
+      "Tổng quan có ba kiểu xem: Chi tiết (bốn cột, đồng hồ to), Dạng ô và Dạng dòng. Tài khoản nằm trong danh sách thả xuống, kiểu nào cũng có tài nguyên.",
+      "Hồ sơ & Thiết bị chỉ còn phần cài đặt: thông tin máy, kịch bản mặc định và danh sách tài khoản.",
+      "Nhật ký hệ thống viết bằng lời dễ hiểu. Bấm vào dòng lỗi để xem ảnh màn hình lúc đó; Xuất file ZIP lưu nhật ký kỹ thuật.",
+      "Giao diện sáng và tối làm mới, bóng và dịu mắt hơn.",
+      "Bảng giám sát làm mới nhẹ hơn, đỡ khựng khi nhiều máy cùng chạy.",
+      "Tự lên lính cấp 4 khi nhà lính đã mở (bật trong công việc Lính).",
+      "Có hai đội xây thì đội rảnh vẫn được dùng, không chờ cả hai cùng xong.",
+      "Nâng công trình: chọn bản có cấp thấp nhất trước."
+    ]
+  },
+  {
+    "date": "28/12/2026",
+    "items": [
+      "Thêm việc hằng ngày: sĩ quan, nghiên cứu, xu Z, quà liên minh.",
+      "Xem màn hình trực tiếp và điều khiển tay ngay trong ứng dụng.",
+      "Khám phá phế tích, chợ đen, thăng chức binh sĩ và quái vật tinh anh chạy ổn định hơn."
+    ]
+  }
+]

@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AOZ Automation Desktop Pro</title>
   <link rel="stylesheet" href="styles/app.css">
+  <link rel="stylesheet" href="styles/light.css">
+  <link rel="stylesheet" href="styles/wall.css">
   <style>
     .resource-status { border-radius: 5px; padding: 3px 7px; font-size: 11px; background: #48515d; color: #fff; }
     .resource-status.fresh { background: #237a4c; }
@@ -23,13 +25,13 @@
   <!-- SIDEBAR (100% V4 STRUCTURE & PURE VIETNAMESE)                            -->
   <!-- ════════════════════════════════════════════════════════════════════════ -->
   <aside id="sidebar">
-    <div class="brand-header">
-      <div class="brand-logo">A</div>
-      <div>
-        <div class="brand-title">AOZ Automation</div>
-        <div class="brand-sub">Desktop Pro v2.0</div>
-      </div>
-    </div>
+    <button type="button" class="brand-header" onclick="AOZApp.showNews()" data-tip="Có gì mới trong bản này">
+      <span class="brand-logo">A</span>
+      <span>
+        <span class="brand-title">AOZ Automation</span>
+        <span class="brand-sub" id="app-version">v2.0</span>
+      </span>
+    </button>
 
     <nav class="nav-menu">
       <div class="nav-label">Vận hành chính</div>
@@ -58,10 +60,8 @@
     </nav>
 
     <div class="sidebar-footer">
-      <div class="daemon-indicator">
-        <div><span class="status-dot green"></span>Runtime Core</div>
-        <span style="font-family: var(--font-mono); color: var(--color-success); font-weight: 600;">ONLINE</span>
-      </div>
+      <div class="wseg" id="theme-switch" role="group" aria-label="Màu giao diện"></div>
+      <div class="daemon-indicator" id="core-lamp"><span><span class="status-dot amber"></span>Runtime Core</span><b>ĐANG NỐI</b></div>
     </div>
   </aside>
 
@@ -73,9 +73,22 @@
     <header id="topbar">
       <div class="view-title-group">
         <h1 id="topbar-title">Tổng quan vận hành</h1>
-        <p id="topbar-desc">Kiểm soát trạng thái thời gian thực và lịch trình hàng đợi tự động hóa</p>
+        <p id="topbar-desc" hidden>Kiểm soát trạng thái thời gian thực và lịch trình hàng đợi tự động hóa</p>
       </div>
 
+      <div class="wtools" id="profile-tools" hidden>
+        <label class="wfind"><svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <input id="wall-search" placeholder="Tìm máy, thành phố, dòng máy…" aria-label="Tìm máy" oninput="AOZApp.renderProfilesList()"></label>
+        <button class="btn btn-secondary btn-icon" data-tip="Làm mới trạng thái thiết bị" aria-label="Làm mới trạng thái thiết bị" onclick="AOZApp.refreshAllDeviceStatus();">↻</button>
+        <button class="btn btn-secondary" data-tip="Kết nối điện thoại qua wifi, không cần cáp" onclick="AOZApp.openWifiModal();">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12.5a10 10 0 0 1 14 0"></path><path d="M8.5 16a5 5 0 0 1 7 0"></path><path d="M1.5 9a15 15 0 0 1 21 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
+          <span>Kết nối Wifi</span>
+        </button>
+        <button class="btn btn-primary" onclick="AOZApp.openScanDevicesModal();">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16"></path></svg>
+          <span>Quét thiết bị mới</span>
+        </button>
+      </div>
       <div class="topbar-actions" id="global-execution-controls">
         <button class="btn btn-primary" id="btn-run-all" onclick="triggerRunAll()" disabled>
           <svg class="icon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
@@ -96,86 +109,66 @@
     <!-- VIEW 1: GIÁM SÁT FARM (REAL-TIME FARM MONITORING DASHBOARD)       -->
     <!-- ────────────────────────────────────────────────────────────────── -->
     <div id="view-dashboard" class="view-content active">
-      <!-- V6 Top 5 Metric Cards (4 Device KPIs + 1 Total Resources) -->
-      <div class="metrics" id="metrics">
-        <div class="metric" id="card-total-devices" onclick="AOZApp.setStatFilter('ALL')" style="cursor:pointer;">
-          <div class="label">Tổng Profile</div>
-          <div class="number" id="dash-stat-total-devices">0</div>
-          <div class="hint">Profile đã cấu hình</div>
-        </div>
-        <div class="metric" id="card-online-devices" onclick="AOZApp.setStatFilter('ONLINE')" style="cursor:pointer;">
-          <div class="label">Thiết bị đang kết nối</div>
-          <div class="number green" id="dash-stat-online-devices">0</div>
-          <div class="hint">Đang kết nối</div>
-        </div>
-        <div class="metric" id="card-running-devices" onclick="AOZApp.setStatFilter('RUNNING')" style="cursor:pointer;">
-          <div class="label">Profile đang thực thi Script</div>
-          <div class="number blue" id="dash-stat-running-devices">0</div>
-          <div class="hint">Đang thực thi Script</div>
-        </div>
-        <div class="metric" id="card-attention-devices" onclick="AOZApp.setStatFilter('OFFLINE')" style="cursor:pointer;">
-          <div class="label">Thiết bị offline</div>
-          <div class="number red" id="dash-stat-error-devices">0</div>
-          <div class="hint">Mất kết nối</div>
-        </div>
-        <!-- Total Resources Card with aligned Farm metric and resources on the right -->
-        <div class="totalres" id="dash-totalres-card" onclick="AOZApp.setStatFilter('ALL')" style="cursor:pointer;">
-          <div class="totalsplit">
-            <div class="farmcount">
-              <div class="label">Tổng Farm</div>
-              <div class="number" id="dash-total-farms">0</div>
-              <div class="hint">Tài khoản Farm</div>
-            </div>
-            <div class="ressection">
-              <div class="totalhead"><strong>Tổng tài nguyên</strong></div>
-              <div class="resgroups">
-                <div class="totalgroup">
-                  <div class="totalitem" style="--c:#eccc79"><span class="totalname"><i class="mark" style="--c:#eccc79"></i>Lương thực</span><b id="dash-res-food">—</b></div>
-                  <div class="totalitem" style="--c:#c5ccd8"><span class="totalname"><i class="mark" style="--c:#c5ccd8"></i>Thép</span><b id="dash-res-steel">—</b></div>
-                </div>
-                <div class="totalgroup">
-                  <div class="totalitem" style="--c:#8dc7ff"><span class="totalname"><i class="mark" style="--c:#8dc7ff"></i>Dầu</span><b id="dash-res-oil">—</b></div>
-                  <div class="totalitem" style="--c:#dfad7f"><span class="totalname"><i class="mark" style="--c:#dfad7f"></i>Khoáng sản</span><b id="dash-res-mineral">—</b></div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+      <!-- Statistics: one short row; every item filters or opens the list of cities -->
+      <div class="wc wkpi" id="metrics">
+        <button type="button" class="wk t-all" id="card-total-devices" onclick="AOZApp.setStatFilter('ALL')" data-tip="Xem tất cả máy, bỏ mọi bộ lọc">
+          <span data-ic="phone"></span><b class="wk-n" id="dash-stat-total-devices">0</b><span class="wk-l">Tổng máy</span>
+        </button>
+        <button type="button" class="wk t-ok" id="card-online-devices" onclick="AOZApp.setStatFilter('ONLINE')" data-tip="Chỉ xem máy đang kết nối">
+          <span data-ic="wifi"></span><b class="wk-n" id="dash-stat-online-devices">0</b><span class="wk-l">Online</span>
+        </button>
+        <button type="button" class="wk t-run" id="card-running-devices" onclick="AOZApp.setStatFilter('RUNNING')" data-tip="Chỉ xem máy đang chạy">
+          <span data-ic="activity"></span><b class="wk-n" id="dash-stat-running-devices">0</b><span class="wk-l">Đang chạy</span>
+        </button>
+        <button type="button" class="wk t-bad" id="card-attention-devices" onclick="AOZApp.setStatFilter('ERROR')" data-tip="Chỉ xem máy cần xử lý hoặc mất kết nối">
+          <span data-ic="alert"></span><b class="wk-n" id="dash-stat-error-devices">0</b><span class="wk-l">Lỗi</span>
+        </button>
+        <button type="button" class="wk" id="card-total-farms" data-act="farms" data-by="phone" data-tip="Xem và tìm mọi thành phố">
+          <span data-ic="city"></span><b class="wk-n" id="dash-total-farms">0</b><span class="wk-l">Tổng Farm</span>
+        </button>
+        <button type="button" class="wk wk-res" id="dash-totalres-card" data-act="farms" data-by="total" data-tip="Xếp mọi farm theo tổng tài nguyên">
+          <span class="wk-l">Tổng tài nguyên</span>
+          <span class="wr1" data-act="farms" data-by="food" data-tip="Lương thực: xếp farm từ nhiều đến ít"><span class="wri"><img src="images/res_food.png" alt="Lương thực"></span><b id="dash-res-food">—</b></span>
+          <span class="wr1" data-act="farms" data-by="oil" data-tip="Dầu: xếp farm từ nhiều đến ít"><span class="wri"><img src="images/res_oil.png" alt="Dầu"></span><b id="dash-res-oil">—</b></span>
+          <span class="wr1" data-act="farms" data-by="steel" data-tip="Thép: xếp farm từ nhiều đến ít"><span class="wri"><img src="images/res_steel.png" alt="Thép"></span><b id="dash-res-steel">—</b></span>
+          <span class="wr1" data-act="farms" data-by="mineral" data-tip="Khoáng sản: xếp farm từ nhiều đến ít"><span class="wri"><img src="images/res_mineral.png" alt="Khoáng sản"></span><b id="dash-res-mineral">—</b></span>
+        </button>
       </div>
 
-      <!-- V6 Section Header & Filter Toolbar -->
-      <div class="sectiontitle">
-        <div>
-          <h2>Danh sách Profile</h2>
-          <p>Mỗi Profile chỉ hiển thị Account đang chạy hoặc sắp đến lượt.</p>
-        </div>
-      </div>
-
-      <div class="filters">
+      <div class="wbar">
+        <h2>Danh sách máy</h2>
+        <div class="wchips" id="status-chips" role="group" aria-label="Lọc theo trạng thái"></div>
+        <span class="wmut" id="filterCount" hidden>0 / 0 Profile</span>
+        <label class="wfind wend"><svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <input id="dash-search-input" placeholder="Tìm máy, thành phố, lỗi…" aria-label="Tìm kiếm" oninput="AOZApp.applyDashboardFilters()"></label>
         <select id="dash-filter-device-type" class="select-field" aria-label="Loại thiết bị" onchange="AOZApp.applyDashboardFilters()">
           <option value="ALL">Mọi thiết bị</option>
-          <option value="PHONE">PHONE</option>
+          <option value="PHONE">Điện thoại</option>
           <option value="LDPLAYER">LDPlayer</option>
         </select>
-        <select id="dash-filter-bot-status" class="select-field" aria-label="Trạng thái" onchange="AOZApp.applyDashboardFilters()">
-          <option value="ALL">Mọi trạng thái</option>
-          <option value="running">Đang chạy</option>
-          <option value="waiting">Chờ lịch</option>
-          <option value="idle">Rảnh</option>
-          <option value="offline">Offline</option>
-        </select>
-        <select id="dash-filter-connection" data-native="true" style="display:none;" onchange="AOZApp.applyDashboardFilters()">
-          <option value="ALL">Tất cả kết nối</option>
-          <option value="ONLINE">Online</option>
-          <option value="OFFLINE">Offline</option>
-        </select>
-        <input id="dash-search-input" placeholder="Tìm Profile / Account / Script..." aria-label="Tìm kiếm" oninput="AOZApp.applyDashboardFilters()">
-        <span class="result" id="filterCount">0 / 0 Profile</span>
+        <!-- Set by the status chips and the statistic cards -->
+        <div style="display:none;" aria-hidden="true">
+          <select id="dash-filter-bot-status" class="select-field" onchange="AOZApp.applyDashboardFilters()">
+            <option value="ALL">Mọi trạng thái</option>
+            <option value="blocked">Cần xử lý</option>
+            <option value="error">Lỗi</option>
+            <option value="running">Đang chạy</option>
+            <option value="waiting">Chờ lượt</option>
+            <option value="idle">Rảnh</option>
+            <option value="offline">Offline</option>
+            <option value="locked">Đã khóa</option>
+          </select>
+          <select id="dash-filter-connection" data-native="true" onchange="AOZApp.applyDashboardFilters()">
+            <option value="ALL">Tất cả kết nối</option>
+            <option value="ONLINE">Online</option>
+            <option value="OFFLINE">Offline</option>
+          </select>
+        </div>
+        <div class="wseg" id="layout-switch" role="group" aria-label="Kiểu xem"></div>
       </div>
 
-      <!-- V6 Profile Operations Lanes -->
-      <div class="lanes" id="lanes">
-        <div class="empty" id="lanes-empty">Chưa có Profile điều khiển nào. Nhấn Quét thiết bị mới để bắt đầu.</div>
+      <div class="wlist goc" id="lanes">
+        <div class="wempty" id="lanes-empty">Chưa có Profile điều khiển nào. Nhấn Quét thiết bị mới để bắt đầu.</div>
       </div>
 
       <!-- Preserved Backward Compatibility Elements for Test Invariants -->
@@ -294,133 +287,68 @@
     <!-- VIEW 2: HỒ SƠ & THIẾT BỊ (PROFILES & PROFILE DEFAULT SCRIPTS)       -->
     <!-- ────────────────────────────────────────────────────────────────── -->
     <div id="view-profiles" class="view-content">
-      <div class="profiles-layout">
-        <!-- Left: Profile Selector (V4 Preserved) -->
-        <div class="master-list-panel">
-          <div class="master-list-toolbar">
-            <button class="btn btn-primary btn-sm" style="flex: 1;" onclick="AOZApp.openScanDevicesModal();">
-              <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-              <span>Quét thiết bị mới</span>
-            </button>
-            <button class="btn btn-secondary btn-sm" title="Kết nối điện thoại qua wifi, không cần cáp" onclick="AOZApp.openWifiModal();">
-              <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12.5a10 10 0 0 1 14 0"></path><path d="M8.5 16a5 5 0 0 1 7 0"></path><path d="M1.5 9a15 15 0 0 1 21 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
-              <span>Wifi</span>
-            </button>
-            <button class="btn btn-secondary btn-sm" title="Làm mới trạng thái thiết bị" onclick="AOZApp.refreshAllDeviceStatus();">↻</button>
-          </div>
-
-          <div style="padding: 8px 12px 4px; font-size: 10px; text-transform: uppercase; color: var(--text-muted); font-weight: 700;" id="profiles-count-label">
-            Danh sách Profile (0)
-          </div>
-
-          <div style="overflow-y: auto; flex: 1;" id="profiles-master-list">
-            <div id="profiles-master-empty" style="padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
-              Chưa có Profile điều khiển nào. Bấm 'Quét thiết bị mới' để thêm.
-            </div>
-          </div>
+      <div class="wprof">
+        <!-- Left: a short list of the few phones -->
+        <div class="wc wphones" id="profiles-master-list">
+          <div id="profiles-master-empty" class="wempty">Chưa có Profile điều khiển nào. Bấm 'Quét thiết bị mới' để thêm.</div>
         </div>
 
-        <!-- Right: Detail, Viewer, Clone & Profile Default Scripts -->
-        <div style="display: flex; flex-direction: column; gap: 16px; overflow-y: auto; max-height: calc(100vh - 120px); padding-right: 4px;">
-          <!-- Hardware specs header card (V4 Preserved) -->
-          <div class="card">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-              <div>
-                <div style="display: flex; align-items: center; gap: 10px;">
-                  <h2 style="font-size: 18px; font-weight: 700;" id="detail-profile-name">—</h2>
-                  <span class="badge badge-neutral" id="detail-profile-badge"><span class="status-dot"></span>Chưa kết nối</span>
-                  <span class="badge badge-neutral" id="detail-profile-type-badge">—</span>
-                </div>
-                <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;" id="detail-profile-id-desc">Chưa chọn Profile</p>
+        <!-- Right: how the chosen phone is set up. What it is doing belongs to the dashboard -->
+        <div class="wside">
+          <section class="wc wcard">
+            <div class="wph">
+              <div id="detail-device"></div>
+              <div class="wph-t">
+                <div class="wrow wtight"><div class="wnm wcut" id="detail-profile-name" data-tip="Nhấp đúp để đổi tên">—</div>
+                  <button type="button" class="wib q" id="btn-rename-profile" data-ic="edit" data-tip="Đổi tên máy" aria-label="Đổi tên máy" onclick="AOZApp.renameCurrentProfile()"></button>
+                  <div id="detail-profile-badge"></div></div>
+                <div class="wmut wcut" id="detail-profile-model">—</div>
               </div>
-
-              <div style="display: flex; gap: 8px;">
-                <button class="btn btn-primary btn-sm" id="btn-view-screen" onclick="AOZApp.openDeviceViewer()" disabled>
-                  <svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
-                  <span>📺 Xem màn hình</span>
-                </button>
-                <button class="btn btn-secondary btn-sm" id="btn-clone-ld" onclick="openCloneLDPlayerModal()" disabled>
-                  <svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                  <span>Nhân bản LDPlayer</span>
-                </button>
-                <button class="btn btn-secondary btn-sm" id="btn-check-conn" onclick="AOZApp.checkCurrentProfileConnection()" disabled>
-                  <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
-                  <span>Kiểm tra kết nối</span>
-                </button>
+              <button class="btn btn-primary" id="btn-view-screen" onclick="AOZApp.openDeviceViewer()" disabled><span data-ic="phone"></span><span>Xem màn hình</span></button>
+              <button class="btn btn-secondary" id="btn-check-conn" onclick="AOZApp.checkCurrentProfileConnection()" disabled><span data-ic="wifi"></span><span>Kiểm tra kết nối</span></button>
+              <button type="button" class="wib" id="btn-detail-more" data-ic="dots" data-act="detail-more" data-tip="Thêm thao tác" aria-label="Thêm thao tác với máy" aria-haspopup="true"></button>
+              <div class="wmenu" id="detail-menu" hidden>
+                <button type="button" class="wpa" id="btn-device-look" data-act="look-menu"><span data-ic="brush"></span><b>Đổi hình máy</b></button>
+                <button type="button" class="wpa" id="btn-clone-ld" onclick="openCloneLDPlayerModal()" disabled><span data-ic="layers"></span><b>Nhân bản máy ảo</b></button>
+                <button type="button" class="wpa" id="btn-tech-info" onclick="AOZApp.showTechInfo()"><span data-ic="idcard"></span><b>Thông tin kỹ thuật (ADB)</b></button>
+                <button type="button" class="wpa werr" id="btn-delete-profile" onclick="AOZApp.confirmDeleteCurrentProfile()"><span data-ic="trash"></span><b>Xóa thiết bị…</b></button>
               </div>
             </div>
+            <div class="wfacts" id="detail-facts"></div>
+          </section>
 
-            <!-- Specs Grid -->
-            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;">
-              <div class="card-elevated" style="padding: 10px 14px;">
-                <div style="font-size: 11px; color: var(--text-muted);">Loại thiết bị</div>
-                <div style="font-weight: 600; font-size: 13px;" id="detail-profile-type">—</div>
-              </div>
-              <div class="card-elevated" style="padding: 10px 14px;">
-                <div style="font-size: 11px; color: var(--text-muted);">Cổng ADB Serial</div>
-                <div style="font-weight: 600; font-size: 13px; font-family: var(--font-mono);" id="detail-profile-serial">—</div>
-              </div>
-              <div class="card-elevated" style="padding: 10px 14px;">
-                <div style="font-size: 11px; color: var(--text-muted);">Độ phân giải chuẩn</div>
-                <div style="font-weight: 600; font-size: 13px;" id="detail-profile-res">—</div>
-              </div>
-              <div class="card-elevated" style="padding: 10px 14px;">
-                <div style="font-size: 11px; color: var(--text-muted);">Mật độ điểm ảnh</div>
-                <div style="font-weight: 600; font-size: 13px;" id="detail-profile-dpi">—</div>
+          <section class="wc wcard" id="detail-scripts">
+            <div class="wacts"><div class="wgrow"><h3>Kịch bản mặc định của máy</h3><p class="wmut">Bật ở đây thì cả máy chạy lần lượt theo thứ tự. Muốn riêng từng tài khoản thì bật trong Tùy biến</p></div>
+              <button class="btn btn-secondary btn-sm" id="btn-assign-script" onclick="AOZApp.openAddProfileScriptModal()">+ Thêm kịch bản</button></div>
+            <div id="profile-default-scripts-list">
+              <div id="profile-default-scripts-empty" class="wmut">Chưa gán kịch bản mặc định nào cho Profile này.</div>
+            </div>
+          </section>
+
+          <section class="wc wcard">
+            <div class="wacts"><div class="wgrow"><h3 id="detail-account-title">Danh sách tài khoản Farm</h3><p class="wmut">Mật khẩu được mã hóa và chỉ lưu trên máy tính này</p></div>
+              <label class="wfind"><span data-ic="search"></span><input id="acc-search" placeholder="Tìm tên, email, kịch bản…" aria-label="Tìm tài khoản" oninput="AOZApp.renderAccounts()"></label>
+              <button class="btn btn-primary btn-sm" id="btn-add-account" onclick="openModal('modal-add-account')" disabled>+ Thêm tài khoản Farm</button></div>
+            <div class="wbulk">
+              <div class="wchips" id="acc-filter" role="group" aria-label="Lọc tài khoản"></div>
+              <span class="wpicked" id="acc-bulk-count" hidden></span>
+              <div class="wbulk-b" id="acc-bulk" role="group" aria-label="Thao tác hàng loạt với tài khoản đã chọn" hidden>
+                <button type="button" class="btn btn-secondary btn-sm" data-act="bulk-script" data-tip="Gán một kịch bản cho mọi tài khoản đã đánh dấu"><span data-ic="layers"></span><span>Gán kịch bản</span></button>
+                <button type="button" class="btn btn-secondary btn-sm" data-act="bulk-on" data-tip="Bật mọi tài khoản đã đánh dấu">Bật</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-act="bulk-off" data-tip="Tắt mọi tài khoản đã đánh dấu">Tắt</button>
+                <button type="button" class="btn btn-sm wlink" data-act="bulk-clear">Bỏ chọn</button>
               </div>
             </div>
-          </div>
-
-          <!-- Section: Kịch bản Mặc định của Profile (DELTA 13: NUMBERING + DRAG) -->
-          <div class="card">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-              <div>
-                <h3 style="font-size: 14.5px; font-weight: 600;">Kịch bản Mặc định của Profile</h3>
-                <p style="font-size: 12px; color: var(--text-muted);">Mọi tài khoản Farm thuộc Profile này sẽ tự động kế thừa và chạy tuần tự theo thứ tự ưu tiên</p>
-              </div>
-              <button class="btn btn-secondary btn-sm" id="btn-assign-script" onclick="AOZApp.openAddProfileScriptModal()">
-                <span>+ Thêm Kịch bản</span>
-              </button>
-            </div>
-
-            <div style="display: flex; flex-direction: column; gap: 8px;" id="profile-default-scripts-list">
-              <div id="profile-default-scripts-empty" style="padding: 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
-                Chưa gán kịch bản mặc định nào cho Profile này.
-              </div>
-            </div>
-          </div>
-
-          <!-- Farm Accounts in this Profile Card (V4 Preserved) -->
-          <div class="card">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
-              <div>
-                <h3 style="font-size: 14.5px; font-weight: 600;">Danh sách Tài khoản Farm thuộc Profile</h3>
-                <p style="font-size: 12px; color: var(--text-muted);">Mật khẩu được lưu trữ mã hóa an toàn AES-256 nội bộ, không hiển thị ra màn hình</p>
-              </div>
-              <button class="btn btn-primary btn-sm" id="btn-add-account" onclick="openModal('modal-add-account')" disabled>
-                <span>+ Thêm tài khoản Farm</span>
-              </button>
-            </div>
-
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Tên Farm</th>
-                  <th>Username / Email</th>
-                  <th>Thông tin đăng nhập</th>
-                  <th>Kích hoạt</th>
-                  <th style="text-align: right;">Hành động</th>
-                </tr>
-              </thead>
+            <table class="wacct">
+              <thead><tr>
+                <th class="c-ck"><input type="checkbox" id="acc-all" data-act="acc-all" aria-label="Chọn tất cả tài khoản đang hiện"></th>
+                <th class="c-nm">Tên Farm</th><th class="c-us">Username / Email</th><th class="c-lg">Đăng nhập</th><th class="c-sc">Kịch bản</th><th class="c-on">Kích hoạt</th><th class="c-ac">Hành động</th>
+              </tr></thead>
               <tbody id="farm-accounts-tbody">
-                <tr id="farm-accounts-empty-row">
-                  <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 24px 16px; font-size: 12px;">
-                    Chưa có tài khoản Farm nào. Bấm '+ Thêm tài khoản Farm' để cấu hình.
-                  </td>
-                </tr>
+                <tr id="farm-accounts-empty-row"><td colspan="7" class="wmut">Chưa có tài khoản Farm nào. Bấm Thêm tài khoản để khai báo tài khoản đầu tiên.</td></tr>
               </tbody>
             </table>
-          </div>
+          </section>
         </div>
       </div>
     </div>
@@ -450,12 +378,11 @@
             <!-- Header with Script Title -->
             <div style="margin-bottom: 14px;">
               <h3 style="font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px;" id="studio-script-title">Kịch bản: Chưa chọn</h3>
-              <p style="font-size: 12px; color: var(--text-muted); margin: 0; line-height: 1.4;">Trình tự thực thi tuần tự (Kéo thả để sắp xếp, bấm tên tác vụ để mở rộng tham số)</p>
+              <p style="font-size: 12px; color: var(--text-muted); margin: 0; line-height: 1.4;">Các tác vụ chạy lần lượt từ trên xuống. Kéo ⋮⋮ để đổi thứ tự, bấm vào tác vụ để chỉnh tham số.</p>
             </div>
 
             <!-- Task Sequence (DELTA 8: Numbering, Drag, and Inline Expansion) -->
             <div>
-              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">Trình tự tác vụ (Kéo ⋮⋮ để đổi thứ tự, bấm vào tác vụ để chỉnh tham số):</div>
               <div class="task-sequence-list" id="studio-sequence-list">
                 <div id="studio-sequence-empty" style="padding: 32px 16px; text-align: center; color: var(--text-muted); font-size: 12.5px;">
                   Kịch bản chưa có tác vụ nào. Chọn tác vụ từ Kho bên dưới để thêm.
@@ -469,7 +396,7 @@
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
               <div>
                 <h4 style="font-size: 13.5px; font-weight: 600;">Kho tác vụ có thể thêm</h4>
-                <p style="font-size: 11.5px; color: var(--text-muted);">Tác vụ khi thêm vào kịch bản sẽ tự ẩn khỏi kho, không bị trùng lặp</p>
+                <p style="font-size: 11.5px; color: var(--text-muted);">Tác vụ đã có trong kịch bản không hiện ở đây</p>
               </div>
               <input type="text" class="input-field" placeholder="Tìm tác vụ..." id="search-task-input" style="width: 180px;" oninput="AOZApp.filterAvailableTasks(this.value)">
             </div>
@@ -483,7 +410,7 @@
         <div class="card schedule-column" style="display: flex; flex-direction: column; gap: 14px; overflow-y: auto; max-height: calc(100vh - 120px); min-width: 0;">
           <div>
             <h3 style="font-size: 14px; font-weight: 600;">Lập lịch Kịch bản</h3>
-            <p style="font-size: 11.5px; color: var(--text-muted);">Kịch bản có đúng 3 chế độ lập lịch tiêu chuẩn:</p>
+            <p style="font-size: 11.5px; color: var(--text-muted);">Chọn một trong 3 cách để kịch bản tự chạy lại</p>
           </div>
 
           <!-- 3 SCHEDULE MODES ACCORDION (DELTA 6: SUBFIELDS DIRECTLY UNDER EACH MODE) -->
@@ -601,49 +528,29 @@
     <!-- VIEW 4: NHẬT KÝ HỆ THỐNG (LOGS - V4 PRESERVED)                     -->
     <!-- ────────────────────────────────────────────────────────────────── -->
     <div id="view-logs" class="view-content">
-      <div class="card" style="padding: 12px; display: flex; justify-content: space-between; align-items: center;">
-        <div style="display: flex; gap: 10px; align-items: center;">
-          <input type="text" class="input-field" placeholder="Tìm kiếm nội dung nhật ký..." style="width: 260px;" oninput="filterLogs(this.value)">
-          <select class="select-field" id="filterLogLevel" onchange="filterLogLevel(this.value)">
-            <option value="ALL">Tất cả mức độ</option>
-            <option value="INFO">INFO</option>
-            <option value="WARNING">WARNING</option>
-            <option value="ERROR">ERROR</option>
-          </select>
-          <select class="select-field" id="log-filter-profile" onchange="filterLogsByProfile(this.value)">
-            <option value="ALL">Tất cả Profile</option>
-          </select>
-        </div>
-
-        <div style="display: flex; gap: 8px;">
-          <button class="btn btn-secondary btn-sm" onclick="showToast('Đang nén và xuất file lưu trữ logs.zip...')">
-            <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-            <span>Xuất file ZIP</span>
-          </button>
-          <button class="btn btn-secondary btn-sm" onclick="clearLogsTable()">Xóa trắng</button>
-        </div>
+      <div class="wbar">
+        <div class="wchips" id="log-chips" role="group" aria-label="Lọc theo kết quả"></div>
+        <label class="wfind wend"><span data-ic="search"></span><input id="log-search" placeholder="Tìm việc, tài khoản, lỗi…" aria-label="Tìm trong nhật ký" oninput="AOZApp.searchJournal(this.value)"></label>
+        <select class="select-field" id="log-filter-profile" aria-label="Máy" onchange="filterLogsByProfile(this.value)">
+          <option value="ALL">Mọi máy</option>
+        </select>
+        <button class="btn btn-secondary" onclick="AOZApp.exportLogs()" data-tip="Lưu toàn bộ nhật ký kỹ thuật để gửi hỗ trợ">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span>Xuất file ZIP</span>
+        </button>
       </div>
-
-      <div class="card" style="padding: 0; overflow-y: auto; flex: 1;">
-        <table class="log-table" id="log-table-element">
-          <thead>
-            <tr>
-              <th style="width: 140px;">Thời gian</th>
-              <th style="width: 100px;">Profile</th>
-              <th style="width: 80px;">Mức</th>
-              <th style="width: 110px;">Thành phần</th>
-              <th>Nội dung thông điệp</th>
-            </tr>
-          </thead>
-          <tbody id="log-table-tbody">
-            <tr id="log-empty-row">
-              <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 32px 16px;">
-                Chưa có bản ghi nhật ký nào.
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="wlogs">
+        <div class="wc wlogbox">
+          <table class="wlog" id="log-table-element">
+            <thead><tr><th class="j-at">Giờ</th><th class="j-ph">Máy · tài khoản</th><th class="j-tt">Việc</th><th class="j-nt">Kết quả</th></tr></thead>
+            <tbody id="log-table-tbody">
+              <tr id="log-empty-row"><td colspan="4" class="wempty">Đang đọc nhật ký…</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <aside class="wc wlogd" id="log-detail" hidden></aside>
       </div>
+      <div class="wzoom" id="log-zoom" data-act="zoom-close" hidden></div>
     </div>
 
     <!-- ────────────────────────────────────────────────────────────────── -->
@@ -663,9 +570,9 @@
             </div>
             <div style="display: flex; flex-direction: column; gap: 6px;">
               <label style="font-size: 12px; font-weight: 500;">Chủ đề màu sắc</label>
-              <select class="select-field" id="settings-theme-select">
-                <option selected>Dark Graphite / Slate (Khuyên dùng)</option>
-                <option>Classic Midnight</option>
+              <select class="select-field" id="settings-theme-select" onchange="AOZApp.chooseTheme(this.value)">
+                <option value="dark" selected>Tối</option>
+                <option value="light">Sáng</option>
               </select>
             </div>
           </div>
@@ -1503,7 +1410,7 @@
       <div class="modal-header">
         <div>
           <h3>Gán Kịch Bản Mặc Định Cho Profile</h3>
-          <p>Tất cả tài khoản trong Profile sẽ kế thừa kịch bản này</p>
+          <p>Kịch bản mới thêm ở trạng thái tắt. Bật cho cả máy, hoặc bật riêng từng tài khoản.</p>
         </div>
         <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-add-profile-default-script')">✕</button>
       </div>
@@ -2155,6 +2062,10 @@
     </div>
   </div>
 
+  <!-- Floating picker (accounts, phone look, more actions) and tooltip -->
+  <div id="wpop"></div>
+  <div id="wtip" role="tooltip"></div>
+
   <!-- NOTIFICATION TOAST -->
   <div id="toast">
     <svg class="icon icon-sm" viewBox="0 0 24 24" style="color: var(--color-success);"><polyline points="20 6 9 17 4 12"></polyline></svg>
@@ -2179,5 +2090,7 @@
   <script src="scripts/task_config_renderer.js"></script>
   <script src="scripts/device_viewer.js"></script>
   <script src="scripts/app.js"></script>
+  <script src="scripts/wall_ui.js"></script>
+  <script src="scripts/journal_ui.js"></script>
 </body>
 </html>

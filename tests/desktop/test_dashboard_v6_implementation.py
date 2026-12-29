@@ -346,10 +346,10 @@ class TestDashboardV6UIIntegrity:
         assert 'id="dash-stat-running-devices"' in html_content
         assert 'id="dash-stat-error-devices"' in html_content
 
-        # Total Resources Card: centered title "Tổng tài nguyên", "Tổng Farm" above count
-        assert 'class="totalres"' in html_content
-        assert 'Tổng tài nguyên' in html_content
-        assert 'Tổng Farm' in html_content
+        # One short row, every number with its name in words
+        assert 'id="dash-totalres-card"' in html_content
+        for label in ('Tổng máy', 'Online', 'Đang chạy', 'Lỗi', 'Tổng Farm', 'Tổng tài nguyên'):
+            assert f'<span class="wk-l">{label}</span>' in html_content
         assert 'id="dash-total-farms"' in html_content
 
         # Four basic resource types in the summary; backend retains Gold.
@@ -361,14 +361,13 @@ class TestDashboardV6UIIntegrity:
         assert 'id="dash-res-gold"' not in html_content
         from bs4 import BeautifulSoup
         card = BeautifulSoup(html_content, 'html.parser').select_one('#dash-totalres-card')
-        assert len(card.select('.totalitem')) == 4
-        assert [len(group.select('.totalitem')) for group in card.select('.totalgroup')] == [2, 2]
+        assert [item['data-tip'].split(':')[0] for item in card.select('.wr1')] == ['Lương thực', 'Dầu', 'Thép', 'Khoáng sản']
+        assert [item['data-by'] for item in card.select('.wr1')] == ['food', 'oil', 'steel', 'mineral']
         assert 'Vàng' not in card.get_text()
 
     def test_html_v6_lanes_and_dialog_backdrop(self, html_content):
         # #lanes container
-        assert 'id="lanes"' in html_content
-        assert 'class="lanes"' in html_content
+        assert 'class="wlist goc" id="lanes"' in html_content
 
         # Dialog backdrop for modals
         assert 'id="dialog"' in html_content

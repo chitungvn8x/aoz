@@ -321,12 +321,12 @@ def test_profile_ui_ux_v5_contract(index_html_content: str, app_js_content: str)
     """
     Verify PROFILE UI UX UPDATE contracts:
     UI-01:
-      - Detail header #btn-delete-profile is removed from index.html.
+      - The cards of the phone wall have no delete button, so the detail panel has the only one (prototype 3).
       - #modal-confirm-delete-profile exists and contains #delete-profile-confirm-msg and #delete-ldplayer-option-container.
       - app.js renders per-profile delete action button (.btn-delete-profile-item) with stopPropagation and confirmDeleteProfile.
       - confirmDeleteProfile stops running/busy profiles and handles modal.
     UI-02:
-      - Detail header #btn-rename-profile is removed from index.html.
+      - #btn-rename-profile in the detail panel renames in place, without a dialog (prototype 3).
       - #modal-rename-profile is removed from index.html.
       - app.js attaches dblclick on .profile-card-title to startInlineRenameProfile.
       - startInlineRenameProfile validates non-empty and case-insensitive duplicates, invokes renameProfile bridge, and updates detail header.
@@ -335,10 +335,9 @@ def test_profile_ui_ux_v5_contract(index_html_content: str, app_js_content: str)
     """
     soup = BeautifulSoup(index_html_content, 'html.parser')
 
-    # UI-01: Redundant header delete button removed
-    assert soup.find('button', {'id': 'btn-delete-profile'}) is None, (
-        "Header #btn-delete-profile must be removed from index.html"
-    )
+    # UI-01: one delete button, in the detail panel; it goes through the confirm dialog
+    buttons = soup.find_all('button', {'id': 'btn-delete-profile'})
+    assert len(buttons) == 1 and 'confirmDeleteCurrentProfile()' in buttons[0]['onclick']
 
     # UI-01: Confirm delete modal exists with dynamic message element and LDPlayer option
     modal_del = soup.find('div', {'id': 'modal-confirm-delete-profile'})
@@ -361,10 +360,8 @@ def test_profile_ui_ux_v5_contract(index_html_content: str, app_js_content: str)
         "app.js must define executeDeleteProfile"
     )
 
-    # UI-02: Redundant rename button & modal removed from index.html
-    assert soup.find('button', {'id': 'btn-rename-profile'}) is None, (
-        "Header #btn-rename-profile must be removed from index.html"
-    )
+    # UI-02: rename in place from the detail panel, no rename dialog
+    assert soup.find('button', {'id': 'btn-rename-profile'})['onclick'] == 'AOZApp.renameCurrentProfile()'
     assert soup.find('div', {'id': 'modal-rename-profile'}) is None, (
         "#modal-rename-profile must be removed from index.html"
     )

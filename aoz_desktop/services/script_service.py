@@ -4,6 +4,8 @@ Acts as intermediary between Desktop UI and EncryptedLocalStorage.
 """
 
 import copy
+import threading
+from contextlib import contextmanager
 from typing import List, Optional, Dict, Any, Tuple
 from aoz_desktop.core.models import (
     SavedScript,
@@ -79,6 +81,8 @@ def normalize_schedule(
 
 class ScriptService:
     """Service layer for Saved Scripts, Task Reordering, and Account Overrides."""
+
+    _seen = threading.local()       # task states of the reading_once block of this thread
 
     def __init__(self, storage: EncryptedLocalStorage, registry: Optional[TaskRegistry] = None):
         self.storage = storage
@@ -536,7 +540,33 @@ class ScriptService:
 
         return pid_clean
 
+    @contextmanager
+    def reading_once(self):
+        """Inside this block, on this thread, each task state is worked out only once. For reading only."""
+        outer = getattr(self._seen, "states", None)
+        self._seen.states = {} if outer is None else outer
+        try:
+            yield
+        finally:
+            self._seen.states = outer
+
     def resolve_effective_task_state(
+        self,
+        account_id: Optional[str],
+        script_id: str,
+        task_key: str,
+        profile_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Config and enabled state of a task for one account, see _work_out_task_state."""
+        states = getattr(self._seen, "states", None)
+        if states is None:
+            return self._work_out_task_state(account_id, script_id, task_key, profile_id)
+        key = (account_id, script_id, task_key, profile_id)
+        if key not in states:
+            states[key] = self._work_out_task_state(account_id, script_id, task_key, profile_id)
+        return states[key]
+
+    def _work_out_task_state(
         self,
         account_id: Optional[str],
         script_id: str,
@@ -812,6 +842,38 @@ class ScriptService:
         else:
             override.auto_schedule_enabled = auto_schedule_enabled
         return self.storage.save_profile_override(override)
+
+    # The two switches the user presses: a script and its schedule go on and off together.
+
+    def switch_profile_script(self, profile_id: str, script_id: str, enabled: bool) -> ProfileScriptOverride:
+        """For the whole phone. Accounts with a switch of their own keep it."""
+        self.set_profile_script_toggle(profile_id, script_id, enabled)
+        return self.set_profile_auto_schedule_toggle(profile_id, script_id, enabled)
+
+    def switch_account_script(self, account_id: str, script_id: str, enabled: bool) -> AccountScriptOverride:
+        """For one account, in one step: a phone switch that is still off is opened, too, and nothing starts
+        on the other accounts because of that."""
+        account = self.storage.get_account(account_id)
+        phone = self.storage.get_profile_override(account.profile_id, script_id) if account else None
+        order = phone.priority_index if phone else None
+        if enabled and phone and (phone.enabled is False or phone.auto_schedule_enabled is False):
+            for other in self.storage.list_accounts(account.profile_id):
+                if other.id == account_id:
+                    continue
+                own = self.storage.get_override(other.id, script_id)
+                if phone.enabled is False:
+                    if own is None or own.enabled is not False:
+                        self._switch_account(other.id, script_id, False, order)
+                elif own is None or (own.enabled is not False and own.auto_schedule_enabled is not False):
+                    self._switch_account(other.id, script_id, True, order, schedule=False)
+            self.switch_profile_script(account.profile_id, script_id, True)
+        return self._switch_account(account_id, script_id, enabled, order)
+
+    def _switch_account(self, account_id: str, script_id: str, enabled: bool, order: Optional[int],
+                        schedule: Optional[bool] = None) -> AccountScriptOverride:
+        known = self.storage.get_override(account_id, script_id)
+        self.set_account_script_toggle(account_id, script_id, enabled, priority_index=None if known else order)
+        return self.set_account_auto_schedule_toggle(account_id, script_id, enabled if schedule is None else schedule)
 
     def set_profile_schedule_override(
         self,

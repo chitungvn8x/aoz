@@ -2566,12 +2566,23 @@ class ProfileRunner(QObject):
                 profile.metadata["blocked_error_code"] = error_code
         if self.profile_service and hasattr(self.profile_service, "update_profile"):
             self.profile_service.update_profile(profile)
+        self._emit("log_emitted", "ERROR", "BLOCKED", audit_reason)
         self._emit("status_changed", self.profile_id, "BLOCKED")
         self._emit("profile_blocked", self.profile_id, audit_reason)
         if self.engine and hasattr(self.engine, "disarm_profile"):
             self.engine.disarm_profile(self.profile_id)
+        self._save_blocked_frame(error_code)
         self.request_stop()
 
+    def _save_blocked_frame(self, error_code: Optional[str]) -> None:
+        """Keep the screen the phone stopped on; the log view shows it to the user."""
+        if "DEVICE" in str(error_code):
+            return                                   # a lost phone has no screen to show
+        try:
+            save_debug_frame(self._device_adapter.capture_screenshot(), self.profile_id,
+                             self._current_task_key or "", "blocked")
+        except Exception as exc:                     # the picture must never keep the phone from stopping
+            logger.debug("No picture of the blocked screen: %s", exc)
 
 
 class ExecutionEngine(QObject):
@@ -2650,6 +2661,7 @@ class ExecutionEngine(QObject):
             if error_code:
                 profile.metadata["blocked_error_code"] = error_code
         self.profile_service.update_profile(profile)
+        logger.error("[%s][BLOCKED] %s", profile.id, audit_reason)
         self.profile_status_updated.emit(profile.id, "BLOCKED")
         self.profile_blocked_alert.emit(profile.id, audit_reason)
         self.disarm_profile(profile.id)

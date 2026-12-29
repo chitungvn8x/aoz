@@ -90,12 +90,13 @@ class TestProfileScriptCustomization:
         res_assign = json.loads(bridge.assignProfileScript(p.id, sa.id))
         assert res_assign["success"] is True
 
-        # 2. Verify getProfile includes script with enabled=True
+        # 2. A new script is off until the user switches it on
         p_data = json.loads(bridge.getProfile(p.id))
         scripts = p_data.get("profile_scripts", [])
         assert len(scripts) == 1
         assert scripts[0]["script_id"] == sa.id
-        assert scripts[0]["enabled"] is True
+        assert scripts[0]["enabled"] is False
+        assert scripts[0]["auto_schedule_enabled"] is False
 
         # 3. Toggle OFF script for profile
         res_toggle_off = json.loads(bridge.setProfileScriptToggle(p.id, sa.id, False))
@@ -115,6 +116,7 @@ class TestProfileScriptCustomization:
         assert res_toggle_on["enabled"] is True
         p_data3 = json.loads(bridge.getProfile(p.id))
         assert p_data3["profile_scripts"][0]["enabled"] is True
+        assert p_data3["profile_scripts"][0]["auto_schedule_enabled"] is True
 
     def test_profile_scripts_reorder(self, temp_env):
         bridge: ProfileBridge = temp_env["profile_bridge"]
@@ -205,6 +207,7 @@ class TestAccountScriptCustomization:
         sb: SavedScript = temp_env["script_b"]
 
         bridge.assignProfileScript(p.id, sa.id)
+        bridge.setProfileScriptToggle(p.id, sa.id, True)
         bridge.assignAccountScript(acc1.id, sb.id)
 
         # Toggle script A OFF for account 1

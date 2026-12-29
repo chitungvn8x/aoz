@@ -12,6 +12,8 @@ import base64
 import threading
 import time
 import math
+import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -52,6 +54,12 @@ import wifi_devices
 from aoz_desktop.services.device_discovery_service import DeviceDiscoveryService
 from aoz_desktop.services.device_factory import DeviceAdapterFactory
 from aoz_desktop.bridge.device_viewer import DeviceViewer
+from aoz_desktop.bridge import account_bulk
+from aoz_desktop.bridge.wall_data import CityMap, LookSettings, ScreenThumbs, app_version
+from aoz_desktop.core.logger import export_logs_archive
+from aoz_desktop.services.journal import LOG_DIR, Journal
+from aoz_desktop.services.journal_text import reason_text
+from aoz_desktop.services.phone_network import PhoneNetwork
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +300,16 @@ def profile_blocked_reason(profile: Any) -> Optional[str]:
 
 
 def build_dashboard_data(
+    profile_service: ProfileService,
+    script_service: Optional[ScriptService] = None,
+    engine: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Everything the dashboard shows, see _build_dashboard_data."""
+    with script_service.reading_once() if isinstance(script_service, ScriptService) else nullcontext():
+        return _build_dashboard_data(profile_service, script_service, engine)
+
+
+def _build_dashboard_data(
     profile_service: ProfileService,
     script_service: Optional[ScriptService] = None,
     engine: Optional[Any] = None,
@@ -685,6 +703,7 @@ def build_dashboard_data(
             acc_queue = [it for it in prof_queue if (getattr(it, "account_id", None) == acc.id or (isinstance(it, dict) and it.get("account_id") == acc.id))]
             acc_next_run = get_due_ts(acc_queue[0]) if acc_queue else None
             acc_eff = _resolve_for_account(acc)
+            acc_scripts = account_bulk.configured_scripts(profile_service, script_service, acc) if script_service else []
             accounts_data.append({
                 "id": acc.id,
                 "name": acc.account_name,
@@ -710,6 +729,8 @@ def build_dashboard_data(
                 "task": acc_eff["task"],
                 "effective_config": acc_eff["effective_config"],
                 "auto_schedule_enabled": acc_eff["auto_schedule_enabled"],
+                "script_names": [s.name for s in acc_scripts],
+                "schedule": script_service.resolve_effective_schedule(p.id, acc.id, acc_scripts[0].id) if acc_scripts else None,
                 "resources": extract_account_resources(acc.resource_snapshot),
                 "resource_snapshot": acc.resource_snapshot,
                 "next_run_at": acc_next_run,
@@ -859,6 +880,8 @@ def build_dashboard_data(
             "device_type": str(p.device_type).upper(),
             "type": str(p.device_type).upper(),
             "device_id": p.device_id,
+            "model": getattr(dev, "model", None) or "",
+            "enabled": p.enabled,
             "is_connected": is_connected,
             "online": bool(is_connected),
             "connection_status": "ONLINE" if is_connected else "OFFLINE",
@@ -867,6 +890,7 @@ def build_dashboard_data(
             # Also set while the phone is offline: a lost connection is a common reason for the lock.
             "is_blocked": p.status == "BLOCKED",
             "blocked_reason": profile_blocked_reason(p) if p.status == "BLOCKED" else None,
+            "blocked_text": reason_text(profile_blocked_reason(p))[1] if p.status == "BLOCKED" else None,
             "armed": is_armed,
             "queue_count": len(accounts),
             "queue": queue_data,
@@ -954,6 +978,7 @@ class ProfileBridge(QObject):
         if engine and hasattr(engine, "profile_status_updated"):
             engine.profile_status_updated.connect(lambda *_: self.profilesChanged.emit())
         self.discovery_service = DeviceDiscoveryService()
+        self.phone_network = PhoneNetwork(self.discovery_service)
         self._active_clones: Dict[str, Dict[str, Any]] = {}
         self._clone_workers: List[Any] = []
 
@@ -963,6 +988,13 @@ class ProfileBridge(QObject):
         if not val or not isinstance(val, str):
             return set()
         return {s.strip() for s in val.split(",") if s.strip()}
+
+    @Slot(str, result=str)
+    def getPhoneNetwork(self, profile_id: str) -> str:
+        """IP, port and proxy of a phone: what is known now, a newer reading follows in the background."""
+        profile = self.profile_service.get_profile(profile_id)
+        is_phone = profile and str(getattr(profile.device_type, "value", profile.device_type)).upper() == "PHONE"
+        return json.dumps(self.phone_network.get(profile.device_id) if is_phone else {}, ensure_ascii=False)
 
     @Slot(result=str)
     def getProfiles(self) -> str:
@@ -1475,6 +1507,8 @@ class ProfileBridge(QObject):
         overrides = self.profile_service.storage.list_profile_overrides(profile_id=profile_id)
         prof_overrides = [o for o in overrides if o.profile_id == profile_id]
         prof_overrides.sort(key=lambda o: getattr(o, "priority_index", 0))
+        running = [{x.id for x in account_bulk.configured_scripts(self.profile_service, self.script_service, acc)}
+                   for acc in self.profile_service.list_accounts_for_profile(profile_id)]
         prof_scripts = []
         for ovr in prof_overrides:
             s = self.profile_service.storage.get_script(ovr.script_id)
@@ -1520,6 +1554,7 @@ class ProfileBridge(QObject):
                     "schedule_source_badge": sched_source_badge,
                     "is_custom_schedule": is_custom_sched,
                     "task_count": len(s.tasks) if s.tasks else 0,
+                    "on_accounts": sum(s.id in ids for ids in running),
                     "priority_index": getattr(ovr, "priority_index", 0),
                     "tasks": prof_tasks_data,
                 })
@@ -1993,10 +2028,8 @@ class ProfileBridge(QObject):
             if not ovr:
                 existing = self.profile_service.storage.list_profile_overrides(profile_id=profile_id)
                 next_p = max([getattr(o, "priority_index", 0) for o in existing], default=-1) + 1
-                ovr = ProfileScriptOverride(profile_id=profile_id, script_id=script_id, enabled=True, priority_index=next_p, auto_schedule_enabled=False)
-            else:
-                ovr.enabled = True
-            self.profile_service.storage.save_profile_override(ovr)
+                ovr = ProfileScriptOverride(profile_id=profile_id, script_id=script_id, enabled=False, priority_index=next_p, auto_schedule_enabled=False)
+                self.profile_service.storage.save_profile_override(ovr)      # off until the user switches it on
             self.profilesChanged.emit()
             return json.dumps({"success": True, "status": "ASSIGNED", "message": "Đã gán kịch bản cho Profile thành công!"}, ensure_ascii=False)
         except Exception as e:
@@ -2060,10 +2093,9 @@ class ProfileBridge(QObject):
             if not ovr:
                 existing = self.profile_service.storage.list_overrides(account_id=account_id)
                 next_p = max([getattr(o, "priority_index", 0) for o in existing], default=-1) + 1
-                ovr = AccountScriptOverride(account_id=account_id, script_id=script_id, enabled=True, priority_index=next_p, auto_schedule_enabled=False)
-            else:
-                ovr.enabled = True
-            self.profile_service.storage.save_override(ovr)
+                ovr = AccountScriptOverride(account_id=account_id, script_id=script_id, enabled=True, priority_index=next_p)
+                self.profile_service.storage.save_override(ovr)
+            self.script_service.switch_account_script(account_id, script_id, True)
             assigned_ids = self._get_account_assigned_script_ids(account)
             assigned_ids.add(script_id)
             account.assigned_script_id = ",".join(sorted(assigned_ids))
@@ -2078,7 +2110,10 @@ class ProfileBridge(QObject):
     def setProfileScriptToggle(self, profile_id: str, script_id: str, enabled: bool) -> str:
         """Enable or disable a script for a profile."""
         try:
-            ovr = self.script_service.set_profile_script_toggle(profile_id, script_id, enabled)
+            ovr = self.script_service.switch_profile_script(profile_id, script_id, enabled)
+            account_bulk.switch_script(self.profile_service, self.script_service, getattr(self, "engine", None),
+                                       [a.id for a in self.profile_service.list_accounts_for_profile(profile_id)],
+                                       script_id, enabled)
             self.profilesChanged.emit()
             return json.dumps({"success": True, "status": "SAVED", "enabled": ovr.enabled}, ensure_ascii=False)
         except Exception as e:
@@ -2299,6 +2334,26 @@ class ProfileBridge(QObject):
             logger.error("getAccountEffectiveScripts error: %s", e)
             return json.dumps({"success": False, "status": "ERROR", "error": str(e)}, ensure_ascii=False)
 
+    def _bulk(self, change, account_ids_json: str, *args) -> str:
+        try:
+            result = change(self.profile_service, self.script_service, getattr(self, "engine", None),
+                            json.loads(account_ids_json), *args)
+            self.profilesChanged.emit()
+            return json.dumps({"success": True, "result": result}, ensure_ascii=False)
+        except Exception as e:
+            logger.error("%s error: %s", change.__name__, e)
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
+
+    @Slot(str, bool, result=str)
+    def setAccountsActive(self, account_ids_json: str, active: bool) -> str:
+        """Switch one or more farm accounts of a phone on or off."""
+        return self._bulk(account_bulk.set_active, account_ids_json, bool(active))
+
+    @Slot(str, str, bool, result=str)
+    def assignScriptToAccounts(self, account_ids_json: str, script_id: str, only: bool) -> str:
+        """Give several accounts of a phone the same script."""
+        return self._bulk(account_bulk.assign_script, account_ids_json, script_id, bool(only))
+
     @Slot(str, str, bool, result=str)
     def setAccountScriptToggle(self, account_id: str, script_id: str, enabled: bool) -> str:
         """Enable or disable a script specifically for an account."""
@@ -2314,12 +2369,12 @@ class ProfileBridge(QObject):
                     "error": "Script này chưa được gán tại Profile.",
                     "message": "Script này chưa được gán tại Profile."
                 }, ensure_ascii=False)
-            ovr = self.script_service.set_account_script_toggle(account_id, script_id, enabled)
-            if not enabled and getattr(self, "engine", None) and hasattr(self.engine, "scheduler"):
-                try:
-                    self.engine.scheduler.remove_queued_item(profile_id, account_id, script_id)
-                except Exception:
-                    pass
+            ovr = self.script_service.switch_account_script(account_id, script_id, enabled)
+            try:
+                account_bulk.switch_script(self.profile_service, self.script_service, getattr(self, "engine", None),
+                                           [account_id], script_id, enabled)
+            except Exception as exc:
+                logger.warning("switch saved, schedule not told: %s", exc)
             self.profilesChanged.emit()
             return json.dumps({"success": True, "status": "SAVED", "enabled": ovr.enabled}, ensure_ascii=False)
         except Exception as e:
@@ -3046,7 +3101,10 @@ class ScriptBridge(QObject):
     def setProfileScriptToggle(self, profile_id: str, script_id: str, enabled: bool) -> str:
         """Enable or disable a script for a profile."""
         try:
-            ovr = self.script_service.set_profile_script_toggle(profile_id, script_id, enabled)
+            ovr = self.script_service.switch_profile_script(profile_id, script_id, enabled)
+            account_bulk.switch_script(self.profile_service, self.script_service, getattr(self, "engine", None),
+                                       [a.id for a in self.profile_service.list_accounts_for_profile(profile_id)],
+                                       script_id, enabled)
             self.scriptsChanged.emit()
             return json.dumps({"success": True, "status": "SAVED", "enabled": ovr.enabled}, ensure_ascii=False)
         except Exception as e:
@@ -3151,10 +3209,9 @@ class ScriptBridge(QObject):
             if not ovr:
                 existing = self.profile_service.storage.list_overrides(account_id=account_id)
                 next_p = max([getattr(o, "priority_index", 0) for o in existing], default=-1) + 1
-                ovr = AccountScriptOverride(account_id=account_id, script_id=script_id, enabled=True, priority_index=next_p, auto_schedule_enabled=False)
-            else:
-                ovr.enabled = True
-            self.profile_service.storage.save_override(ovr)
+                ovr = AccountScriptOverride(account_id=account_id, script_id=script_id, enabled=True, priority_index=next_p)
+                self.profile_service.storage.save_override(ovr)
+            self.script_service.switch_account_script(account_id, script_id, True)
             assigned_ids = self._get_account_assigned_script_ids(account)
             assigned_ids.add(script_id)
             account.assigned_script_id = ",".join(sorted(assigned_ids))
@@ -3353,12 +3410,12 @@ class ScriptBridge(QObject):
                     "error": "Script này chưa được gán tại Profile.",
                     "message": "Script này chưa được gán tại Profile."
                 }, ensure_ascii=False)
-            ovr = self.script_service.set_account_script_toggle(account_id, script_id, enabled)
-            if not enabled and getattr(self, "engine", None) and hasattr(self.engine, "scheduler"):
-                try:
-                    self.engine.scheduler.remove_queued_item(profile_id, account_id, script_id)
-                except Exception:
-                    pass
+            ovr = self.script_service.switch_account_script(account_id, script_id, enabled)
+            try:
+                account_bulk.switch_script(self.profile_service, self.script_service, getattr(self, "engine", None),
+                                           [account_id], script_id, enabled)
+            except Exception as exc:
+                logger.warning("switch saved, schedule not told: %s", exc)
             self.scriptsChanged.emit()
             return json.dumps({"success": True, "status": "SAVED", "enabled": ovr.enabled}, ensure_ascii=False)
         except Exception as e:
@@ -3942,6 +3999,11 @@ class DashboardBridge(QObject):
         self.profile_service = profile_service
         self.script_service = script_service or ScriptService(profile_service.storage)
         self.engine = engine
+        self.look_settings = LookSettings(profile_service.storage)
+        folder = Path(profile_service.storage.storage_path).parent       # next to the farm data
+        self.screen_thumbs = ScreenThumbs(lambda: getattr(self.engine, "_runners", None), folder / "screens")
+        self.city_map = CityMap(folder / "city_map.db")
+        self.journal = Journal(LOG_DIR, self._account_name, lambda key: TASK_TITLE_MAP.get(key, key))
         if engine and hasattr(engine, "resources_updated"):
             engine.resources_updated.connect(lambda *_: self.dashboardUpdated.emit())
         if engine and hasattr(engine, "profile_status_updated"):
@@ -3951,7 +4013,71 @@ class DashboardBridge(QObject):
     def getDashboardData(self) -> str:
         """Return complete dashboard metrics, statuses, and account snapshots."""
         data = build_dashboard_data(self.profile_service, self.script_service, self.engine)
-        return json.dumps(data, ensure_ascii=False)
+        return json.dumps(self.city_map.fill(data), ensure_ascii=False)
+
+    @Slot(str, str, str, result=str)
+    def setCityCoords(self, account_id: str, x: str, y: str) -> str:
+        """Two numbers, or both empty to forget them."""
+        x, y = x.strip(), y.strip()
+        if (x or y) and not (re.fullmatch(r"\d{1,4}", x) and re.fullmatch(r"\d{1,4}", y)):
+            return json.dumps({"success": False, "error": "Tọa độ X và Y là hai số, ví dụ 512 và 748."}, ensure_ascii=False)
+        saved = self.profile_service.update_farm_account(account_id, coord_x=x, coord_y=y)
+        return json.dumps({"success": bool(saved), "error": "" if saved else "Không tìm thấy tài khoản."}, ensure_ascii=False)
+
+    @Slot(result=str)
+    def getWallSettings(self) -> str:
+        """Theme, layout, look of each phone and the version of the app."""
+        return json.dumps({**self.look_settings.read(), "version": app_version()}, ensure_ascii=False)
+
+    @Slot(str, str)
+    def chooseWallSetting(self, key: str, value: str) -> None:
+        self.look_settings.choose(key, value)
+
+    @Slot(str, str)
+    def setDeviceLook(self, profile_id: str, look_json: str) -> None:
+        try:
+            self.look_settings.set_look(profile_id, json.loads(look_json))
+        except ValueError:
+            logger.warning("setDeviceLook: unreadable look")
+
+    @Slot(int, result=str)
+    def getScreenThumbs(self, number: int) -> str:
+        """Small pictures newer than the given number; the page keeps the older ones."""
+        return json.dumps(self.screen_thumbs.newer_than(number))
+
+    def _account_name(self, account_id: str) -> str:
+        account = self.profile_service.storage.get_account(account_id)
+        return account.account_name if account else ""
+
+    @Slot(int, result=str)
+    def getJournal(self, rev: int) -> str:
+        """Steps of the bot in plain words, only those that are new or changed since the given number."""
+        return json.dumps(self.journal.since(rev), ensure_ascii=False)
+
+    @Slot(int, result=str)
+    def getJournalDetail(self, row_id: int) -> str:
+        return json.dumps(self.journal.detail(row_id), ensure_ascii=False)
+
+    @Slot(str, result=str)
+    def getJournalPicture(self, name: str) -> str:
+        """The picture the bot saved at a failure, or nothing when it was cleaned up since."""
+        return self.journal.picture(name) or ""
+
+    @Slot(result=str)
+    def exportLogs(self) -> str:
+        """Ask where to, then pack the whole log for support."""
+        from PyQt6.QtWidgets import QFileDialog
+
+        name = f"nhat-ky-AOZ-{time.strftime('%Y%m%d-%H%M')}.zip"
+        path, _ = QFileDialog.getSaveFileName(None, "Lưu nhật ký", str(Path.home() / "Desktop" / name), "ZIP (*.zip)")
+        if not path:
+            return json.dumps({"success": False, "cancelled": True})
+        try:
+            count = export_logs_archive(path, str(LOG_DIR))
+        except OSError as exc:
+            logger.error("exportLogs failed: %s", exc)
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+        return json.dumps({"success": True, "count": count, "path": path}, ensure_ascii=False)
 
     @Slot()
     def notifyDashboardUpdated(self) -> None:

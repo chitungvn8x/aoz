@@ -294,7 +294,7 @@ window.AOZApp = {
       if (schedBox) schedBox.style.opacity = '1';
       if (schedNotice) schedNotice.style.display = 'none';
       const titleSub = document.querySelector('#studio-script-title + p');
-      if (titleSub) titleSub.innerText = 'Trình tự thực thi tuần tự (Kéo thả để sắp xếp, bấm tên tác vụ để mở rộng tham số)';
+      if (titleSub) titleSub.innerText = 'Các tác vụ chạy lần lượt từ trên xuống. Kéo ⋮⋮ để đổi thứ tự, bấm vào tác vụ để chỉnh tham số.';
     }
   },
 
@@ -1204,7 +1204,7 @@ window.AOZApp = {
       try {
         const res = typeof resJson === 'string' ? JSON.parse(resJson) : resJson;
         if (res.success) {
-          if (typeof showToast === 'function') showToast(`Đã ${enabled ? 'BẬT' : 'TẮT'} kịch bản cho Profile!`);
+          if (typeof showToast === 'function') showToast(`Đã ${enabled ? 'BẬT' : 'TẮT'} kịch bản và lịch tự động cho cả máy!`);
           this.selectProfile(this.selectedProfileId);
         } else {
           if (typeof showToast === 'function') showToast('Lỗi: ' + (res.error || 'Thao tác thất bại'));
@@ -1870,7 +1870,7 @@ window.AOZApp = {
           const res = typeof resJson === 'string' ? JSON.parse(resJson) : resJson;
           if (res.success) {
             if (typeof showToast === 'function') {
-              showToast(enabled ? `Đã BẬT Kịch bản! Các tác vụ con đã được bảo toàn nguyên vẹn.` : `Đã TẮT Kịch bản! Tác vụ con tạm dừng nhưng trạng thái đã lưu được bảo toàn.`);
+              showToast(enabled ? `Đã BẬT kịch bản và lịch tự động của nó cho tài khoản này.` : `Đã TẮT kịch bản và lịch tự động. Cài đặt tác vụ con vẫn được giữ.`);
             }
             const s = (this.currentEffectiveScripts || []).find(it => it.script_id === scriptId);
             if (s) s.enabled = enabled;
@@ -3718,7 +3718,7 @@ window.AOZApp = {
           const res = (typeof resJson === 'string') ? JSON.parse(resJson) : resJson;
           if (res.success) {
             if (typeof closeModal === 'function') closeModal('modal-add-profile-default-script');
-            if (typeof showToast === 'function') showToast(`Đã gán '${scriptName}' làm kịch bản mặc định cho Profile!`);
+            if (typeof showToast === 'function') showToast(`Đã thêm '${scriptName}', đang tắt. Bật ở đây cho cả máy, hoặc bật riêng từng tài khoản trong Tùy biến.`);
             this.selectProfile(this.selectedProfileId);
           } else {
             if (typeof showToast === 'function') showToast(`Lỗi: ${res.error || 'Gán kịch bản thất bại'}`);
@@ -3868,21 +3868,19 @@ window.AOZApp = {
 
       let modeBadge = '';
       if (uiMode === 'GATHER' || rawMode === 'GATHER') {
-        modeBadge = '<span class="badge badge-info" style="font-size: 9.5px;">GATHER</span>';
+        modeBadge = '<span class="badge badge-info" style="font-size: 10.5px;">Tự động</span>';
       } else if (uiMode === 'CRON' || rawMode === 'CRON') {
-        modeBadge = '<span class="badge badge-warning" style="font-size: 9.5px;">CRON</span>';
+        modeBadge = '<span class="badge badge-warning" style="font-size: 10.5px;">Khung giờ</span>';
       } else if (uiMode === 'INTERVAL') {
-        modeBadge = '<span class="badge badge-neutral" style="font-size: 9.5px;">INTERVAL</span>';
+        modeBadge = '<span class="badge badge-neutral" style="font-size: 10.5px;">Chu kỳ</span>';
       }
-
-      const metaScheduleText = (uiMode === 'GATHER' || rawMode === 'GATHER') ? 'Thu gom' : (uiMode === 'CRON' ? 'Khung giờ' : 'Chu kỳ');
 
       card.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: flex-start;">
           <div class="profile-card-title">${s.name}</div>
           ${modeBadge}
         </div>
-        <div class="profile-card-meta">${s.task_count || 0} tác vụ · ${metaScheduleText}</div>
+        <div class="profile-card-meta">${s.task_count || 0} tác vụ</div>
       `;
       container.appendChild(card);
     });
@@ -6437,6 +6435,19 @@ window.AOZApp = {
     this._runNowInFlight = true;
     this.closeV6Dialog();
     this._runNowInFlight = true;
+    this._starting = { ...this._starting, [profileId]: Date.now() };      // its button waits for the answer
+    const answered = (raw) => {
+      this._runNowInFlight = false;
+      delete this._starting[profileId];
+      let res = null;
+      try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { res = null; }
+      const refused = Boolean(res && res.success === false);
+      if (refused && this.runStartTimestamps) delete this.runStartTimestamps[profileId];
+      if (typeof showToast === 'function') {
+        showToast(refused ? `Chưa chạy được. ${res.error || 'Hãy xem Nhật ký hệ thống để biết lý do.'}` : `Đã kích hoạt chạy ngay cho Profile '${profileId}'!`);
+      }
+      this.refreshDashboard(false);
+    };
     const p = (this.dashboardData && Array.isArray(this.dashboardData.rows))
       ? this.dashboardData.rows.find(x => (x.id || x.profile_id) === profileId)
       : null;
@@ -6456,19 +6467,12 @@ window.AOZApp = {
     const targetScriptId = selectedAccEntry?.script_id || p?.account?.script_id || p?.script_id || '';
 
     if (this.bridges.execution_bridge && typeof this.bridges.execution_bridge.runNow === 'function') {
-      this.bridges.execution_bridge.runNow(profileId, targetScriptId || '', targetAccountId || '', (resJson) => {
-        this._runNowInFlight = false;
-        if (typeof showToast === 'function') showToast(`Đã kích hoạt chạy ngay cho Profile '${profileId}'!`);
-        this.refreshDashboard(false);
-      });
+      this.bridges.execution_bridge.runNow(profileId, targetScriptId || '', targetAccountId || '', answered);
     } else if (this.bridges.execution_bridge && typeof this.bridges.execution_bridge.runProfile === 'function') {
-      this.bridges.execution_bridge.runProfile(profileId, (resJson) => {
-        this._runNowInFlight = false;
-        if (typeof showToast === 'function') showToast(`Đã kích hoạt chạy ngay cho Profile '${profileId}'!`);
-        this.refreshDashboard(false);
-      });
+      this.bridges.execution_bridge.runProfile(profileId, answered);
     } else {
       this._runNowInFlight = false;
+      delete this._starting[profileId];
       if (typeof showToast === 'function') showToast(`Đã gửi lệnh chạy ngay cho Profile '${profileId}'!`);
     }
 

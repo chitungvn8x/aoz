@@ -87,12 +87,8 @@
       document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
       document.querySelectorAll('.view-content').forEach(el => el.classList.remove('active'));
 
-      if (window.event && window.event.currentTarget) {
-        window.event.currentTarget.classList.add('active');
-      } else {
-        const navEl = document.querySelector(`.nav-item[onclick*="${tabId}"]`);
-        if (navEl) navEl.classList.add('active');
-      }
+      const navEl = document.querySelector(`.nav-item[onclick*="${tabId}"]`);
+      if (navEl) navEl.classList.add('active');
       let viewEl = document.getElementById('view-' + tabId);
       if (!viewEl && (tabId === 'overview' || tabId === 'dashboard')) {
         viewEl = document.getElementById('view-dashboard') || document.getElementById('view-overview');
