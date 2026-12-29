@@ -3,6 +3,7 @@
     .venv/Scripts/python.exe tools/live_event_boss.py <serial> [--look]     (--look: chi chup, khong bam)
 """
 import argparse
+import importlib
 import os
 import sys
 import time
@@ -43,17 +44,17 @@ class Recorder:
         return self._t.send_key(key)
 
 
-def main():
+def main(module="event_boss", name="EventBoss"):
     p = argparse.ArgumentParser()
     p.add_argument("serial"), p.add_argument("--look", action="store_true")
     a = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-    from event_boss import EventBoss
+    boss_class = getattr(importlib.import_module(module), name)
     from monster_task import MonsterConfig, MonsterTask
     from phone_farm_adapter import PhoneFarmAdapter
     dev = PhoneFarmAdapter(serial=a.serial)
     dev.connect()
-    out = os.path.join(ROOT, "recordings", time.strftime("live_%Y%m%d_%H%M%S_event_boss"))
+    out = os.path.join(ROOT, "recordings", time.strftime("live_%Y%m%d_%H%M%S_") + module)
     os.makedirs(out)
     adapter = Recorder(dev, out)
     print("OUT", out)
@@ -63,7 +64,7 @@ def main():
     print("Man hinh dau:", img.shape, task._detect_state(img))
     if a.look:
         return
-    boss = EventBoss(adapter, screenshot_dir=out, on_recall=lambda: print("DA THU QUAN"))
+    boss = boss_class(adapter, screenshot_dir=out, on_recall=lambda: print("DA THU QUAN"))
     boss.leave()                       # lan chay truoc co the dung giua chung
     ok, state = task._ensure_world_map()
     print("Ban do:", ok, state)

@@ -10,6 +10,7 @@ Fail-closed on unknown state, missing facility context, unresolved strip layout.
 """
 
 import os
+import re
 import pickle
 import time
 from dataclasses import dataclass
@@ -42,7 +43,7 @@ class ArmyConfig:
     troop_slot: int = 1    # 1..2
     collect_only: bool = False
     stop_when_full: bool = True   # no recruiting while troops_full
-    troops_full: bool = False     # set by the engine: the last gather fleets all left full
+    troops_full: bool = False     # set by the engine: troop_check found enough troops for every fleet
     screenshot_dir: Optional[str] = None
 
     @classmethod
@@ -625,6 +626,8 @@ class ArmyTask:
         # counts
         self.recruited_count = 0
         self.collected_count = 0
+        self.troop_ledger = None      # troop_check.TroopLedger, set by the adapter
+        self.check_troops = None      # goes to the garage and updates the ledger
         self.resource_terminated = False
         self.training_slots: List[Dict[str, Any]] = []
         self._facility_context: Optional[str] = None  # "barracks" | "mech"
@@ -698,6 +701,14 @@ class ArmyTask:
                 pass
         return img
 
+    @staticmethod
+    def _panel_heading_read(screenshot) -> bool:
+        """The two label pictures are small and also match bare city ground (S10+ with the garage in view,
+        Farm_Phone_05 2026-12-29), so one heading of the panel must be readable as well."""
+        from screen_text import read_text
+        text = read_text(screenshot, (0, .15, .65, .65))
+        return any(text.find(heading, threshold=.75) for heading in ("chieu mo binh si", "quan ly noi chinh"))
+
     def _panel_content_present(self, screenshot) -> bool:
         """Panel content evidence when header landmark fails (e.g. transient
         'Chiến lực tăng lên' toast overlays the gear header after collect).
@@ -716,7 +727,7 @@ class ArmyTask:
             if self.detect_collect_targets(screenshot):
                 return True
             if self._is_present("frame_barracks_label", screenshot) and self._is_present("frame_mech_workshop_label", screenshot):
-                return True
+                return self._panel_heading_read(screenshot)
         except Exception:
             return False
         return False
@@ -1076,6 +1087,28 @@ class ArmyTask:
         return False
 
     @staticmethod
+    def _reads_countdown(screenshot, slot_id: str) -> bool:
+        """Read the caption of a slot the shape checks missed: ``15:12:41`` with touching digits (S10+ 2026-12-29)."""
+        if not _HAS_CV2 or screenshot is None or getattr(screenshot, "ndim", 0) != 3 or screenshot.shape[0] == 652:
+            return False
+        from screen_text import dark_on_white, read_text
+        h, w = screenshot.shape[:2]
+        box = dict(zip(COLLECT_SLOT_IDS, SLOT_IDLE_REF_BOXES))[slot_id]
+        (x1, y1), (x2, _) = adapt_box_pixel(box, w, h, anchor=AnchorType.CENTER)
+        for middle in (13, 20, 4, -5):         # the caption sits lower on the S10+ and higher on the Note10+
+            strip = screenshot[max(0, y1 + middle - 10):y1 + middle + 10, max(0, x1 - 6):x2 + 14]
+            if strip.shape[0] < 20 or strip.shape[1] < 40:
+                continue
+            for floor in (120, 90):
+                picture = cv2.copyMakeBorder(dark_on_white(strip, floor, 2), 14, 14, 20, 20, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                for scale in (2, 2.5, 3, 3.5):
+                    for line, _box in read_text(picture, None, scale).line_texts():
+                        text = line.replace(" ", "").replace("O", "0").replace("o", "0").replace("A", "4")
+                        if re.fullmatch(r"\d{1,2}:\d{2}([:.]?\d{2})?", text):
+                            return True
+        return False
+
+    @staticmethod
     def _has_countdown_evidence(screenshot, box) -> bool:
         """Conservative visual check for a timer such as ``46:13``.
 
@@ -1131,7 +1164,7 @@ class ArmyTask:
         for slot_id in COLLECT_SLOT_IDS:
             if slot_id in ready_ids:
                 states[slot_id] = ArmySlotState.READY
-            elif slot_id in idle_ids or slot_id in training_ids:
+            elif slot_id in idle_ids or slot_id in training_ids or self._reads_countdown(screenshot, slot_id):
                 states[slot_id] = ArmySlotState.NOT_READY
             else:
                 states[slot_id] = ArmySlotState.UNKNOWN
@@ -1619,11 +1652,24 @@ class ArmyTask:
             self._last_result = col_result
             return col_result
 
-        if _as_bool(self.config.stop_when_full) and _as_bool(self.config.troops_full):
+        enough, checked = _as_bool(self.config.troops_full), False
+        if (_as_bool(self.config.stop_when_full) and self.troop_ledger is not None and callable(self.check_troops)
+                and self.troop_ledger.is_due(self.collected_count)):
+            checked = True
             self._close_army_menu()
+            self.check_troops()
+            enough = self.troop_ledger.enough()
+            if self._check_cancel() or not self._ensure_army_entry():
+                self.lifecycle_state = "FAILED"
+                self._last_result = self._build_result(False, ArmyResultType.FAILED.value,
+                                                       error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
+                return self._last_result
+        if _as_bool(self.config.stop_when_full) and enough:
+            if not checked:                          # after a check the menu is closed already
+                self._close_army_menu()
             self.lifecycle_state = "COMPLETED"
             col_result.summary = (f"Đã đủ quân cho các xe: thu {self.collected_count} lượt lính huấn luyện xong, "
-                                  "không tuyển thêm. Sẽ tuyển lại khi có xe thu thập đi chưa đầy.")
+                                  "không tuyển thêm. Xem lại ở Xưởng xe sau 7 ngày hoặc khi Xưởng xe lên cấp.")
             self._last_result = col_result
             return col_result
 

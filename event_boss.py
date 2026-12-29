@@ -42,9 +42,11 @@ class EventBossLedger:
     """Nho theo tai khoan: ngay da danh xong, ngay da xem ma khong co, ngay gan nhat co su kien, gio thu lai."""
 
     PREFIX = "event_boss:"
+    SISTER = "iron_fist:", "Thiết quyền tận thế"      # khong bao gio cung ngay voi su kien nay (nguoi dung, 29/12/2026)
 
     def __init__(self, storage, account_id: str, clock: Callable[[], float] = time.time):
         self._storage, self._key, self.clock = storage, f"{self.PREFIX}{account_id}", clock
+        self._sister_key = f"{self.SISTER[0]}{account_id}"
 
     def _load(self) -> Dict:
         data = self._storage.load_raw_setting(self._key)
@@ -66,6 +68,9 @@ class EventBossLedger:
         today = game_day(now)
         if data.get("done") == today:
             return "đã đánh xong hôm nay"
+        sister = self._storage.load_raw_setting(self._sister_key)
+        if isinstance(sister, dict) and sister.get("last") == today:
+            return f"hôm nay là ngày của {self.SISTER[1]}"
         since = self._days_since_event(data)
         if since is not None and 1 <= since <= SKIP_DAYS:
             return f"hôm nay không có sự kiện (lần gần nhất {data['last']})"
@@ -176,7 +181,8 @@ def classify(img: np.ndarray, text: ScreenText) -> Page:
 def not_started(img: np.ndarray) -> bool:
     """Bang boss mo duoc truoc ngay danh: dong ho ghi "4d 21:51:37 se bat dau", khong co nut Cong."""
     return any(read_text(img, crop, scale).find("se bat dau", threshold=.7)
-               for scale in (5, 4, 6) for crop in ((.3, .045, .9, .09), (.35, .05, .75, .08)))
+               for scale in (5, 4, 6) for crop in ((.3, .045, .9, .09), (.35, .05, .75, .08),
+                                                   (.3, .095, .9, .135)))   # vao tu cuon lich: hang tab day dong ho xuong
 
 
 def read_count(img: np.ndarray) -> Tuple[Optional[int], Optional[Point]]:
@@ -251,6 +257,8 @@ class _End(Exception):
 class EventBoss(EliteMonster):
     TAG = "EventBoss"
     LOG_FOLDER = "event_boss"
+    EVENT = NAME                             # ten su kien, khong dau (iron_fist dung lai lop nay voi ten khac)
+    TAB = "mat the chu"                      # dong dau cua tab trong Trung tam su kien
 
     def __init__(self, adapter, ledger: Optional[EventBossLedger] = None, on_recall: Callable[[], None] = lambda: None,
                  clock: Callable[[], float] = time.time, max_runtime_s: float = 1500.0, **kwargs):
@@ -370,9 +378,9 @@ class EventBoss(EliteMonster):
             self._esc("thu quan truoc da")
             return
         region = (.4, .24, 1, .94)
-        row = text.find(NAME, region, .72) or read_text(img, (.3, .24, 1, .97), 3.5).find(NAME, region, .72)
+        row = text.find(self.EVENT, region, .72) or read_text(img, (.3, .24, 1, .97), 3.5).find(self.EVENT, region, .72)
         if row:
-            self._tap(row.center, "Mat the chu mau")
+            self._tap(row.center, self.EVENT)
             return
         sig = cv2.resize(cv2.cvtColor(img[int(.26 * len(img)):], cv2.COLOR_BGR2GRAY), (50, 80),
                          interpolation=cv2.INTER_AREA).astype(np.int16)
@@ -380,7 +388,7 @@ class EventBoss(EliteMonster):
         if end or self._scrolls >= 12:
             if len([1 for t, b in text.line_texts() if b[1] > .26 * len(img)]) < 4:
                 self._fail(img, "events_unreadable", "Khong doc duoc danh sach su kien")
-            raise _End("NO_EVENT", "Danh sach khong co Mat the chu mau")
+            raise _End("NO_EVENT", f"Danh sach khong co {self.EVENT}")
         self._list_sig = sig
         self._scrolls += 1
         w, h = img.shape[1], img.shape[0]
@@ -395,7 +403,7 @@ class EventBoss(EliteMonster):
                 return
         if self._via == "calendar" and self._tab_done and text is not None and self._tabs(text):
             if self._miss("count") >= 5:
-                raise _End("NO_EVENT", "Bang Mat the chu mau khong co nut Cong")
+                raise _End("NO_EVENT", f"Bang {self.EVENT} khong co nut Cong")
         else:
             misses = self._miss("unknown")
             if misses >= 12:
@@ -408,13 +416,12 @@ class EventBoss(EliteMonster):
     def _tabs(text: ScreenText) -> List[str]:
         return [t for t, b in text.line_texts() if b[1] < .09 * text.height and b[0] > .13 * text.width]
 
-    @staticmethod
-    def _tab_selected(img, text) -> Optional[bool]:
+    def _tab_selected(self, img, text) -> Optional[bool]:
         """Tab dang mo co nen cam (do that: R-B 126, tab khac -8). None = khong doc duoc tab."""
-        tab = text.find("mat the chu", (.1, 0, 1, .09), .72)
+        tab = text.find(self.TAB, (.1, 0, 1, .09), .72)
         if tab is None:
             return None
-        x, y = tab.center
+        x, y = tab.center[0], round(tab.box[1]) + 6      # tu mep tren: khung chu co luc gom ca dong hai
         part = img[y + 10:y + 16, max(0, x - 34):x + 34].astype(np.int16)
         return float((part[..., 2] - part[..., 0]).mean()) > 40
 
@@ -423,14 +430,14 @@ class EventBoss(EliteMonster):
         region = (.1, 0, 1, .09)
         for source in (text, None, None):
             source = source or read_text(img, (.1, 0, 1, .10), 3 if source is text else 4)
-            tab = source.find("mat the chu", region, .72)
+            tab = source.find(self.TAB, region, .72)
             if tab:
                 self._tab_done = True
-                self._tap(tab.center, "Tab Mat the chu mau")
+                self._tap(tab.center, f"Tab {self.EVENT}")
                 return True
         if self._tabs(text) and self._miss("tab") >= 5:
             self._save(img, "no_tab")
-            raise _End("NO_EVENT", "Trung tam su kien khong co tab Mat the chu mau")
+            raise _End("NO_EVENT", f"Trung tam su kien khong co tab {self.EVENT}")
         return False
 
     # -- danh -------------------------------------------------------------
@@ -441,20 +448,20 @@ class EventBoss(EliteMonster):
         if self._via != "gold" and not self._tab_done:
             if self._tap_tab(img, text):
                 return
-            if not text.find(NAME, (.2, 0, .8, .06), .75):
+            if not text.find(self.EVENT, (.2, 0, .8, .06), .75):
                 self._wait(1)
                 return
             self._tab_done = True            # bang vao tu icon vang: chi co tieu de, khong co tab
         if self._via == "calendar" and self._tab_selected(img, text) is False:
             self._tab_done = False           # cu bam bi nuot: khong duoc danh nham su kien khac
             if self._miss("tab_not_open") >= 5:
-                self._fail(img, "tab_not_open", "Bam tab Mat the chu mau khong an")
+                self._fail(img, "tab_not_open", f"Bam tab {self.EVENT} khong an")
             return
         left, button = read_count(img)
         if left is None:
             tries = self._miss("count")
             if tries == 2 and not_started(img):
-                raise _End("NO_EVENT", "Mat the chu mau chua bat dau")
+                raise _End("NO_EVENT", f"{self.EVENT} chua bat dau")
             if tries >= 5:
                 self._save(img, "no_count")
                 raise _End("FAILED", "Khong doc duoc so luot tren nut Cong")
@@ -475,6 +482,8 @@ class EventBoss(EliteMonster):
             if self._miss("zero") < 2:           # nhin lai lan nua: nham o day la mat ca su kien
                 self._wait(1)
                 return
+            if not self.attacks and not_started(img):    # ghi nham "da xong" thi 5 ngay sau khong xem lai
+                raise _End("NO_EVENT", f"{self.EVENT} chua bat dau")
             raise _End("DONE", "Het luot")
         if self.ledger is not None:
             self.ledger.mark_seen()

@@ -1,6 +1,5 @@
-"""Army stops recruiting while the gather fleets leave full; the troops are read on the Gather formation screen only."""
+"""Army stops recruiting once total troops >= fleets x capacity, read in the garage (user recording 2026-12-28)."""
 import os
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import cv2
@@ -8,7 +7,8 @@ import numpy as np
 import pytest
 
 import army_task as at
-import gather_task as gt
+import troop_check as tc
+from screen_text import read_text
 from aoz_desktop.core.models import FarmAccount
 from aoz_desktop.core.storage import EncryptedLocalStorage
 from aoz_desktop.core.task_adapter import TaskExecutionResult, UnifiedTaskAdapter
@@ -39,160 +39,180 @@ FULL, PART = header("s10_111197_111197"), header("s10_17640_111197")
     (cv2.imread(os.path.join(FIX, "ruins", "formation_empty_p3.png")), None),
     (np.zeros((822, 400, 3), np.uint8), None), (np.zeros((10, 20, 3), np.uint8), None), (None, None)])
 def test_reading_real_headers(img, want):
-    assert gt.read_fleet_fill(img) == want
+    assert tc.read_fleet_fill(img) == want
 
 
 def test_a_covered_digit_gives_no_number():
-    img = FULL.copy()
-    img[39 + 45:39 + 60, 80:84] = 160
-    assert gt.read_fleet_fill(img) is None
+    for x in range(66, 146, 6):
+        img = FULL.copy()
+        img[39 + 45:39 + 60, x:x + 6] = 160
+        assert tc.read_fleet_fill(img) in (None, (111197, 111197))
 
 
-@pytest.mark.parametrize("fill, percent, left, away, want", [
-    ((100, 100), 33, 3, False, True), ((111196, 111197), 25, 4, False, True), ((110000, 111197), 100, 1, False, False),
-    ((90, 100), 33, 3, False, False), ((90, 100), 100, 1, False, False),
-    ((90, 100), 25, 2, False, None),         # got less than its even share: says nothing
-    ((90, 100), None, 2, False, None),       # old preset: share not known
-    ((90, 100), 100, 1, True, None),         # monster fleets hold troops
-    ((100, 100), None, 2, True, True), (None, 100, 1, False, None)])
-def test_judging_one_fleet(fill, percent, left, away, want):
-    assert gt.judge_fleet_fill(fill, percent, left, away) is want
+# --- the garage ---
+
+def shot(name):
+    img = cv2.imread(os.path.join(FIX, "troop_check", name + ".png"))
+    return img
 
 
-class Phone:
-    TARGET_SIZE = (400, 844)
+class Garage:
+    """The city of the recording: garage -> ring -> troops -> formation, back by ESC."""
 
-    def __init__(self, shots):
-        self.shots = shots
-
-    def click(self, *a):
-        return True
+    def __init__(self, page="city", stuck=()):
+        self.page, self.stuck, self.taps, self.keys = page, stuck, [], 0
 
     def capture_game_area(self):
-        return self.shots.pop(0) if len(self.shots) > 1 else self.shots[0]
+        return shot(self.page + "_s10")
+
+    def click(self, x, y):
+        self.taps.append((self.page, x, y))
+        if self.page in self.stuck:
+            return
+        spots = {"city": ("ring", 171, 409), "ring": ("troops", 210, 492), "troops": ("formation", 39, 670)}
+        after, sx, sy = spots.get(self.page, ("lost", -99, -99))
+        assert abs(x - sx) < 22 and abs(y - sy) < 22, f"tap beside the button: {self.taps[-1]}"
+        self.page = after if not (self.page == "ring" and (x, y) == (171, 409)) else "city"
+
+    def send_key(self, key):
+        assert self.page in ("troops", "formation"), "ESC in the city opens the exit window"
+        self.keys, self.page = self.keys + 1, {"formation": "troops", "troops": "city"}[self.page]
 
 
-def gather(shots, **cfg):
-    t = gt.GatherTask(Phone(shots), gt.GatherConfig(resource_type="oil_field", **cfg))
-    t.set_out_button_vn = None
-    t.frames["gather_formation"] = SimpleNamespace(boxes={"set_out": 1}, click_box=lambda *a: True)
-    t.no_troops_frame = None
-    t._wait_for_state = lambda *a, **k: (True, gt.GameState.WORLD_MAP_READY)
-    t.heard = []
-    t.on_fleet_fill = t.heard.append
-    return t
+class Notes:
+    def __init__(self):
+        self.saved, self.failed = [], 0
+
+    def save(self, *numbers):
+        self.saved.append(numbers)
+
+    def note_failure(self):
+        self.failed += 1
 
 
-@pytest.fixture(autouse=True)
-def quick():
-    with patch.object(gt.time, "sleep"), patch.object(gt, "apply_formation_ratio", return_value=True), \
-            patch.object(gt, "save_formation_preset", return_value=True), \
-            patch.object(gt, "select_formation_preset", return_value=True), \
-            patch.object(gt.gather_scheduler, "read_formation_travel_time", return_value=60), \
-            patch.object(gt.gather_scheduler, "prewarm_easyocr_reader"):
-        yield
+def check(phone, tmp_path, **kw):
+    notes = Notes()
+    job = tc.TroopCheck(phone, notes, go_to_garage=lambda: None, sleep_fn=lambda s: None, screenshot_dir=str(tmp_path), **kw)
+    return job.run(), notes
 
 
-def test_each_sent_fleet_is_reported():
-    t = gather([FULL], fleet_count=2)
-    assert t._handle_formation()[0]
-    t.adapter.shots = [PART]
-    assert t._handle_formation()[0]
-    assert t.heard == [True, False]
-    assert [f["fill"] for f in t.dispatched_fleets] == [(111197, 111197), (17640, 111197)]
+def test_reads_the_three_numbers_and_goes_back_to_the_city(tmp_path):
+    phone = Garage()
+    ok, notes = check(phone, tmp_path)
+    assert ok and notes.saved == [(511388, 4, 113697)] and not notes.failed
+    assert [p for p, *_ in phone.taps] == ["city", "ring", "troops"] and phone.keys == 2 and phone.page == "city"
 
 
-def test_two_pictures_must_agree_and_a_failed_dispatch_does_not_count():
-    t = gather([FULL, FULL, PART], fleet_count=1)
-    assert t._handle_formation()[0] and t.heard == [] and t.dispatched_fleets[0]["full"] is None
-    t = gather([FULL], fleet_count=1)
-    t._wait_for_state = lambda *a, **k: (False, None)
-    t._detect_state = lambda sc: gt.GameState.UNKNOWN
-    assert not t._handle_formation()[0] and t.heard == []
+@pytest.mark.parametrize("stuck", ["city", "ring", "troops"])
+def test_a_page_that_does_not_open_is_a_failure_without_numbers(tmp_path, stuck):
+    phone = Garage(stuck=(stuck,))
+    ok, notes = check(phone, tmp_path)
+    assert not ok and notes.saved == [] and notes.failed == 1
 
 
-def test_old_preset_and_older_marches_do_not_say_not_full():
-    t = gather([PART], fleet_count=3, override_preset=False)
-    assert t._handle_formation()[0] and t.heard == []
-    t = gather([PART], fleet_count=4)        # 2 out already: 25% typed although only 2 fleets share the home troops
-    t.active_fleets_at_start = 2
-    assert t._handle_formation()[0] and t.heard == []
+def test_numbers_must_be_seen_twice(tmp_path):
+    values = iter([(113697, 113697), None, (113697, 113697), None, None, None, None, None, None])
+    with patch.object(tc, "read_fleet_fill", lambda img: next(values)):
+        ok, notes = check(Garage(), tmp_path)
+    assert not ok and notes.saved == []
 
 
-def test_an_error_in_the_reading_never_stops_the_dispatch():
-    t = gather([FULL], fleet_count=1)
-    with patch.object(gt, "read_fleet_fill", side_effect=RuntimeError("x")):
-        assert t._handle_formation()[0]
-    t.on_fleet_fill = MagicMock(side_effect=RuntimeError("disk"))
-    assert t._handle_formation()[0] and t.on_fleet_fill.called
+def test_stop_ends_at_once(tmp_path):
+    phone = Garage()
+    ok, notes = check(phone, tmp_path, should_stop=lambda: True)
+    assert not ok and not phone.taps and not notes.failed
 
 
-@pytest.mark.parametrize("pending, want", [(1, []), (0, [False])])
-def test_split_while_monster_fleets_are_out(pending, want):
-    from gather_share import GatherSharePlan
-    heard = []
-
-    class Fake(gt.GatherTask):
-        _detect_state = lambda self, sc: gt.GameState.WORLD_MAP_READY
-
-        def run(self):
-            self.set_out_button_vn = self.no_troops_frame = None
-            self.frames["gather_formation"] = SimpleNamespace(boxes={"set_out": 1}, click_box=lambda *a: True)
-            self._wait_for_state = lambda *a, **k: (True, gt.GameState.WORLD_MAP_READY)
-            assert self._handle_formation()[0]
-            return gt.GatherResult.QUEUE_FULL
-
-    task = UnifiedTaskAdapter("gather_task", Phone([PART]))
-    task._start_time = 0
-    task._gather_return_plan = lambda *a, **k: {"next_wake_at": None, "fleets_out": 1, "refill_retry": False, "fleets": []}
-    task._plan_gather_shares = lambda *a: GatherSharePlan(3, pending, 3, 3)
-    with patch.object(gt, "GatherTask", Fake), patch("formation_ratio.apply_formation_ratio", return_value=True), \
-            patch("fleet_tracker.count_when_visible", lambda t, c, first=None, **k: (0, first)):
-        assert task._run_gather_task({"fleet_count": 3, "_on_fleet_fill": heard.append}).success
-    assert heard == want
+def test_garage_is_found_on_the_small_phone_too_and_by_the_gate():
+    img = shot("gate_note")
+    x, y = tc.find_garage(img)
+    assert abs(x - 50) < 8 and abs(y - 218) < 8
+    with patch.object(tc.cv2, "minMaxLoc", return_value=(0, .1, (0, 0), (0, 0))), patch.object(tc, "find_gate", lambda i: (205, 362)):
+        assert tc.find_garage(img) == (50, 218)
+    assert tc.find_garage(shot("troops_s10")) is None
 
 
 # --- stored per account ---
+
+DAY = 86400.0
+
 
 @pytest.fixture
 def service(tmp_path):
     svc = ProfileService(EncryptedLocalStorage(str(tmp_path / "s.enc"), machine_id="test"))
     svc.acc = svc.add_farm_account(svc.create_profile("P", "PHONE", "serial").id, "A", "a", "x").id
-    svc.send = lambda *fleets, n=3, now=100.0: [svc.record_fleet_fill(svc.acc, f, n, now=now) for f in fleets][-1]
+    svc.now, svc.sure = 1.8e9, True
+    svc.ledger = tc.TroopLedger(svc.storage, svc.acc, lambda: svc.sure, clock=lambda: svc.now)
     return svc
 
 
-def test_unknown_until_as_many_full_fleets_as_the_account_sends(service):
-    assert not service.troops_are_full(service.acc)
-    assert service.send(True, True) is None and service.send(True) is True
-    assert service.troops_are_full(service.acc, now=200.0)
+def test_enough_is_total_against_all_fleets(service):
+    for total, want in ((511388, True), (454788, True), (454787, False)):
+        service.ledger.save(total, 4, 113697)
+        assert service.ledger.enough() is want
 
 
-def test_last_fleet_not_full_decides(service):
-    assert service.send(True, True, False) is False
-    assert service.send(True, True) is False and service.send(True) is True      # also over several runs of one fleet
-    assert service.send(False) is False and not service.troops_are_full(service.acc, now=100.0)
+def test_when_to_look_again(service):
+    ledger = service.ledger
+    assert ledger.is_due() and not ledger.enough()                       # never read
+    ledger.save(100, 2, 100)
+    assert not ledger.is_due(0) and ledger.is_due(1)                     # short: after collecting soldiers
+    ledger.save(200, 2, 100)
+    assert not ledger.is_due(3)                                          # enough: after a week
+    service.now += 7 * DAY
+    assert ledger.is_due(0) and ledger.enough()
 
 
-def test_kept_on_disk_forgotten_with_another_login_and_after_three_days(service, tmp_path):
-    service.send(True, True, True)
-    again = ProfileService(EncryptedLocalStorage(str(tmp_path / "s.enc"), machine_id="test"))
-    assert again.troops_are_full(service.acc, now=101.0) and not again.troops_are_full(service.acc, now=100.0 + 4 * 86400)
+def test_after_a_garage_upgrade(service):
+    ledger = service.ledger
+    ledger.save(200, 2, 100)
+    ledger.garage_upgraded(service.now + 3600)
+    assert not ledger.is_due(1)
+    ledger.save(200, 2, 100)                                             # read while it is still being built
+    service.now += 3601
+    assert ledger.is_due()
+    ledger.save(200, 2, 120)
+    assert not ledger.is_due() and not ledger.enough()
+
+
+def test_failures_keep_the_answer_and_rest_until_the_next_day(service):
+    ledger = service.ledger
+    ledger.save(200, 2, 100)
+    service.now += 8 * DAY
+    ledger.note_failure()
+    assert ledger.is_due() and ledger.enough()
+    ledger.note_failure()
+    assert not ledger.is_due() and ledger.enough()
+    service.now += DAY
+    assert ledger.is_due()
+
+
+def test_other_city_on_screen_is_never_read_or_stored(service):
+    service.sure = False
+    assert not service.ledger.is_due(1)
+    service.ledger.save(200, 2, 100)
+    assert service.ledger.data() == {}
+
+
+def test_kept_on_disk_and_forgotten_with_another_login(service, tmp_path):
+    service.ledger.save(200, 2, 100)
+    again = EncryptedLocalStorage(str(tmp_path / "s.enc"), machine_id="test")
+    assert tc.TroopLedger(again, service.acc, clock=lambda: service.now).enough()
     service.update_farm_account(service.acc, account_name="B", username="a")
-    assert service.troops_are_full(service.acc, now=101.0)
+    assert service.ledger.enough()
     service.update_farm_account(service.acc, username="b")
-    acc = service.storage.get_account(service.acc)
-    assert (acc.troops_full, acc.troops_full_at, acc.full_fleets) == (None, 0.0, 0)
+    assert service.ledger.data() == {}
 
 
 def test_old_accounts_load():
-    old = FarmAccount.from_dict({"profile_id": "p", "account_name": "a", "username": "u", "encrypted_password": "e"})
-    assert old.troops_full is None and old.full_fleets == 0
+    old = FarmAccount.from_dict({"profile_id": "p", "account_name": "a", "username": "u", "encrypted_password": "e",
+                                 "troops_full": True, "troops_full_at": 5.0, "full_fleets": 3})
+    assert old.troop_check is None                # the old answer from the gather screen no longer counts
 
 
 # --- engine ---
 
-def run_task(env, key, during=None, config=None):  # noqa: F811
+def run_task(env, key, during=None, result=None):  # noqa: F811
     """Run one task through the real engine; returns the settings the task got."""
     from aoz_desktop.runtime.engine import ProfileRunner
     from aoz_desktop.runtime.scheduler import PriorityScheduler
@@ -209,7 +229,7 @@ def run_task(env, key, during=None, config=None):  # noqa: F811
         seen.update(next(a for a in [*args, *kwargs.values()] if isinstance(a, dict)))
         if during:
             during(runner, seen)
-        return TaskExecutionResult(key, True, "COMPLETED", "COMPLETED", "x")
+        return TaskExecutionResult(key, True, "COMPLETED", "COMPLETED", "x", **(result or {}))
 
     with patch("entry_recovery.EntryRecovery") as recovery, \
             patch("aoz_desktop.runtime.engine.UnifiedTaskAdapter", side_effect=lambda **_: MagicMock(execute=execute)):
@@ -221,19 +241,29 @@ def run_task(env, key, during=None, config=None):  # noqa: F811
     return seen
 
 
-def test_engine_carries_the_result_from_gather_to_army(env):  # noqa: F811
+def test_engine_gives_the_army_its_ledger(env):  # noqa: F811
     profiles, account = env[1], env[4]
-    assert run_task(env, "army_task")["troops_full"] is False
+    assert "_on_fleet_fill" not in run_task(env, "gather_task")
 
-    def two_full(runner, cfg):
-        cfg["_on_fleet_fill"](True)                              # name on screen not confirmed: not stored
-        assert profiles.storage.get_account(account.id).full_fleets == 0
+    def count(runner, cfg):
+        assert cfg["troops_full"] is False and not cfg["_troop_ledger"].is_due(1)      # name not confirmed yet
         runner._current_account_id = runner._verified_account_id = runner._name_read = account.id
-        for _ in range(cfg["fleet_count"]):
-            cfg["_on_fleet_fill"](True)
+        assert cfg["_troop_ledger"].is_due()
+        cfg["_troop_ledger"].save(511388, 4, 113697)
 
-    run_task(env, "gather_task", two_full)
+    run_task(env, "army_task", count)
+    assert profiles.storage.get_account(account.id).troop_check["total"] == 511388
     assert run_task(env, "army_task")["troops_full"] is True
+
+
+@pytest.mark.parametrize("key, telemetry, want", [
+    ("building_upgrade_task", {"upgraded_building": "building_garage", "dependency_chain": []}, True),
+    ("building_upgrade_task", {"upgraded_building": "building_main_hall", "dependency_chain": ["building_garage"]}, True),
+    ("building_upgrade_task", {"upgraded_building": "building_farm", "dependency_chain": []}, False),
+    ("city_expansion_task", {"garage_upgraded": True}, True), ("city_expansion_task", {"garage_upgraded": False}, False)])
+def test_engine_notes_a_garage_upgrade(env, key, telemetry, want):  # noqa: F811
+    run_task(env, key, result={"telemetry": telemetry})
+    assert bool((env[1].storage.get_account(env[4].id).troop_check or {}).get("recheck_at")) is want
 
 
 def test_harvest_gets_the_city_level_and_the_form_does_not_show_it(env):  # noqa: F811
@@ -282,6 +312,49 @@ def test_otherwise_recruits_as_before(cfg):
     assert t.run().success and t.run_recruitment.called
 
 
+class Ledger:
+    def __init__(self, due, enough):
+        self.due, self.answer, self.asked = due, enough, []
+
+    def is_due(self, collected):
+        self.asked.append(collected)
+        return self.due
+
+    def enough(self):
+        return self.answer
+
+
+@pytest.mark.parametrize("due, before, after, recruits", [
+    (True, False, True, False), (True, True, False, True), (True, False, False, True), (False, True, None, False)])
+def test_counts_after_collecting_and_then_decides(due, before, after, recruits):
+    t = army(troops_full=before)
+    t.troop_ledger, t.check_troops = Ledger(due, after), MagicMock()
+    assert t.run().success
+    assert t.troop_ledger.asked == [2] and t.check_troops.called is due
+    assert t.run_recruitment.called is recruits and t._close_army_menu.call_count == int(due or not recruits)
+
+
+def test_switched_off_never_goes_to_the_garage():
+    t = army(stop_when_full=False)
+    t.troop_ledger, t.check_troops = Ledger(True, True), MagicMock()
+    assert t.run().success and not t.check_troops.called and t.run_recruitment.called
+
+
+def test_adapter_connects_the_check():
+    ledger, seen = MagicMock(), {}
+
+    def run(self):
+        seen["ledger"], seen["ok"] = self.troop_ledger, self.check_troops()
+        self._last_result = self._build_result(True, "SUCCESS")
+
+    with patch.object(at.ArmyTask, "run", run), patch.object(tc.TroopCheck, "run", lambda self: True):
+        assert UnifiedTaskAdapter("army_task", MagicMock()).execute({"_troop_ledger": ledger}).success
+    assert seen == {"ledger": ledger, "ok": True}
+    with patch.object(at.ArmyTask, "run", run), patch.object(tc.TroopCheck, "run", side_effect=RuntimeError("x")):
+        assert UnifiedTaskAdapter("army_task", MagicMock()).execute({"_troop_ledger": ledger}).success
+    assert seen["ok"] is False and ledger.note_failure.called
+
+
 def test_checkbox_and_adapter():
     box = get_task_ui_schema("army_task")["stop_when_full"]
     assert box["title"] == "Dừng tuyển khi đủ quân cho các xe" and box["default"] is True
@@ -290,3 +363,24 @@ def test_checkbox_and_adapter():
             True, f"{self.config.troops_full}/{self.config.stop_when_full}"))):
         res = UnifiedTaskAdapter("army_task", MagicMock()).execute({"troops_full": True})
     assert res.result_type == "True/True"
+
+
+def test_a_screen_after_the_check_is_not_taken_for_the_open_menu():
+    """S10+ 2026-12-29: with the garage in view the small label pictures matched the city ground."""
+    t = at.ArmyTask(MagicMock(), at.ArmyConfig())
+    with patch.object(t, "detect_idle_slot_hits", return_value=[]), patch.object(t, "detect_collect_targets", return_value=[]), \
+            patch.object(t, "_is_present", return_value=True):
+        assert t._panel_content_present(shot("city_s10")) is False
+        assert t._panel_content_present(shot("menu_s10")) is True
+
+
+def test_numbers_of_the_live_run():
+    img = shot("troops_live_s10")[39:]
+    assert tc.read_troops(img, read_text(img)) == (515221, 4)      # 510,041 at home + 5,180 gathering
+
+
+def test_a_clock_with_touching_digits_is_a_training_building():
+    """S10+ 2026-12-29: 15:12:41 in the second barracks was UNKNOWN, which ended the whole army task."""
+    t, img = at.ArmyTask(MagicMock(), at.ArmyConfig()), shot("menu_1512_s10")
+    assert set(t.detect_collection_slot_states(img).values()) == {at.ArmySlotState.NOT_READY}
+    assert [s for s in at.COLLECT_SLOT_IDS if t._reads_countdown(img, s)] == ["r1c2", "r2c1"]       # not "Đang nhàn rỗi"

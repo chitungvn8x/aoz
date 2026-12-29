@@ -102,7 +102,7 @@ INTERNAL_FIELD_KEYS = {
 FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     # (Label, Help text)
     "use_resources": ("Sử dụng túi tài nguyên", "Tự động sử dụng rương/túi tài nguyên khi thiếu nguyên liệu (tuyệt đối không dùng vàng)"),
-    "stop_when_full": ("Dừng tuyển khi đủ quân cho các xe", "Khi các xe thu thập gần nhất đều đi đầy quân, bot chỉ thu lính đã huấn luyện xong, không tuyển thêm. Tự tuyển lại khi có xe đi chưa đầy."),
+    "stop_when_full": ("Dừng tuyển khi đủ quân cho các xe", "Bot vào Xưởng xe đọc tổng quân số, số xe và sức chứa một xe. Tổng quân đủ đầy mọi xe thì chỉ thu lính đã huấn luyện xong, không tuyển thêm. Chưa đủ thì xem lại sau mỗi lần thu lính; đủ rồi thì xem lại sau 7 ngày hoặc khi Xưởng xe lên cấp."),
     "target_level": ("Cấp độ quân huấn luyện", ""),
     "troop_slot": ("Loại quân huấn luyện", ""),
     "barracks_1": ("Doanh trại dũng sĩ 1", "Huấn luyện tại Doanh trại dũng sĩ 1"),
@@ -122,6 +122,7 @@ FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     "override_preset": ("Tối ưu hóa tỷ lệ lính", "Tự động phân bổ lại tỷ lệ các loại lính tối ưu khi xuất trận"),
     "configured_level": ("Cấp độ quái mục tiêu", "Cấp bậc quái vật trên bản đồ thế giới cần tấn công (1 - 30)"),
     "enable_event_boss": ("Đánh Mạt thế chủ mẫu", "Sự kiện khoảng 7 ngày một lần, 10 lượt. Đánh trước quái siêu cấp và quái thường; tự dùng kỹ năng Triệu hồi toàn quân để gọi hết quân về. Ngày không có sự kiện thì bỏ qua."),
+    "enable_iron_fist": ("Thiết quyền tận thế", "Sự kiện khoảng 7 ngày một lần, 10 lượt, đánh bằng toàn bộ quân ngay lần chạy đầu trong ngày. Tự triệu hồi quân về trước; xe nào chưa về được thì vẫn đánh với quân trong thành. Ngày không có sự kiện thì bỏ qua."),
     "enable_elite_monster": ("Đánh quái siêu cấp", "Đánh hết 2 lượt Khiêu chiến Zombie siêu cấp của liên minh trước khi đánh quái thường. Mỗi ngày một lần, lượt mới lúc 7 giờ sáng."),
     "enable_ruins_exploration": ("Thăm dò phế tích", "Mỗi ngày một lần, chạy trước khi đánh quái và thu thập. Gửi toàn bộ quân, chờ quân về rồi mới gửi lượt tiếp. Tự dò tầng cao nhất đánh được ở từng khu vực. Mỗi lượt tốn 5 xăng."),
     "ruins_max_power_ratio": ("Phế tích: thử tầng mới khi quái mạnh tối đa (lần)", "Chỉ thử tầng chưa qua khi lực chiến quái không quá số lần này so với lực chiến quân gửi đi. Mặc định 1.5."),

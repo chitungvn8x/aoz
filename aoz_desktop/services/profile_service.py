@@ -295,7 +295,7 @@ class ProfileService:
         if username is not None and self._login_key(username) != self._login_key(acc.username):
             self._refuse_used_login(username, account_id)
             acc.city_level, acc.city_level_at = None, 0.0        # another login is another city
-            acc.troops_full, acc.troops_full_at, acc.full_fleets = None, 0.0, 0
+            acc.troop_check = None
             self._level_doubts.pop(account_id, None)
         if account_name is not None:
             acc.account_name = account_name
@@ -363,30 +363,6 @@ class ProfileService:
         acc.city_level, acc.city_level_at = level, now
         self.storage.save_account(acc)
         return True
-
-    TROOPS_FULL_VALID_S = 3 * 86400.0        # without a newer gather fleet the army recruits again
-
-    def record_fleet_fill(self, account_id: str, full: bool, fleet_count: int, now: Optional[float] = None) -> Optional[bool]:
-        """A gather fleet of a confirmed account left: full or not. Returns the account's new troops_full.
-
-        One fleet that is not full = too few troops. Enough = as many fleets in a row left full as the account sends.
-        """
-        acc = self.storage.get_account(account_id)
-        if not acc or not isinstance(full, bool):
-            return None
-        if full:
-            acc.full_fleets += 1
-            if acc.troops_full or acc.full_fleets >= max(1, int(fleet_count or 1)):
-                acc.troops_full, acc.troops_full_at = True, time.time() if now is None else now
-        else:
-            acc.troops_full, acc.troops_full_at, acc.full_fleets = False, time.time() if now is None else now, 0
-        self.storage.save_account(acc)
-        return acc.troops_full
-
-    def troops_are_full(self, account_id: str, now: Optional[float] = None) -> bool:
-        acc = self.storage.get_account(account_id)
-        return bool(acc and acc.troops_full
-                    and (time.time() if now is None else now) - acc.troops_full_at < self.TROOPS_FULL_VALID_S)
 
     # City Development is over after this many runs in a row without any icon, spread over this long.
     EMPTY_RUNS_NEEDED = 3

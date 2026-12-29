@@ -844,6 +844,7 @@ class CityExpansionTask:
         self._team_unread = 0                # so lan bam Nang cap ma bang doi xay hien ra khong co nut nao dung duoc
         self._hall_building = False          # Chu thanh dang nang (task Xay dung can biet co gi moi khong)
         self._hall_upgraded = 0
+        self._garage_upgraded = False
         self._hall_level: Optional[int] = None    # cap HIEN TAI cua Chu thanh, chi dat khi da doc chac
         self._hall_level_seen = (0, False)   # (_hall_upgraded, _goal_done) luc doc: khac di la so do da cu
         self._goal_pressed = bool(getattr(self.config, "target_pressed", False))
@@ -942,7 +943,7 @@ class CityExpansionTask:
         self._last_result = CityExpansionTaskResult(
             ok, result.value, summary,
             {**self.stats, "hall_upgraded": self._hall_upgraded, "hall_level": self._known_hall_level(result),
-             "hall_building": self._hall_building,
+             "hall_building": self._hall_building, "garage_upgraded": self._garage_upgraded,
              "target_pressed": self._goal_pressed, "side_job": self.side_job,
              "tap_points": {">".join(hop): n for hop, n in self._good_taps.items()},
              "side_job_until": self._side_until, "side_wait_until": self._side_wait,
@@ -1861,6 +1862,8 @@ class CityExpansionTask:
             return
         if (view.free or view.upgrade) and not is_hall:
             self._hall_left_team()
+        if view.free or view.upgrade:
+            self._garage_upgraded |= bool(text.find("xuong xe", (.3, 0, .7, .12), .8))
         if view.free:
             self.stats["upgrades"] += 1
             self._hall_upgraded += is_hall

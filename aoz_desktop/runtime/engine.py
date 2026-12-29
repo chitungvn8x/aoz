@@ -251,15 +251,19 @@ class ProfileRunner(QObject):
             self._emit("log_emitted", "INFO", "RESOURCES", f"City level {account_id}: {level}")
             self._emit("resources_updated", self.profile_id, account_id)
 
-    def _note_fleet_fill(self, account_id, full, fleet_count) -> None:
-        """A gather fleet left full or not: the army task stops or resumes recruiting by it."""
-        if not self._city_name_confirmed(account_id):
-            return
-        before = self.profile_service.troops_are_full(account_id)
-        now = bool(self.profile_service.record_fleet_fill(account_id, full, fleet_count))
-        if now != before:
-            self._emit("log_emitted", "INFO", "TASK", f"{self._account_name(account_id)}: " + (
-                "quân đã đủ đầy các xe, tạm dừng tuyển thêm" if now else "có xe đi chưa đầy, tuyển quân trở lại"))
+    def _troop_ledger(self, account_id):
+        """What the garage said about this account's troops (total, fleets, capacity) and when to look again."""
+        from troop_check import TroopLedger
+        return TroopLedger(self.profile_service.storage, account_id, lambda: self._city_name_confirmed(account_id))
+
+    def _note_garage_upgrade(self, account_id, city_key: str, res) -> None:
+        """The bot upgraded the garage: a fleet holds more once it is built, so the troops are counted again then."""
+        payload = dict(getattr(res, "telemetry", None) or {})
+        garage = payload.get("garage_upgraded")
+        if city_key == "building_upgrade_task" and res.success:
+            garage = "building_garage" in [payload.get("upgraded_building"), *(payload.get("dependency_chain") or [])]
+        if garage:
+            self._troop_ledger(account_id).garage_upgraded(getattr(res, "next_wake_at", None))
 
     def _read_city_level_on_map(self, account_id, capture) -> None:
         """Just arrived on the World Map: the camera is on the own city, whose label shows its level. No taps.
@@ -1188,8 +1192,10 @@ class ProfileRunner(QObject):
                 profile_id=self.profile_id).get("enabled", True)
             for t in (getattr(self, "_script_tasks", None) or [])[done:])
 
-    def _event_boss_hooks(self, account_id: str, script_id: str, priority_index: int) -> Dict[str, Any]:
+    def _event_boss_hooks(self, account_id: str, script_id: str, priority_index: int,
+                          ledger_class=None) -> Dict[str, Any]:
         from event_boss import EventBossLedger
+        ledger_class = ledger_class or EventBossLedger
 
         def on_recall():
             self._void_gather_times(account_id, script_id, getattr(self, "_gather_follows", False))
@@ -1197,7 +1203,7 @@ class ProfileRunner(QObject):
         def on_wait(at: float):
             self.scheduler.record_event_wake(self.profile_id, account_id, script_id, priority_index, at)
 
-        return {"ledger": EventBossLedger(self.profile_service.storage, account_id),
+        return {"ledger": ledger_class(self.profile_service.storage, account_id),
                 "on_recall": on_recall, "on_wait": on_wait}
 
     def _follows_dynamic_schedule(self, account_id: str, script_id: str) -> bool:
@@ -2048,13 +2054,15 @@ class ProfileRunner(QObject):
                 memory = self._gather_memory.get((account_id, script_id), {})
                 cfg_copy["_refill_retries"] = memory.get("refills", 0)
                 cfg_copy["_gather_fleets"] = memory.get("fleets")
-                fleets = cfg_copy.get("fleet_count")
-                cfg_copy["_on_fleet_fill"] = lambda full: self._note_fleet_fill(account_id, full, 2 if fleets is None else fleets)
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_monster_plan_size"] = getattr(self, "_monster_plan_size", None)
             elif task_key == "monster_task":
                 if cfg_copy.get("enable_event_boss"):
                     cfg_copy["_event_boss"] = self._event_boss_hooks(account_id, script_id, priority_index)
+                if cfg_copy.get("enable_iron_fist"):
+                    from iron_fist import IronFistLedger
+                    cfg_copy["_iron_fist"] = self._event_boss_hooks(account_id, script_id, priority_index,
+                                                                    IronFistLedger)
                 if cfg_copy.get("enable_elite_monster"):
                     from elite_monster import EliteLedger
                     cfg_copy["_elite_ledger"] = EliteLedger(self.profile_service.storage, account_id)
@@ -2077,7 +2085,8 @@ class ProfileRunner(QObject):
                 if getattr(self, "_challenge_now", None):
                     cfg_copy["_challenge_first"] = self._challenge_now
             if city_key == "army_task":
-                cfg_copy["troops_full"] = self.profile_service.troops_are_full(account_id)
+                ledger = self._troop_ledger(account_id)
+                cfg_copy["_troop_ledger"], cfg_copy["troops_full"] = ledger, ledger.enough()
             if city_key in ("city_harvest_task", "gather_task"):
                 cfg_copy["city_level"] = getattr(self.profile_service.storage.get_account(account_id), "city_level", None)
             if city_key == "city_expansion_task":
@@ -2417,6 +2426,7 @@ class ProfileRunner(QObject):
                     account_id, city_key, bool(res.success), str(getattr(res, "result_type", "") or ""),
                     dict(getattr(res, "telemetry", None) or {}), getattr(res, "next_wake_at", None)),
                     str(getattr(res, "summary", "") or ""))
+            self._note_garage_upgrade(account_id, city_key, res)
             # A task that read the Main Hall panel reports it as "hall_level".
             self._note_city_level(account_id, dict(getattr(res, "telemetry", None) or {}).get("hall_level"))
             if not res.success:

@@ -785,6 +785,7 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
         "configured_level",
         "fleet_count",
         "enable_event_boss",
+        "enable_iron_fist",
         "enable_elite_monster",
     ],
     "officer_recruit_task": [
@@ -1043,6 +1044,12 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "default": True,
             "description": "Sự kiện khoảng 7 ngày một lần, 10 lượt. Đánh trước quái siêu cấp và quái thường; tự dùng kỹ năng Triệu hồi toàn quân để gọi hết quân về. Ngày không có sự kiện thì bỏ qua.",
         },
+        "enable_iron_fist": {
+            "title": "Thiết quyền tận thế",
+            "type": "boolean",
+            "default": True,
+            "description": "Sự kiện khoảng 7 ngày một lần, 10 lượt, đánh bằng toàn bộ quân ngay lần chạy đầu trong ngày. Tự triệu hồi quân về trước; xe nào chưa về được thì vẫn đánh với quân trong thành. Ngày không có sự kiện thì bỏ qua.",
+        },
         "enable_elite_monster": {
             "title": "Đánh quái siêu cấp",
             "type": "boolean",
@@ -1113,7 +1120,7 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "title": "Dừng tuyển khi đủ quân cho các xe",
             "type": "boolean",
             "default": True,
-            "description": "Khi các xe thu thập gần nhất đều đi đầy quân, bot chỉ thu lính đã huấn luyện xong và không tuyển thêm. Tự tuyển lại khi có xe đi chưa đầy.",
+            "description": "Bot vào Xưởng xe đọc tổng quân số, số xe và sức chứa một xe. Tổng quân đủ đầy mọi xe thì chỉ thu lính đã huấn luyện xong, không tuyển thêm. Chưa đủ thì xem lại sau mỗi lần thu lính; đủ rồi thì xem lại sau 7 ngày hoặc khi Xưởng xe lên cấp.",
         },
     },
     "officer_recruit_task": {
@@ -2228,6 +2235,7 @@ TASK_AUTHORITATIVE_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "max_dispatches": 0,
         "fleet_count": 2,
         "enable_event_boss": True,
+        "enable_iron_fist": True,
         "enable_elite_monster": True,
         "search_only": False,
         "use_preset": True,

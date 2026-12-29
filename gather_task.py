@@ -14,7 +14,6 @@ import cv2
 import numpy as np
 import pickle
 import random
-import re
 import time
 import os
 from enum import Enum
@@ -112,63 +111,6 @@ def says_locked(screenshot) -> bool:
     picture = dark_on_white(screenshot, 90, 2)
     return any(read_text(picture, (0, .2, 1, .34), scale).find("thanh pho can dat cap", threshold=.8) is not None
                for scale in (3, 2.5, 4))
-
-
-# "in the fleet/capacity" at the top left of the formation screen. Windows OCR drops numbers like 111197, so the
-# fixed-width game font is compared with patterns/Gather/fill_digits.png (0-9 and /). Sizes in px of the
-# 400 px wide frame below the black band, enlarged 4 times.
-_FILL_X, _FILL_Y, _FILL_W, _FILL_H, _FILL_SCALE = 60, 42, 110, 22, 4
-_FILL_START, _FILL_STEP, _FILL_GLYPHS = 24, 25, "0123456789/"
-_FILL_MIN, _FILL_LEAD, _FILL_BRIGHT = 0.80, 0.05, 110
-
-
-def read_fleet_fill(img) -> Optional[Tuple[int, int]]:
-    """(troops in the fleet, capacity) from the header of the Gather formation screen; None = not sure."""
-    if not isinstance(img, np.ndarray) or img.ndim != 3 or img.shape[1] != 400:
-        return None
-    lit = np.flatnonzero(img[:img.shape[0] // 4].mean(axis=(1, 2)) > 8)
-    sheet = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns", "Gather", "fill_digits.png"),
-                       cv2.IMREAD_GRAYSCALE)
-    if not len(lit) or sheet is None:
-        return None
-    y = int(lit[0]) + _FILL_Y
-    area = img[y:y + _FILL_H, _FILL_X:_FILL_X + _FILL_W].max(axis=2)
-    if area.shape != (_FILL_H, _FILL_W):
-        return None
-    area = cv2.resize(area, None, fx=_FILL_SCALE, fy=_FILL_SCALE, interpolation=cv2.INTER_CUBIC)
-    text = ""
-    for x in range(_FILL_START, area.shape[1] - _FILL_STEP - 3, _FILL_STEP):
-        if area[24:62, x + 3:x + _FILL_STEP - 3].max() < _FILL_BRIGHT:
-            break                            # end of the number
-        window = area[20:66, x - 3:x + _FILL_STEP + 3]
-        scores = sorted(((float(cv2.matchTemplate(window, sheet[:, i * _FILL_STEP:(i + 1) * _FILL_STEP],
-                                                  cv2.TM_CCOEFF_NORMED).max()), glyph)
-                         for i, glyph in enumerate(_FILL_GLYPHS)), reverse=True)
-        if scores[0][0] < _FILL_MIN or scores[0][0] - scores[1][0] < _FILL_LEAD:
-            return None
-        text += scores[0][1]
-    match = re.fullmatch(r"([1-9]\d{0,6})/([1-9]\d{2,6})", text)
-    if not match or int(match[1]) > int(match[2]):
-        return None
-    return int(match[1]), int(match[2])
-
-
-def judge_fleet_fill(fill: Optional[Tuple[int, int]], percent: Optional[int], fleets_left: int,
-                     troops_away: bool = False) -> Optional[bool]:
-    """Does this fleet leave full? None = no conclusion.
-
-    The percentage counts from the troops at home. A fleet that is not full says "too few troops" only when it got
-    at least its even share of them (percent known, not smaller than 100/fleets_left) and no monster fleet is out.
-    Full = within 0.5%: one unit counts for up to 10 troops, so the last few places stay empty (111196/111197).
-    """
-    if fill is None:
-        return None
-    inside, capacity = fill
-    if inside * 200 >= capacity * 199:
-        return True
-    if percent is None or troops_away or percent < round(100 / max(1, fleets_left)):
-        return None
-    return False
 
 
 def selected_search_tab(img, boxes) -> Optional[str]:
@@ -357,8 +299,6 @@ class GatherTask:
         self.adapter = adapter
         self.config = config
         self.screenshot_dir = config.screenshot_dir or "debug/gather"
-        self.on_fleet_fill = None        # called with True/False after a fleet left full / not full
-        self.share_of_home = None        # (percent, fleets left, monster fleets out) when the adapter made the split
         self._tab_refused = False
         self.rng = random  # tests put a random.Random(seed) here
         self._locked_resources: set = set()  # the game said: city level too low
@@ -1144,25 +1084,6 @@ class GatherTask:
 
         return False
 
-    def _note_fleet_fill(self, first, percent: Optional[int]) -> None:
-        """Just before Set Out: is this fleet full? Two pictures must agree. Never stops the dispatch."""
-        self._pending_fill = self._pending_full = None
-        try:
-            fill = read_fleet_fill(first)
-            if fill is None or fill != read_fleet_fill(self._capture_screenshot()):
-                return
-            left, away = max(1, (self.config.fleet_count or 1) - (getattr(self, "active_fleets_at_start", None) or 0)
-                             - self.successful_dispatches), False
-            if self.share_of_home is not None:       # split made by the adapter (monster fleets were out)
-                percent, left, away = self.share_of_home
-            self._pending_fill, self._pending_full = fill, judge_fleet_fill(fill, percent, left, away)
-            print(f"[FORMATION] Quân trên xe {fill[0]}/{fill[1]} -> "
-                  f"{ {True: 'đầy', False: 'chưa đầy', None: 'không kết luận'}[self._pending_full] }")
-        except InterruptedError:
-            raise
-        except Exception as e:
-            print(f"[GatherTask] Could not read the fleet's troops: {e}")
-
     def _click_set_out(self, screenshot: cv2.Mat) -> bool:
         """Click the Set Out button on Formation screen."""
         formation_complete_at = time.perf_counter()
@@ -1257,7 +1178,6 @@ class GatherTask:
         except Exception as e:
             print(f"[GatherTask] Could not read formation travel time: {e}")
         self._travel_time_read = travel_sec is not None
-        self._note_fleet_fill(fresh, percent)
         travel_sec = travel_sec or 60
         self.last_travel_time_seconds = travel_sec
         self._pending_fleet_travel_time = travel_sec
@@ -1965,14 +1885,7 @@ class GatherTask:
                 "travel_read": bool(getattr(self, "_travel_time_read", False)),
                 "dispatch_timestamp": getattr(self, "_set_out_at", None) or time.time(),
                 "resource_type": self.config.resource_type,
-                "fill": getattr(self, "_pending_fill", None),
-                "full": getattr(self, "_pending_full", None),
             }
-            if fleet_info["full"] is not None and callable(self.on_fleet_fill):
-                try:
-                    self.on_fleet_fill(fleet_info["full"])
-                except Exception as e:
-                    print(f"[GatherTask] Could not save the fleet's troops: {e}")
             if not hasattr(self, "dispatched_fleets") or self.dispatched_fleets is None:
                 self.dispatched_fleets = []
             self.dispatched_fleets.append(fleet_info)

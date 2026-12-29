@@ -7,6 +7,7 @@ and dynamic next_wake_at extraction (specifically for GatherTask).
 
 from __future__ import annotations
 
+import importlib
 import math
 import time
 import threading
@@ -650,7 +651,6 @@ class UnifiedTaskAdapter:
         gather_max_disp = share_plan.slots if share_plan is not None else available_dispatches
         g_cfg.max_dispatches = gather_max_disp
         self._task_instance.active_fleets_at_start = active_fleets
-        self._task_instance.on_fleet_fill = cfg.get("_on_fleet_fill")
 
         # Real-time World Map active fleet check before each scan pass:
         # Enforces concurrent fleet limit on map (never dispatch beyond fleet_count).
@@ -738,8 +738,6 @@ class UnifiedTaskAdapter:
                 if percent < 100 and not apply_formation_ratio(self.device_adapter, percent):
                     logger.warning("[GatherAdapter] Formation ratio failed; Set Out aborted.")
                     return False
-                self._task_instance.share_of_home = (
-                    percent, share_plan.slots - share_plan.sent, share_plan.pending > 0)
                 # "Final fleet" = set out with the formation as it is, no preset.
                 self._task_instance.successful_dispatches = max(current_dispatches, fc - 1)
                 try:
@@ -851,8 +849,8 @@ class UnifiedTaskAdapter:
         if self._stop_event.is_set() or self._cancel_event.is_set():
             raise InterruptedError("Monster task stopped by the user.")
 
-    def _run_event_boss(self, hooks, screenshot_dir) -> str:
-        """The "Mạt thế chủ mẫu" event (10 fights, about every 7 days), before all other monsters.
+    def _run_event_boss(self, hooks, screenshot_dir, label="Mạt thế chủ mẫu", source=("event_boss", "EventBoss")) -> str:
+        """The "Mạt thế chủ mẫu" or "Thiết quyền tận thế" event (10 fights, about every 7 days), before other monsters.
 
         Needs every troop at home, so it runs first. Never fails the Monster task.
         hooks: ledger, on_recall (gather fleets were called home), on_wait(time) (recall skill cools down).
@@ -862,10 +860,9 @@ class UnifiedTaskAdapter:
             ledger = hooks.get("ledger")
             reason = ledger.skip_reason() if ledger is not None else None
             if reason:
-                logger.info("[MonsterAdapter] Event boss skipped: %s", reason)
-                return f"; Mạt thế chủ mẫu: {reason}"
-            from event_boss import EventBoss
-            boss = EventBoss(
+                logger.info("[MonsterAdapter] %s skipped: %s", label, reason)
+                return f"; {label}: {reason}"
+            boss = getattr(importlib.import_module(source[0]), source[1])(
                 self.device_adapter, to_map=self._task_instance._ensure_world_map, ledger=ledger, on_recall=hooks.get("on_recall") or (lambda: None),
                 screenshot_dir=screenshot_dir,
                 should_stop=lambda: self._stop_event.is_set() or self._cancel_event.is_set())
@@ -874,16 +871,16 @@ class UnifiedTaskAdapter:
                 boss.leave()  # an interrupted run may have left the phone on one of its screens
                 on_map, _ = self._task_instance._ensure_world_map()
             if not on_map:
-                return "; Mạt thế chủ mẫu: không về được bản đồ, sẽ thử lại lần sau"
+                return f"; {label}: không về được bản đồ, sẽ thử lại lần sau"
             result = boss.run()
             self._monster_stop_check()
             if result.retry_at and hooks.get("on_wait"):
                 hooks["on_wait"](result.retry_at)
-            return f"; Mạt thế chủ mẫu: đánh {result.attacks} lượt, {result.summary}"
+            return f"; {label}: đánh {result.attacks} lượt, {result.summary}"
         except Exception as exc:
             self._monster_stop_check()
-            logger.exception("[MonsterAdapter] Event boss failed; continuing with the other monsters")
-            return f"; Mạt thế chủ mẫu lỗi: {exc}"
+            logger.exception("[MonsterAdapter] %s failed; continuing with the other monsters", label)
+            return f"; {label} lỗi: {exc}"
 
     def _run_elite_monster(self, ledger, screenshot_dir) -> str:
         """Super monster fights (2 per game day) before the normal ones.
@@ -1011,10 +1008,16 @@ class UnifiedTaskAdapter:
             event_enabled = as_bool("enable_event_boss", cfg.get("enable_event_boss", False))
         except ValueError:
             event_enabled = False
+        try:
+            fist_enabled = as_bool("enable_iron_fist", cfg.get("enable_iron_fist", False))
+        except ValueError:
+            fist_enabled = False
         m_cfg.wait_home_at_end = bool(cfg.get("_wait_home_at_end", True))
         self._task_instance = MonsterTask(self.device_adapter, m_cfg)
         self._task_instance.run_while_waiting = cfg.get("_run_while_waiting")
         event_note = self._run_event_boss(cfg.get("_event_boss"), screenshot_dir) if event_enabled else ""
+        fist_note = self._run_event_boss(cfg.get("_iron_fist"), screenshot_dir, "Thiết quyền tận thế",
+                                         ("iron_fist", "IronFist")) if fist_enabled else ""
         elite_note = self._run_elite_monster(cfg.get("_elite_ledger"), screenshot_dir) if elite_enabled else ""
         loop_result = None
         if cfg.get("_max_dispatches_explicit", False) and max_dispatches == 0:
@@ -1045,7 +1048,7 @@ class UnifiedTaskAdapter:
             summary += (f" (dispatched={loop_result.total_dispatches}, "
                         f"marches_on_map_at_start={start_active})")
             logger.info("[MonsterAdapter] %s", summary)
-        summary += event_note + elite_note
+        summary += event_note + fist_note + elite_note
 
         return TaskExecutionResult(
             task_key=self.canonical_key,
@@ -1174,6 +1177,23 @@ class UnifiedTaskAdapter:
     def _go_to_gate(self) -> bool:
         """The troop gate (Quản lý bộ đội), left end of the wall."""
         return self._move_camera(("UP", 250), ("RIGHT", 80))
+
+    def _go_to_garage(self) -> bool:
+        """The garage (Xưởng xe), left of the Main Hall and above the troop gate."""
+        return self._move_camera(("RIGHT", 200), ("UP", 70))
+
+    def _check_troops(self, ledger) -> bool:
+        """Total troops, fleets and fleet capacity, read in the garage. Never raises except for Stop."""
+        try:
+            from troop_check import TroopCheck
+            return TroopCheck(self.device_adapter, ledger, go_to_garage=self._go_to_garage,
+                              should_stop=self._stop_requested).run()
+        except InterruptedError:
+            raise
+        except Exception:
+            logger.exception("[ArmyAdapter] Troop check failed; the last answer stays")
+            ledger.note_failure()
+            return False
 
     def _go_to_science(self) -> bool:
         """The science centre (zone 02)."""
@@ -1390,6 +1410,10 @@ class UnifiedTaskAdapter:
             except Exception:
                 self._task_instance = cls_obj(self.device_adapter, **(cfg or {}))
 
+        if self.canonical_key == "army_task" and (cfg or {}).get("_troop_ledger") is not None:
+            self._task_instance.troop_ledger = cfg["_troop_ledger"]
+            self._task_instance.check_troops = lambda: self._check_troops(cfg["_troop_ledger"])
+
         raw_res = None
         if hasattr(self._task_instance, "run"):
             raw_res = self._task_instance.run()
@@ -1416,7 +1440,7 @@ class UnifiedTaskAdapter:
                     error_code=getattr(lr, "error_code", None),
                     next_wake_at=getattr(lr, "next_wake_at", None),
                     telemetry=(dict(getattr(lr, "payload", None) or {})
-                               if self.canonical_key in ("city_expansion_task", "city_development_task") else {}),
+                               if self.canonical_key in ("city_expansion_task", "city_development_task", "building_upgrade_task") else {}),
                 )
 
         success = bool(raw_res)
