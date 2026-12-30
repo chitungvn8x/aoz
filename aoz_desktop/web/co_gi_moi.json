@@ -1,5 +1,12 @@
 [
   {
+    "date": "30/12/2026",
+    "items": [
+      "Lỗi ở phần giao diện được ghi vào nhật ký kỹ thuật, app không tự tắt nữa.",
+      "Có công cụ đo tải máy: chạy do_may.bat lúc bot đang làm việc, sau 1 phút có kết quả."
+    ]
+  },
+  {
     "date": "29/12/2026",
     "items": [
       "Mỗi máy chỉ còn một nút: Chạy ngay, chạy được thì đổi thành Dừng và ngược lại. Chạy một farm không chờ đến lượt nằm trong menu ba chấm.",

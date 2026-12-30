@@ -20,6 +20,7 @@ try:
 except Exception:
     pass
 
+from aoz_desktop.core import crash_guard, load_probe
 from aoz_desktop.core.logger import setup_desktop_logging
 
 
@@ -61,6 +62,8 @@ def _tell_user(message: str) -> None:
 def main():
     _ensure_qt_dll_directories()
     setup_desktop_logging(ROOT_DIR)
+    crash_guard.install(ROOT_DIR)
+    load_probe.start(ROOT_DIR)
     logger = logging.getLogger("aoz_desktop.launcher")
 
     # Enable high DPI scaling
@@ -85,6 +88,7 @@ def main():
                 from PyQt6.QtCore import Qt
                 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
+            crash_guard.log_qt_messages()
             QApplication.setHighDpiScaleFactorRoundingPolicy(
                 Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
             )
