@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import json
 import linecache
+import logging
 import os
 import sys
 import threading
@@ -11,6 +12,7 @@ import time
 from collections import Counter
 from typing import Any, Dict, Optional, Tuple
 
+logger = logging.getLogger("aoz_desktop.load_probe")
 STEP_S = 0.25
 OCR = "Đọc chữ (OCR)"
 MATCH = "Dò hình"
@@ -45,17 +47,24 @@ def kind_of(frame: Any, is_main: bool) -> Tuple[str, str]:
     return kind, place or inner.f_code.co_name
 
 
-def _seconds(handle: int) -> float:
+def _windows():
+    """Own copy of kernel32 that keeps the interpreter lock: with a busy bot, giving it up for each of
+    the many short calls means queueing behind every other thread again and again."""
+    kernel = ctypes.PyDLL("kernel32")
+    kernel.OpenThread.restype = ctypes.c_void_p
+    return kernel
+
+
+def _seconds(kernel: Any, handle: int) -> float:
     """CPU seconds one thread has used."""
     times = [ctypes.c_ulonglong() for _ in range(4)]
-    if not ctypes.windll.kernel32.GetThreadTimes(ctypes.c_void_p(handle), *map(ctypes.byref, times)):
+    if not kernel.GetThreadTimes(ctypes.c_void_p(handle), *map(ctypes.byref, times)):
         return 0.0
     return (times[2].value + times[3].value) / 1e7
 
 
 def measure(seconds: float) -> Dict[str, Any]:
-    kernel = ctypes.windll.kernel32
-    kernel.OpenThread.restype = ctypes.c_void_p
+    kernel = _windows()
     handles: Dict[int, Optional[int]] = {}
     used: Dict[int, float] = {}
     kinds, places = Counter(), Counter()
@@ -71,9 +80,9 @@ def measure(seconds: float) -> Dict[str, Any]:
                     continue
                 if native not in handles:
                     handles[native] = kernel.OpenThread(0x0040, False, native)      # only to read its times
-                    used[native] = _seconds(handles[native] or 0)
+                    used[native] = _seconds(kernel, handles[native] or 0)
                     continue
-                now = _seconds(handles[native] or 0)
+                now = _seconds(kernel, handles[native] or 0)
                 spent, used[native] = max(0.0, now - used[native]), now
                 known += spent
                 if thread.ident == me:
@@ -104,12 +113,21 @@ def _watch(folder: str) -> None:
             with open(ask, encoding="utf-8") as file:
                 seconds = min(300.0, float(file.read()))
             os.remove(ask)
-            got = json.dumps(measure(seconds), ensure_ascii=False)
-            with open(answer + ".tmp", "w", encoding="utf-8") as file:
-                file.write(got)
-            os.replace(answer + ".tmp", answer)
-        except (OSError, ValueError):
+        except (OSError, ValueError):           # still being written: next time
             continue
+        try:
+            got = measure(seconds)
+        except Exception as exc:
+            logger.exception("load probe failed")
+            got = {"error": repr(exc)}
+        for _ in range(10):                     # a virus scanner may hold the new file for a moment
+            try:
+                with open(answer + ".tmp", "w", encoding="utf-8") as file:
+                    json.dump(got, file, ensure_ascii=False)
+                os.replace(answer + ".tmp", answer)
+                break
+            except OSError:
+                time.sleep(.5)
 
 
 def start(root: str) -> None:

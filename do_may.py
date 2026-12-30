@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 LOGS = ROOT / "logs"
+NOT_ASKED = "App không trả lời: app chưa mở, hoặc đang chạy bản cũ (hãy đóng và mở lại app)."
 SCRIPT = r"""
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 $o=Get-CimInstance Win32_OperatingSystem
@@ -32,7 +33,7 @@ def snapshot() -> dict:
     return got
 
 
-def report(first: dict, last: dict, inside: dict | None) -> str:
+def report(first: dict, last: dict, inside: dict | None, why: str = NOT_ASKED) -> str:
     wall = last["at"] - first["at"]
     logical = last["logical"]
     old = {(p["i"], p["n"]): p["t"] for p in first["p"]}
@@ -62,14 +63,16 @@ def report(first: dict, last: dict, inside: dict | None) -> str:
     lines += [f"  {ram[n]:7.0f} MB  {n}" + (f" x{count[n]}" if count[n] > 1 else "")
               for n in sorted(ram, key=ram.get, reverse=True)[:10]]
     lines += ["", "BÊN TRONG APP AOZ"]
-    if inside:
+    if inside and "error" in inside:
+        lines.append("  Đo bên trong app bị lỗi: " + inside["error"])
+    elif inside:
         total = sum(inside["kinds"].values()) or 1
         lines += [f"  {v * 100 / total:5.1f}%  {v:6.1f} giây CPU  {k}"
                   for k, v in sorted(inside["kinds"].items(), key=lambda x: -x[1])]
         lines += [f"  Số luồng Python: {inside['threads']}", "", "  Chỗ tốn nhất trong code:"]
         lines += [f"  {v:6.1f} giây CPU  {k}" for k, v in inside["places"].items()]
     else:
-        lines.append("  App không trả lời: app chưa mở, hoặc đang chạy bản cũ (hãy đóng và mở lại app).")
+        lines.append("  " + why)
     return "\n".join(lines) + "\n"
 
 
@@ -82,14 +85,16 @@ def main(seconds: float = 60) -> Path:
     ask.write_text(str(seconds), encoding="utf-8")
     time.sleep(seconds)
     last = snapshot()
-    end = time.monotonic() + 15
-    while not answer.exists() and not ask.exists() and time.monotonic() < end:
+    taken = not ask.exists()
+    end = time.monotonic() + (60 if taken else 0)
+    while not answer.exists() and time.monotonic() < end:
         time.sleep(.5)
     ask.unlink(missing_ok=True)
+    waited = "App đã nhận yêu cầu nhưng quá bận, chưa kịp trả lời." if taken else NOT_ASKED
     inside = json.loads(answer.read_text(encoding="utf-8")) if answer.exists() else None
     answer.unlink(missing_ok=True)
     path = LOGS / f"do_may_{time.strftime('%Y%m%d_%H%M%S')}.txt"
-    text = report(first, last, inside)
+    text = report(first, last, inside, waited)
     path.write_text(text, encoding="utf-8-sig")
     print(text + f"\nĐã lưu: {path}")
     return path
