@@ -195,6 +195,51 @@ def test_unconfirmed_press_is_never_followed_by_a_second_one(monkeypatch):
     assert game.pressed == [("building_farm", 5)] and got.building == "building_farm" and got.done_at
 
 
+def test_known_lowest_level_saves_opening_every_copy(monkeypatch):
+    game, memory = Fake(monkeypatch, {"building_farm": [8, 6, 7, 6]}), {}
+    game.go(memory=memory)
+    assert memory["floors"] == {"building_farm": 6}
+    game.city["building_farm"], game.runs = [8, 7, 7, 6], []
+    game.go(memory=memory)
+    assert game.pressed[-1] == ("building_farm", 6) and len(game.runs) == 1          # nang ngay, khong di vong hai
+    game.city["building_farm"], game.runs = [8, 7, 7, 7], []
+    game.go(memory=memory)
+    assert game.pressed[-1] == ("building_farm", 7) and memory["floors"] == {"building_farm": 7}
+
+
+def test_a_lowest_copy_that_is_not_found_again_does_not_waste_the_others(monkeypatch):
+    """Farm 29/12: ban Lv.8 khong tim lai duoc, Lv.9 va Lv.10 bi bo, doi xay nghi 40 phut."""
+    game = Fake(monkeypatch, {"building_farm": [10, 8, 9]})
+    walk = bu.BuildingUpgradeTask.run
+
+    def run(task, cancel_token=None):
+        if task.pick is not None:
+            game.city["building_farm"] = [10, 9]
+        return walk(task, cancel_token)
+    monkeypatch.setattr(bu.BuildingUpgradeTask, "run", run)
+    assert game.go().level == 9 and game.pressed == [("building_farm", 9)]
+    assert any("khong tim lai duoc ban Lv.8" in n for n in game.notes)
+
+
+def test_a_kind_that_waits_for_the_main_hall_is_not_opened_again_for_hours(monkeypatch):
+    game, memory = Fake(monkeypatch, {"building_farm": [8], "building_camp": [10]}, {("building_farm", 8): rows(hall=False)}), {}
+    game.go(memory=memory)
+    assert set(memory["skip"]) == {"building_farm", "building_camp"}
+    game.runs = []
+    game.go(memory=memory)
+    assert not {"building_farm", "building_camp"} & {k for k, _ in game.runs}
+    memory["skip"] = dict.fromkeys(memory["skip"], time.time() - 1)
+    game.runs = []
+    game.go(memory=memory)
+    assert {"building_farm", "building_camp"} <= {k for k, _ in game.runs}
+
+
+def test_lack_of_resources_is_looked_at_again_next_time(monkeypatch):
+    game, memory = Fake(monkeypatch, {"building_farm": [6]}, {("building_farm", 6): rows(oil=(9000, 10010))}), {}
+    game.go(memory=memory)
+    assert "building_farm" not in memory["skip"]
+
+
 def test_stop_button_ends_the_search(monkeypatch):
     game = Fake(monkeypatch, {"building_farm": [6]})
 

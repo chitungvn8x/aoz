@@ -164,7 +164,7 @@ def test_building_task_uses_the_second_team(name, state):
 
 # -- lowest copy -----------------------------------------------------------------------------------------------------
 
-def city(monkeypatch, target, levels, blocked=()):
+def city(monkeypatch, target, levels, blocked=(), **cfg):
     """run() over copies with these levels; only the panels are simulated. Returns (task, result, taps per walk, upgraded)."""
     taps, upgraded, shown = [], [], {}
     copies = [(.2 + .15 * i, .5) for i in range(len(levels))]
@@ -209,7 +209,7 @@ def city(monkeypatch, target, levels, blocked=()):
         dress(s)
         return s
     monkeypatch.setattr(bu, "CopySurvey", survey)
-    task = make(target, np.zeros((844, 400, 3), np.uint8))
+    task = make(target, np.zeros((844, 400, 3), np.uint8), **cfg)
     dress(task)
 
     def press():
@@ -227,6 +227,18 @@ def test_lowest_copy_is_upgraded(monkeypatch):
 def test_a_mine_at_the_free_level_ends_the_search(monkeypatch):
     result, seen, tapped, upgraded = city(monkeypatch, FARM, [12, 5, 11])
     assert (seen, tapped, upgraded) == ([0, 1], [1], [1])
+
+
+def test_the_lowest_level_of_last_time_ends_the_search(monkeypatch):
+    seen = {}
+    real = bu.BuildingUpgradeTask._finalize_run
+    monkeypatch.setattr(bu.BuildingUpgradeTask, "_finalize_run",
+                        lambda self: (seen.update({type(self).__name__: dict(self._copy_floors)}), real(self))[1])
+    assert city(monkeypatch, FARM, [12, 9, 11, 9])[1] == [0, 1, 2, 3] and seen["BuildingUpgradeTask"] == {FARM: 9}
+    assert city(monkeypatch, FARM, [12, 9, 11, 9], copy_floors={FARM: 9}) == (R.INSUFFICIENT_RESOURCES, [0, 1], [1], [1])
+    # every copy went up since: all are opened once more and the new lowest level is remembered
+    assert city(monkeypatch, FARM, [12, 10, 11], copy_floors={FARM: 9})[1:] == ([0, 1, 2], [1], [1])
+    assert seen["BuildingUpgradeTask"] == {FARM: 10}
 
 
 def test_blocked_and_capped_copies_are_passed_over(monkeypatch):

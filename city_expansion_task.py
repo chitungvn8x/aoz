@@ -60,6 +60,8 @@ class Screen(str, Enum):
     BUILD_NEW = "BUILD_NEW"              # bang xay moi, nut Mien phi / Kien tao
     EVENT = "EVENT"                      # Ke Hoach 7 Ngay (game bat buoc ghe mot lan)
     CHEST = "CHEST"                      # "Su dung nhanh ruong vat tu"
+    GOLD_BUY = "GOLD_BUY"                # "Ngai se su dung vang de mua" phan tai nguyen thieu: khong bao gio bam
+    INSTANT = "INSTANT"                  # "Lap tuc hoan thanh Nang cap", nut ghi Mien phi hoac gia vang
     OFFER = "OFFER"
     CONQUER = "CONQUER"      # dieu kien cong chiem mot cong trinh hoang
     FEATURE = "FEATURE"      # "Da mo tinh nang moi", nut Tiep tuc
@@ -108,6 +110,9 @@ class CityExpansionConfig:
     side_jobs: bool = True           # thieu tai nguyen thi cho doi xay nang mo / trai linh (side_upgrade)
     side_job_until: float = 0.0      # doi xay dang lam viec phu toi gio nay: khong tang toc cho no
     side_wait_until: float = 0.0     # lan truoc tim khap ma khong co viec phu nao hop: toi gio nay moi tim lai
+    side_memory: Optional[Dict] = None    # cap thap nhat da biet cua tung loai (side_upgrade), do phai mo lai tung nha
+    # Chi tim viec cho doi xay dang ranh roi dung: {"need": {...}, "short": [...]} cua cong trinh dang cho tai nguyen
+    side_only: Optional[Dict] = None
     tap_points: Optional[Dict[str, int]] = None    # "bang>cong trinh" -> diem bam da mo dung o lan chay truoc
     save_frames: bool = False        # luu anh khi mo nham cong trinh / khong doc duoc gio (engine bat)
     dry_run: bool = False            # chi ghi log, khong bam
@@ -249,6 +254,10 @@ def classify(img: np.ndarray, text: ScreenText) -> Screen:
     f = text.find
     if f("thoat game ngay bay gio chu", (0, .25, 1, .75), .7):
         return Screen.EXIT_GAME
+    if f("ngai se su dung vang de mua", (0, .25, 1, .65), .82):
+        return Screen.GOLD_BUY
+    if f("lap tuc hoan thanh", (.1, .25, .9, .45), .78) and f("ngai muon dung mot it vang de", (0, .35, 1, .60), .8):
+        return Screen.INSTANT
     # Hoi thoai co the hien de len ca bang khac (vd. bang Thang cap).
     if f("bo qua", (.75, 0, 1, .20)):
         return Screen.DIALOG
@@ -933,7 +942,10 @@ class CityExpansionTask:
         self._side_busy = False              # doi xay dang ban vi viec phu cua lan chay truoc
         self._side_until = float(getattr(self.config, "side_job_until", 0) or 0)
         self._side_wait = float(getattr(self.config, "side_wait_until", 0) or 0)
+        self._side_memory: Dict = {k: dict(v) for k, v in (getattr(self.config, "side_memory", None) or {}).items()}
         self.side_job: Optional[str] = None
+        self._instant_tries = 0
+        self._before_free: Optional[Tuple] = None    # trang thai truoc khi bam Mien phi, de tra lai neu game doi vang
         self._guided = 0
         self._wake_at: Optional[float] = None
         self._still_sig: Optional[np.ndarray] = None
@@ -966,6 +978,10 @@ class CityExpansionTask:
         self._cancelled = False
         self._running = True
         self._started = time.time()
+        only = getattr(self.config, "side_only", None)
+        if only:
+            self._main_need = dict(only.get("need") or {}), list(only.get("short") or [])
+            self._finish = _Stop(CityExpansionResult.COMPLETED, "Tim viec cho doi xay dang ranh")
         try:
             self._loop()
             raise _Stop(CityExpansionResult.TECHNICAL_FAILURE, "Vong lap ket thuc bat thuong")
@@ -983,7 +999,8 @@ class CityExpansionTask:
              "hall_building": self._hall_building, "garage_upgraded": self._garage_upgraded,
              "target_pressed": self._goal_pressed, "side_job": self.side_job,
              "tap_points": {">".join(hop): n for hop, n in self._good_taps.items()},
-             "side_job_until": self._side_until, "side_wait_until": self._side_wait,
+             "side_job_until": self._side_until, "side_wait_until": self._side_wait, "side_memory": self._side_memory,
+             "side_only": bool(getattr(self.config, "side_only", None)),
              "target_reached": result == CityExpansionResult.TARGET_LEVEL_REACHED}, None if ok else f"ERR-CE-{result.value}",
             self._wake_at if ok else None)
         self._log("DONE", f"{result.value}: {summary} {self.stats}")
@@ -1073,6 +1090,8 @@ class CityExpansionTask:
             Screen.CLEAR_LOST: self._on_clear_lost,
             Screen.BUILD_NEW: self._on_build_new,
             Screen.CHEST: self._on_chest,
+            Screen.GOLD_BUY: lambda i, t: self._short_of_resources("Thieu tai nguyen, game doi mua bang vang (khong mua)"),
+            Screen.INSTANT: self._on_instant,
             Screen.OFFER: self._on_offer, Screen.CONQUER: self._on_conquer,
             Screen.BANNER: lambda i, t: self._close_banner(i),
             Screen.PROTECTION: self._on_protection, Screen.FEATURE: self._on_feature,
@@ -1243,13 +1262,34 @@ class CityExpansionTask:
             ok = _plain_button(img, "xac nhan", (x - .16, y - .025, x + .16, y + .025))
         self._chest_tries += 1
         if ok is None or self._chest_tries > 4:
-            self._just_built = self._hall_building = False     # nut Nang cap chi mo bang ruong, chua xay gi
-            self._goal_pressed = False
-            self._finish = _Stop(CityExpansionResult.INSUFFICIENT_RESOURCES,
-                                 "Thieu tai nguyen, ruong trong tui khong du (khong dung vang)")
-            self._esc("khong du ruong tai nguyen")
+            self._short_of_resources("Thieu tai nguyen, ruong trong tui khong du (khong dung vang)")
             return
         self._tap(ok, "Xac nhan dung ruong tai nguyen trong tui")
+
+    def _short_of_resources(self, why: str) -> None:
+        """Nut Nang cap chi mo bang ruong / bang mua bang vang: chua xay gi."""
+        self._just_built = self._hall_building = False
+        self._goal_pressed = False
+        if self._finish is None:
+            self._finish = _Stop(CityExpansionResult.INSUFFICIENT_RESOURCES, why)
+        self._esc(why)
+
+    def _on_instant(self, img, text) -> None:
+        """Nut Mien phi doi khi mo them bang hoi 'dung vang de hoan thanh'. Chi bam khi nut ghi ro Mien phi, khong co so."""
+        free = _plain_button(img, "mien phi", (.30, .60, .70, .67)) if self._instant_tries < 3 else None
+        if free is not None and self._finish is None:
+            self._instant_tries += 1
+            self._expect = "PLAN"
+            self._tap(free, "Mien phi (bang hoi dung vang)")
+            return
+        if self._before_free is not None:
+            (self.stats["free_finishes"], self._hall_upgraded, self._hall_building, self._goal_done) = self._before_free
+            self._before_free = None
+        self._team_free = None
+        if self._finish is None:
+            self._wake_at = time.time() + FREE_FINISH_S + 60           # it hon 5 phut nua la cong trinh tu xong
+            self._finish = _Stop(CityExpansionResult.OUT_OF_SPEEDUPS, "Game doi vang de hoan thanh ngay: cho cong trinh tu xong")
+        self._esc("bang hoi dung vang, khong bam")
 
     def _on_lost(self, img, text) -> None:
         skip = text.find("bo qua", (0, .55, .5, 1))
@@ -1305,7 +1345,8 @@ class CityExpansionTask:
 
     def _on_city(self, img, text) -> None:
         self._formation_tries = 0
-        self._press = None
+        self._press = self._before_free = None
+        self._instant_tries = 0
         self._settle_team_free()
         if self._goal_building and not self._goal_done:      # tang toc het gio thi doi xay ve 0/1, khong con gi de doc
             self._goal_done = build_team_is_idle(img, find_build_team_icon(img, .66))
@@ -1314,7 +1355,7 @@ class CityExpansionTask:
             self._hall_building = False
             raise self._goal_stop("Chu thanh da nang xong")
         if self._finish is not None:
-            if self._finish.result == CityExpansionResult.INSUFFICIENT_RESOURCES:
+            if self._finish.result == CityExpansionResult.INSUFFICIENT_RESOURCES or getattr(self.config, "side_only", None):
                 self._do_side_job(img)
             raise self._finish
         h, w = img.shape[:2]
@@ -1441,16 +1482,18 @@ class CityExpansionTask:
         now = time.time()
         need, short = self._main_need or ({}, [])
         budget = min(600.0, self._started + self.config.max_runtime_s - now - 60)
-        skip = "khong ro cong trinh chinh thieu tai nguyen gi" if not short else "sap het gio cua task" if budget < 60 \
+        only = getattr(self.config, "side_only", None)
+        skip = "khong ro cong trinh chinh thieu tai nguyen gi" if not short and not only else "sap het gio cua task" if budget < 60 \
             else f"moi tim khap cach day khong lau, con {int(self._side_wait - now) // 60} phut" if now < self._side_wait \
             else "doi xay khong ranh" if not build_team_is_free(img, find_build_team_icon(img, .66)) else None
         if skip:
             self._log("SIDE", f"Khong tim viec phu: {skip}")
             return
         import side_upgrade
-        self._log("SIDE", f"Cong trinh chinh can {need}, thieu {short}: tim viec phu cho doi xay")
+        self._log("SIDE", f"Cong trinh chinh can {need}, thieu {short}: tim viec phu cho doi xay" if short
+                  else "Khong con cong trinh chinh: tim viec cho doi xay")
         found = side_upgrade.run_side_job(self._building_config, self._raw_adapter, self._recovery(), self._wait, need, short,
-                                          lambda text: self._log("SIDE", text), budget, lambda: self._wait(0))
+                                          lambda text: self._log("SIDE", text), budget, lambda: self._wait(0), memory=self._side_memory)
         why = self._finish.summary
         if found.building:
             self.side_job = f"{found.building} Lv.{found.level}"
@@ -1655,6 +1698,8 @@ class CityExpansionTask:
         self._team_free, self._team_free_tries = None, 0      # nut o bang doi xay chi mo bang nay
         view = read_speedup(img, text)
         if view.free:
+            if self._before_free is None:
+                self._before_free = self.stats["free_finishes"], self._hall_upgraded, self._hall_building, self._goal_done
             self.stats["free_finishes"] += 1
             self._hall_upgraded += self._hall_building
             self._hall_building = False
@@ -1902,6 +1947,7 @@ class CityExpansionTask:
         if view.free or view.upgrade:
             self._garage_upgraded |= bool(text.find("xuong xe", (.3, 0, .7, .12), .8))
         if view.free:
+            self._before_free = self.stats["free_finishes"], self._hall_upgraded, self._hall_building, self._goal_done
             self.stats["upgrades"] += 1
             self._hall_upgraded += is_hall
             self._goal_done = level == goal - 1

@@ -398,6 +398,9 @@ class BuildingUpgradeConfig:
     camp_max_level: int = 10
     # Several copies of one type (mines, barracks...): look at all of them, then upgrade the lowest. None = auto.
     lowest_first: Optional[bool] = None
+    # Level of the lowest upgradable copy seen last time (levels only rise): a copy at that level is taken at once
+    # instead of opening every copy again. {building key: level}
+    copy_floors: Optional[Dict[str, int]] = None
     # Obey the limits above. None = auto (on for PhoneFarmAdapter, whose panels can be read).
     enforce_level_limits: Optional[bool] = None
 
@@ -1561,6 +1564,8 @@ class BuildingUpgradeTask:
         ) else {}
         self._lowest_first = self._phone_checks and self.config.lowest_first is not False
         self._pick: Optional[Copy] = None                # lowest copy found by the survey of this run
+        self._copy_floors: Dict[str, int] = dict(self.config.copy_floors or {})
+        self._main_need: Optional[Tuple[Dict[str, int], List[str]]] = None      # what the panel asks for / what is short
         self._limit_note: Optional[str] = None           # what the last level check said, for the user
         self.scanner = CityScanner(
             adapter=self.adapter,
@@ -3135,6 +3140,7 @@ class BuildingUpgradeTask:
         self._error = None
         self._resource_replenish_confirmed = False
         self._limit_note = None
+        self._main_need = None
         self._set_lifecycle("RUNNING", "CMD_START")
 
         try:
@@ -3231,6 +3237,8 @@ class BuildingUpgradeTask:
                     return self._finalize_run()
                 if survey.fit:
                     self._pick = min(survey.fit)
+                    if survey._result is not BuildingUpgradeResult.CANCELLED and self._pick.level <= GAME_MAX_LEVEL:
+                        self._copy_floors[target_key] = self._pick.level       # every copy was seen
                     self._report_progress("CITY_SCANNING", f"{len(survey.fit)} copies can be upgraded; lowest is Lv.{self._pick.level}.")
                     target_zones = [self._pick.zone] + [z for z in target_zones if z != self._pick.zone]
                 self._mark_zone00_verified(False, "UNKNOWN_ZONE")       # the survey left the camera anywhere
@@ -3512,6 +3520,9 @@ class BuildingUpgradeTask:
             # ESC on the clean city opens the exit-game modal. Standard
             # threshold: the panel strip scores ~0.53 on a clean 400x844 city.
             screen_after_confirm = self._capture_screen()
+            if self._phone_checks and self._refuse_gold_prompt(screen_after_confirm):
+                self._result = BuildingUpgradeResult.INSUFFICIENT_RESOURCES
+                return self._finalize_run()
             if (
                 screen_after_confirm is not None
                 and self._match_landmark(screen_after_confirm, "building_upgrade_panel", roi_norm=self.store.get_ref_box("building_upgrade_panel")) is not None
@@ -4743,6 +4754,36 @@ class BuildingUpgradeTask:
         self._dependency_chain = [canonical]
         return self._resolve_dependencies(target_key=canonical)
 
+    def _refuse_gold_prompt(self, screen: Optional[np.ndarray]) -> bool:
+        """The game offers to buy the missing resources (or the finished building) with gold: close it, press nothing.
+
+        Told by its words: the gold button looks much like the free confirmation of the chest dialog
+        (template score .65 against a limit of .70 on the farm, 2026-12-29).
+        """
+        if screen is None or getattr(screen, "size", 0) == 0:
+            return False
+        try:
+            from screen_text import asks_for_gold, read_text
+            if not asks_for_gold(read_text(screen)):
+                return False
+        except ImportError:                              # no text recognition on this computer
+            return False
+        self._error = "Thiếu tài nguyên, game đòi mua bằng vàng: không mua"
+        self.last_error_code = "ERR_INSUFFICIENT_RESOURCES"
+        self._report_progress("CHECKING_RESOURCES", "Gold prompt closed, nothing bought.")
+        self._press_esc()
+        self.sleep_fn(0.5)
+        self._press_esc()
+        return True
+
+    def _note_main_need(self, screen: Optional[np.ndarray]) -> None:
+        """What this building needs, so that filler work leaves it alone (see side_upgrade)."""
+        try:
+            from side_upgrade import main_need
+            self._main_need = main_need(screen)
+        except Exception as exc:
+            logger.warning("[RESOURCES] Panel not read: %s", exc)
+
     def _handle_resource_guard(self) -> BuildingUpgradeResult:
         """
         Evaluate resource availability.
@@ -4761,6 +4802,8 @@ class BuildingUpgradeTask:
             return BuildingUpgradeResult.SUCCESS
 
         # Resources are missing
+        if self._phone_checks:
+            self._note_main_need(screen)
         if not self.config.use_resources:
             self._error = "Insufficient resources and use_resources is False"
             self._press_esc()
@@ -4778,6 +4821,8 @@ class BuildingUpgradeTask:
             self.sleep_fn(1.0)
 
         screen_dialog = self._capture_screen()
+        if self._refuse_gold_prompt(screen_dialog):
+            return BuildingUpgradeResult.INSUFFICIENT_RESOURCES
 
         # Gold, diamond instant-build, and VIP speed-up prompts are all
         # forbidden. Optional landmarks make new prompt templates fail closed
@@ -4817,6 +4862,8 @@ class BuildingUpgradeTask:
             self._click_norm(use_match[0], use_match[1])
             self.sleep_fn(getattr(self.config, "ClickDelay", .8))
             screen_dialog = self._capture_screen()
+            if self._refuse_gold_prompt(screen_dialog):
+                return BuildingUpgradeResult.INSUFFICIENT_RESOURCES
             if self._match_landmark(screen_dialog, "building_resource_gold", threshold=.78) is not None:
                 self.last_error_code = "ERR_GOLD_FORBIDDEN"
                 self._press_esc()
@@ -4831,6 +4878,8 @@ class BuildingUpgradeTask:
         if confirm_match is not None:
             self._click_norm(confirm_match[0], confirm_match[1])
             self.sleep_fn(1.0)
+            if self._phone_checks and self._refuse_gold_prompt(self._capture_screen()):
+                return BuildingUpgradeResult.INSUFFICIENT_RESOURCES
             if used_resource_item:
                 after_use = self._capture_screen()
                 if self._match_landmark(after_use, "building_resource_gold", threshold=.78) is not None:
@@ -4879,6 +4928,9 @@ class BuildingUpgradeTask:
             "error_code": error_code,
             "help_sent": self._help_sent,
             "elapsed_time": round((self._end_time - self._start_time), 3),
+            "main_need": self._main_need[0] if self._main_need else {},
+            "main_short": self._main_need[1] if self._main_need else [],
+            "copy_floors": dict(self._copy_floors),
         }
         summary = f"BuildingUpgrade result={self._result.value}, state={self._state.value}"
         if self._error:
@@ -4948,7 +5000,7 @@ class CopySurvey(BuildingUpgradeTask):
         # Mines come at Lv.5 for free, so a copy at that level cannot be beaten: stop looking.
         from side_upgrade import MINE_FLOOR, MINES
         target = BUILDING_KEY_ALIASES.get(self.config.target_building, self.config.target_building)
-        self._floor = MINE_FLOOR if target in MINES else 1
+        self._floor = max(MINE_FLOOR if target in MINES else 1, int((self.config.copy_floors or {}).get(target) or 0))
 
     def _check_cancellation(self, cancel_token=None) -> bool:
         if self.parent is not None and self.parent._check_cancellation(self.token):

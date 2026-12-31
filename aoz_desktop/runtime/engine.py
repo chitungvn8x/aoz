@@ -1717,6 +1717,9 @@ class ProfileRunner(QObject):
                         break
                 self.scheduler._task_offsets[cycle_key] = step_idx
 
+            if not self._stop_event.is_set() and profile.status != "BLOCKED":
+                self._run_filler_build(profile, account_id, script_id, priority_index, script.tasks, history_start)
+
             if profile.status == "BLOCKED":
                 self._emit("log_emitted", "ERROR", "SCRIPT", f"Script '{script.name}' halted: Profile '{profile.name}' is BLOCKED.")
                 self._current_task_key = None
@@ -1913,6 +1916,69 @@ class ProfileRunner(QObject):
         finally:
             self._challenge_now = None
             self._challenge_tried = True             # once in this cycle; the quest step does not repeat it
+
+    _filler_now = None                       # what the filler build of this moment must leave alone; None = no filler
+
+    def _filler_reason(self, profile, account_id: str, script_id: str, tasks, history) -> Optional[Dict[str, Any]]:
+        """Why an idle build team may take filler work at the end of this script; None when it may not.
+
+        * The script's own upgrade lacks resources: filler work must leave it what it needs.
+        * City Expansion is over and no script of the account upgrades buildings: mines, barracks and workshop go on.
+        """
+        normalize = self.script_service.registry.normalize_key
+        progress = self.profile_service.city_progress(account_id)
+        now = time.time()
+
+        def enabled(sid, wanted) -> bool:
+            script = self.script_service.get_script(sid)
+            return any(normalize(t.task_key) in wanted and self.script_service.resolve_effective_task_state(
+                account_id=account_id, script_id=sid, task_key=t.task_key, profile_id=profile.id).get("enabled", True)
+                for t in (script.tasks if script else []))
+
+        if now < float(progress.get("side_wait_until") or 0):
+            return None
+        need: Dict[str, int] = {}
+        short: List[str] = []
+        lacking = False
+        for item in history:
+            if normalize(item.get("task_key") or "") != "building_upgrade_task" or item.get("result_type") not in (
+                    "INSUFFICIENT_RESOURCES", "GOLD_CONFIRMATION_BLOCKED"):
+                continue
+            seen = item.get("telemetry") or {}
+            if not seen.get("main_short"):
+                return None                          # panel not read for certain: nothing may be spent
+            lacking = True
+            for kind, amount in seen["main_need"].items():
+                need[kind] = max(need.get(kind, 0), amount)
+            short += [kind for kind in seen["main_short"] if kind not in short]
+        if lacking:
+            return {"need": need, "short": short}
+        if not progress.get("expansion_done") or now < float(progress.get("hall_done_at") or 0) \
+                or not enabled(script_id, self.LIFECYCLE_TASKS):
+            return None
+        for script in self.script_service.list_scripts():
+            if self.script_service.is_script_assigned_enabled(profile.id, account_id, script.id) \
+                    and enabled(script.id, ("building_upgrade_task",)):
+                return None                          # that script decides what is built
+        return {"need": {}, "short": []}
+
+    def _run_filler_build(self, profile, account_id, script_id, priority_index, tasks, history_start) -> None:
+        """Last step of a script: do not leave the build team idle (one building, see side_upgrade)."""
+        try:
+            self._filler_now = self._filler_reason(profile, account_id, script_id, tasks, self.task_history[history_start:])
+        except Exception as e:
+            logger.exception("[RUNTIME] Filler build skipped: %s", e)
+            self._filler_now = None
+        if self._filler_now is None:
+            return
+        self._current_step_text = "Việc xây thay thế (đội xây đang rảnh)"
+        self._task_status = "RUNNING"
+        self._task_started_ts = time.time()
+        self._last_task_error = None
+        try:
+            self._execute_single_task_with_recovery(profile, account_id, script_id, priority_index, "city_expansion_task")
+        finally:
+            self._filler_now = None
 
     def _run_steps_while_waiting(self, profile, account_id, script_id, priority_index,
                                  tasks, first_step, done, seconds) -> Optional[bool]:
@@ -2128,7 +2194,10 @@ class ProfileRunner(QObject):
         city_key = self.script_service.registry.normalize_key(task_key)
         reason = ""
         stuck_result = False                 # the task itself reported that it could not reach its first screen
-        if city_key in self.LIFECYCLE_TASKS and self.profile_service.city_task_done(account_id, city_key):
+        filler = self._filler_now
+        if filler is not None:
+            self._current_task_name = "Việc xây thay thế"
+        elif city_key in self.LIFECYCLE_TASKS and self.profile_service.city_task_done(account_id, city_key):
             reason = "Bỏ qua: tài khoản này đã làm xong hẳn tác vụ"
         elif city_key == "city_development_task" and self._development_has_nothing_new(account_id, script_id, profile):
             reason = ("Bỏ qua: lượt trước không thấy việc gì, chờ vài giờ để kiểm tra lại"
@@ -2195,8 +2264,12 @@ class ProfileRunner(QObject):
             if city_key == "city_expansion_task":
                 # target_pressed: pressed last time, but the app stopped before it was confirmed
                 progress = self.profile_service.city_progress(account_id)
-                cfg_copy.update({k: progress[k] for k in ("target_pressed", "side_job_until", "side_wait_until", "tap_points") if progress.get(k)})
+                cfg_copy.update({k: progress[k] for k in ("target_pressed", "side_job_until", "side_wait_until", "side_memory", "tap_points") if progress.get(k)})
                 cfg_copy["save_frames"] = True
+                if filler is not None:
+                    cfg_copy.update(side_only=filler, max_runtime_s=900.0)
+            if city_key == "building_upgrade_task":
+                cfg_copy["copy_floors"] = self.profile_service.city_progress(account_id).get("copy_floors")
             adapter_wrapper = UnifiedTaskAdapter(
                 task_key=task_key,
                 adapter=self._device_adapter,
@@ -2530,6 +2603,9 @@ class ProfileRunner(QObject):
                     dict(getattr(res, "telemetry", None) or {}), getattr(res, "next_wake_at", None)),
                     str(getattr(res, "summary", "") or ""))
             self._note_garage_upgrade(account_id, city_key, res)
+            if city_key == "building_upgrade_task":
+                self.profile_service.note_copy_floors(
+                    account_id, dict(getattr(res, "telemetry", None) or {}).get("copy_floors") or {})
             # A task that read the Main Hall panel reports it as "hall_level".
             self._note_city_level(account_id, dict(getattr(res, "telemetry", None) or {}).get("hall_level"))
             if not res.success:
@@ -2555,7 +2631,8 @@ class ProfileRunner(QObject):
             # Register task-specific dynamic deadlines without overwriting the
             # other source (gather return versus building completion).
             if (res.next_wake_at is not None and res.next_wake_at > time.time()
-                    and (task_key != "building_upgrade_task" or self._follows_dynamic_schedule(account_id, script_id))):
+                    and ((task_key != "building_upgrade_task" and filler is None)
+                         or self._follows_dynamic_schedule(account_id, script_id))):
                 record_wake = (
                     self.scheduler.record_building_wake
                     if task_key in ("building_upgrade_task", "city_expansion_task", "city_development_task")

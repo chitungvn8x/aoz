@@ -83,6 +83,14 @@ class ScreenText:
         return max(hits, key=lambda h: h.score) if hits else None
 
 
+GOLD_PROMPTS = ("ngai se su dung vang de mua", "ngai muon dung mot it vang de")
+
+
+def asks_for_gold(text: "ScreenText") -> bool:
+    """Popup giua man hinh hoi dung vang (mua phan tai nguyen thieu, hoac hoan thanh ngay)."""
+    return any(text.find(p, (0, .20, 1, .70), .82) for p in GOLD_PROMPTS)
+
+
 def _union(words: Sequence[Word]) -> Box:
     return (min(w.box[0] for w in words), min(w.box[1] for w in words),
             max(w.box[2] for w in words), max(w.box[3] for w in words))

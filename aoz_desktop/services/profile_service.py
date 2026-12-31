@@ -401,7 +401,7 @@ class ProfileService:
                 "retired_scripts"]
         if task_key == "city_expansion_task":
             drop += ["expansion_done", "hall_done_at", "target_pressed", "no_plan_told",
-                     "side_job_until", "side_wait_until"]
+                     "side_job_until", "side_wait_until", "side_memory"]
         for key in drop:
             state.pop(key, None)
         state["development_due"] = True
@@ -444,6 +444,26 @@ class ProfileService:
                 return ["development_stalled"]
         return []
 
+    @staticmethod
+    def _keep_side_job(state: Dict[str, Any], payload: Dict[str, Any], now: float) -> None:
+        """The build team's filler job (side_upgrade): when it ends, when to look again, what the last search saw."""
+        for key in ("side_job_until", "side_wait_until"):
+            if float(payload.get(key) or 0) > now:
+                state[key] = float(payload[key])
+            else:
+                state.pop(key, None)
+        if payload.get("side_memory"):
+            state["side_memory"] = payload["side_memory"]
+
+    def note_copy_floors(self, account_id: str, floors: Dict[str, int]) -> None:
+        """Level of the lowest copy of each building type, for the next Building Upgrade of this account."""
+        acc = self.storage.get_account(account_id)
+        state = dict(getattr(acc, "city_progress", None) or {})
+        if acc and floors and floors != state.get("copy_floors"):
+            state["copy_floors"] = dict(floors)
+            acc.city_progress = state
+            self.storage.save_account(acc)
+
     def record_city_progress(self, account_id: str, task_key: str, success: bool, result_type: str,
                              payload: Dict[str, Any], next_wake_at: Optional[float] = None) -> List[str]:
         """Remember what City Expansion / City Development reached. Returns the milestones to tell the user:
@@ -452,6 +472,13 @@ class ProfileService:
         if not acc:
             return []
         now = time.time()
+        if payload.get("side_only"):         # only looked for work for an idle build team: says nothing about the expansion
+            state = dict(acc.city_progress or {})
+            self._keep_side_job(state, payload, now)
+            if state != (acc.city_progress or {}):
+                acc.city_progress = state
+                self.storage.save_account(acc)
+            return []
         events: List[str] = []
         state = {"development_due": True, "hall_building": False, **(acc.city_progress or {})}
         if task_key == "city_development_task":
@@ -463,11 +490,7 @@ class ProfileService:
                 state["target_pressed"] = True
             elif "target_pressed" in payload:
                 state.pop("target_pressed", None)
-            for key in ("side_job_until", "side_wait_until"):          # the build team's filler job (side_upgrade)
-                if float(payload.get(key) or 0) > now:
-                    state[key] = float(payload[key])
-                else:
-                    state.pop(key, None)
+            self._keep_side_job(state, payload, now)
             if "tap_points" in payload:          # which tap opened the right building after 'Chuyen tiep'
                 if payload["tap_points"]:
                     state["tap_points"] = dict(payload["tap_points"])
@@ -492,6 +515,8 @@ class ProfileService:
                 hall_done, state["hall_building"] = True, False
             state["hall_building"] = state["hall_building"] or bool(payload.get("hall_building"))
             state["development_due"] = state["development_due"] or plots > 0 or hall_done
+            if hall_done and state.get("side_memory"):       # buildings that waited for the Main Hall may go on
+                state["side_memory"] = {**state["side_memory"], "skip": {}}
         if state != acc.city_progress:
             acc.city_progress = state
             self.storage.save_account(acc)

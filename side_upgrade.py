@@ -132,6 +132,9 @@ MINE_FLOOR = 5                       # mo da duoc nang mien phi toi Lv.5: khong 
 MAX_BUILD_S = 2 * 3600
 MISSING_SHARE = .10
 BUDGET_S = 600.0                     # tong thoi gian di tim
+MAX_PICKS = 3                        # khong tim lai duoc ban thap nhat thi thu ban hop ke tiep, toi da chung nay lan
+SKIP_KIND_S = 6 * 3600               # ca loai deu vuong dieu kien khong tu het duoc: bay lau moi mo ra xem lai
+_LASTING = ("da Lv.", "can nang Chu thanh truoc", "xay ")      # ly do khong doi khi tai nguyen tang len
 
 
 def main_need(img: np.ndarray) -> Optional[Tuple[Dict[str, int], List[str]]]:
@@ -248,11 +251,13 @@ def _task_class():
 
         need: Dict[str, int] = {}
         pick: Optional[_Copy] = None
+        floor = MINE_FLOOR                               # khong con ban nao thap hon cap nay: gap la nang ngay
         deadline = float("inf")
         note: Callable[[str], None] = staticmethod(lambda text: None)
 
         def prepare(self):
             self.fit: List[_Copy] = []
+            self.refused: List[str] = []
             self.here: Tuple[str, float, float] = ("", 0.0, 0.0)
             self.chosen_level: Optional[int] = None
             if self.pick is not None:
@@ -296,9 +301,10 @@ def _task_class():
             label = f"{kind[9:]} Lv.{level if level is not None else '?'}"
             if why is not None:
                 self.note(f"{label}: bo qua, {why}")
+                self.refused.append(why)
                 return BuildingUpgradeResult.BLOCKED_BY_CITY_HALL        # nhanh nay dong bang ma khong bam gi
             copy = _Copy(level, *self.here)
-            lowest = level <= MINE_FLOOR if self.pick is None else level <= self.pick.level
+            lowest = level <= self.floor if self.pick is None else level <= self.pick.level
             if not lowest:
                 self.note(f"{label}: duoc, xem con ban nao thap hon khong")
                 self.fit.append(copy)
@@ -317,8 +323,16 @@ def _task_class():
 
 def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sleep_fn: Callable[[float], None],
                  need: Dict[str, int], short: List[str], note: Callable[[str], None],
-                 budget_s: float = BUDGET_S, stopped: Callable[[], None] = lambda: None) -> SideResult:
-    """Tim va nang MOT cong trinh phu. ``stopped`` duoc goi giua cac buoc, nem loi khi nguoi dung bam dung."""
+                 budget_s: float = BUDGET_S, stopped: Callable[[], None] = lambda: None,
+                 memory: Optional[Dict[str, Dict[str, float]]] = None) -> SideResult:
+    """Tim va nang MOT cong trinh phu. ``stopped`` duoc goi giua cac buoc, nem loi khi nguoi dung bam dung.
+
+    ``memory`` (rieng tung tai khoan, ham nay tu cap nhat) de lan sau khoi mo lai tung nha:
+      floors  loai -> cap cua ban thap nhat nang duoc lan truoc. Cap chi tang, nen gap ban cap do la nang ngay.
+      skip    loai -> gio moi xem lai, vi moi ban deu can Chu thanh cao hon / da du cap / xay qua 2 gio.
+    """
+    memory = {} if memory is None else memory
+    floors, skip = memory.setdefault("floors", {}), memory.setdefault("skip", {})
     SideTask, Result = _task_class()
     deadline = time.time() + budget_s
 
@@ -331,6 +345,7 @@ def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sl
         config.max_scan_passes = 0                       # tai khoan chua co loai do thi thoi, khong keo ban do di tim
         task = SideTask(adapter, config, entry_recovery=recovery, sleep_fn=sleep_fn)
         task.need, task.pick, task.deadline, task.note = need, pick, deadline, note
+        task.floor = max(MINE_FLOOR, int(floors.get(kind) or 0))
         result = task.prepare().run()
         stopped()
         return task, result
@@ -338,9 +353,24 @@ def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sl
     for kind in kinds_for(short):
         if time.time() > deadline:
             return SideResult()
+        if time.time() < float(skip.get(kind) or 0):
+            note(f"{kind[9:]}: lan truoc moi ban deu chua nang duoc, chua xem lai")
+            continue
+        skip.pop(kind, None)
         task, result = attempt(kind, None)
-        if result != Result.SUCCESS and task.chosen_level is None and task.fit and time.time() < deadline:
-            task, result = attempt(kind, min(task.fit))
+        stop_here = (Result.QUEUE_BUSY, Result.ENTRY_STATE_INVALID, Result.NAVIGATION_REFERENCE_LOST,
+                     Result.RESET_TO_MAIN_ZONE_FAILED)
+        if task.chosen_level is None and task.fit:
+            floors[kind] = min(task.fit).level
+            for pick in sorted(task.fit)[:MAX_PICKS]:
+                if time.time() > deadline or task.chosen_level is not None or result in stop_here:
+                    break
+                if task.pick is not None:
+                    note(f"{kind[9:]}: khong tim lai duoc ban Lv.{task.pick.level}, thu ban Lv.{pick.level}")
+                task, result = attempt(kind, pick)
+        elif task.chosen_level is None and task.refused and result not in (*stop_here, Result.CANCELLED) \
+                and all(why.startswith(_LASTING) for why in task.refused):
+            skip[kind] = time.time() + SKIP_KIND_S
         if task.chosen_level is not None:                # da quyet dinh nang: du ket qua the nao cung khong bam cai thu hai
             if result in (Result.INSUFFICIENT_RESOURCES, Result.CANCELLED):          # chua bam gi
                 return SideResult()
@@ -348,8 +378,7 @@ def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sl
                 note(f"{kind[9:]}: bam nang cap nhung chua xac nhan duoc ({result.value})")
             done_at = task.last_result().next_wake_at or time.time() + (task._upgrade_clock_s or 0) + 60
             return SideResult(kind, task.chosen_level, done_at)
-        if result in (Result.QUEUE_BUSY, Result.ENTRY_STATE_INVALID, Result.NAVIGATION_REFERENCE_LOST,
-                      Result.RESET_TO_MAIN_ZONE_FAILED):
+        if result in stop_here:
             note(f"dung viec phu: {result.value}")
             return SideResult()
     return SideResult(searched=time.time() < deadline)
