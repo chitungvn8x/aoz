@@ -179,10 +179,14 @@ class FarmAccount(SerializableBaseModel):
     city_progress: Optional[Dict[str, Any]] = Field(
         default=None,
         description="development_due: new land or Main Hall level since City Development last finished; hall_building: upgrade still running; "
-                    "expansion_done / development_done: finished for good (see ProfileService.record_city_progress)",
+                    "expansion_done + last_plot / development_done: finished for good (see ProfileService.record_city_progress)",
     )
     city_level: Optional[int] = Field(default=None, description="Main Hall level read in game; None = not read yet")
     city_level_at: float = Field(default=0.0, description="Unix time of the last reading of city_level")
+    city_stage: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Which script template this city uses: level (confirmed in two runs, never falls), seen, seen_run, ... (see services/stages.py)",
+    )
     troop_check: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Read in the garage: total troops, fleets, capacity of one fleet, at; recheck_at: garage upgrade done (see troop_check)",
@@ -210,6 +214,9 @@ class SavedScript(SerializableBaseModel):
     schedule_mode: Literal["USER", "GATHER"] = "USER"
     schedule_config: Dict[str, Any] = Field(default_factory=dict)
     auto_schedule_enabled: bool = True
+    level_from: int = Field(default=0, ge=0, description="City level from which the script runs; 0 = no limit")
+    level_to: int = Field(default=0, ge=0, description="City level up to which the script runs; 0 = no limit")
+    monster_first: bool = Field(default=True, description="False: Monster keeps its place in the script; Gather stays last")
     tasks: List[ScriptTaskItem] = Field(default_factory=list)
 
 

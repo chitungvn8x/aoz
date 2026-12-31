@@ -104,3 +104,33 @@ def test_box_is_off_unless_ticked():
     assert get_task_ui_schema("army_task")["auto_level_4"]["default"] is False
     assert get_default_config("army_task")["auto_level_4"] is False
     assert at.ArmyConfig.from_dict({"auto_level_4": "false"}).auto_level_4 is False
+
+
+def test_level_0_is_the_highest_open_level():
+    task = Run(CITY, target_level=0)
+    assert task.run_recruitment().success and task.pressed == [3, 4, 2]
+
+
+def test_level_0_goes_down_while_the_level_is_too_dear():
+    task = Run(["workshop_all_open", "camp_4_locked"], poor=(4, 3), target_level=0, auto_level_4=True)
+    result = task.run_recruitment()
+    assert result.success and not result.resource_terminated and task.pressed == [4, 3, 2, 3, 2]
+
+
+def test_level_0_without_resources_ends_as_before():
+    task = Run(["workshop_all_open"], poor=(4, 3, 2, 1), target_level=0)
+    assert task.run_recruitment().result_type == at.ArmyResultType.RESOURCE_REQUIRED_NOT_ALLOWED.value
+    assert task.pressed == [4, 3, 2, 1]
+
+
+def test_level_0_with_unreadable_padlocks_tries_downwards(monkeypatch):
+    monkeypatch.setattr(at, "open_troop_level", lambda img: None)
+    task = Run(["camp_3_locked"], target_level=0)
+    press = task._click_recruit
+    task._click_recruit = lambda: task.tab <= 2 and press()          # a locked level has no recruit button
+    assert task.run_recruitment().success and task.pressed == [2]
+
+
+def test_a_slot_that_stays_idle_does_not_loop():
+    task = Run(["camp_4_locked"] * 50, target_level=1)
+    assert task.run_recruitment().success and len(task.pressed) == 8

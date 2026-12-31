@@ -93,7 +93,11 @@ khai phá xong: Khai pha xong|khai phá xong
 Khai pha xong|Khai phá xong
 Chu thanh len|Chủ thành lên
 Chu thanh da nang xong|Chủ thành đã nâng xong
+Chu thanh dang len|Chủ thành đang lên
 Chu thanh dang|Chủ thành đang
+Chu thanh da Lv|Chủ thành đã Lv
+bang nang cap ghi|bảng nâng cấp ghi
+xong se chiem khu dat cuoi|xong sẽ chiếm khu đất cuối
 khong con o dat nao de khai pha|không còn ô đất nào để khai phá
 Het Ke hoach giai cuu va khong con o dat nao doi nang Chu thanh|Hết Kế hoạch giải cứu và không còn ô đất nào để đi
 Mo Ke hoach giai cuu nhieu lan ma khong tien trien|Mở Kế hoạch giải cứu nhiều lần mà không tiến triển

@@ -28,17 +28,100 @@ const LEVEL_LIMIT_TITLES = {
   camp_max_level: 'Doanh trại Dũng sĩ:'
 };
 
+// When a task may run (registry: CONDITION_FIELDS). They sit in a folded group below the settings of the task.
+const isConditionKey = (key) => key.startsWith('cond_');
+
 window.TaskConfigRenderer = {
+  // 0 is a level of its own: "Cao nhất đang mở".
   normalizeArmyConfig: function(config = {}) {
-    const level = Number(config.target_level || config.soldier_level || config.troop_level || 1);
+    const saved = [config.target_level, config.soldier_level, config.troop_level].find(v => v !== undefined && v !== null && v !== '');
+    const number = Number(saved);
+    const level = saved === undefined || Number.isNaN(number) ? 1 : number;
     return { ...config, target_level: level, soldier_level: level, troop_level: level };
+  },
+
+  /** "Từ cấp 8 · 2 lượt/ngày · cách 6 giờ"; empty without conditions. */
+  conditionSummary: function(values = {}) {
+    const n = (key) => Math.max(0, parseInt(values && values[`cond_${key}`], 10) || 0);
+    const from = n('from_level'), to = n('to_level');
+    const levels = from && to ? `Cấp ${from} đến ${to}` : from ? `Từ cấp ${from}` : to ? `Đến cấp ${to}` : '';
+    const text = [levels, n('max_runs') && `${n('max_runs')} lượt/ngày`, n('min_hours') && `cách ${n('min_hours')} giờ`,
+      n('rest_hours') && `hỏng 3 lần nghỉ ${n('rest_hours')} giờ`].filter(Boolean).join(' · ');
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  },
+
+  hasConditions: function(schema) {
+    return Object.keys((schema && schema.properties) || schema || {}).some(isConditionKey);
+  },
+
+  /** The folded group. `source` tells an account where its conditions come from. */
+  renderConditions: function(props, values, onChange, source = '') {
+    const box = document.createElement('details');
+    box.className = 'config-conditions';
+    const head = document.createElement('summary');
+    const title = document.createElement('b');
+    title.textContent = 'Điều kiện chạy';
+    const line = document.createElement('span');
+    line.className = 'config-conditions-line';
+    head.append(title, line);
+    if (source) {
+      const mark = document.createElement('span');
+      mark.className = `badge ${source === 'Tùy chỉnh' ? 'badge-warning' : 'badge-neutral'}`;
+      mark.textContent = source;
+      head.appendChild(mark);
+    }
+    const grid = document.createElement('div');
+    grid.className = 'config-conditions-grid';
+    const inputs = {};
+    const showLine = () => {
+      const now = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, this.conditionValue(input)]));
+      const wrong = now.cond_from_level && now.cond_to_level && now.cond_from_level > now.cond_to_level;
+      line.textContent = wrong ? 'Từ cấp đang lớn hơn đến cấp: không bao giờ chạy' : (this.conditionSummary(now) || 'Luôn chạy');
+      line.classList.toggle('wrong', !!wrong);
+    };
+    for (const [key, prop] of Object.entries(props)) {
+      const field = document.createElement('label');
+      field.title = prop.description || '';
+      const name = document.createElement('span');
+      name.textContent = prop.title || key;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.className = 'form-input';
+      input.min = 0;
+      input.max = prop.maximum;
+      input.placeholder = '—';
+      input.value = Number(values && values[key]) > 0 ? values[key] : '';
+      input.setAttribute('data-config-key', key);
+      input.setAttribute('data-config-type', 'integer');
+      input.setAttribute('data-dirty', 'false');
+      input.addEventListener('input', (ev) => {
+        input.setAttribute('data-dirty', 'true');
+        showLine();
+        if (typeof onChange === 'function') onChange(ev);
+      });
+      input.addEventListener('change', () => { input.value = this.conditionValue(input) || ''; });
+      field.append(name, input);
+      grid.appendChild(field);
+      inputs[key] = input;
+    }
+    showLine();
+    box.append(head, grid);
+    ['click', 'input', 'change'].forEach(name => box.addEventListener(name, e => e.stopPropagation()));
+    return box;
+  },
+
+  /** Empty means no condition and is saved as 0. */
+  conditionValue: function(input) {
+    const n = parseInt(input.value, 10);
+    const max = parseInt(input.max, 10);
+    return !(n > 0) ? 0 : Number.isNaN(max) ? n : Math.min(n, max);
   },
 
   hasUserParameters: function(schema) {
     if (!schema) return false;
     const rawProps = (schema && schema.properties) ? schema.properties : schema;
     if (!rawProps || typeof rawProps !== 'object') return false;
-    const userKeys = Object.keys(rawProps).filter(k => !INTERNAL_CONFIG_KEYS.has(k));
+    const userKeys = Object.keys(rawProps).filter(k => !INTERNAL_CONFIG_KEYS.has(k) && !isConditionKey(k));
     return userKeys.length > 0;
   },
 
@@ -48,24 +131,30 @@ window.TaskConfigRenderer = {
    * @param {Object} schema - JSON schema object from TaskRegistry
    * @param {Object} currentValues - Existing config values
    * @param {Function} onChange - Optional callback when any field changes
+   * @param {Object} extra - For one account: conditionSource (text) and monsterNote (what the bot fights now)
    */
-  render: function(target, schema, currentValues = {}, onChange = null) {
+  render: function(target, schema, currentValues = {}, onChange = null, extra = {}) {
     const container = typeof target === 'string' ? document.getElementById(target) : target;
     if (!container) return;
     container.innerHTML = '';
 
     const rawProps = (schema && schema.properties) ? schema.properties : (schema || {});
     const props = {};
+    const conditions = {};
     if (rawProps && typeof rawProps === 'object') {
       for (const [k, p] of Object.entries(rawProps)) {
         if (!INTERNAL_CONFIG_KEYS.has(k)) {
-          props[k] = p;
+          (isConditionKey(k) ? conditions : props)[k] = p;
         }
       }
     }
+    const addConditions = () => {
+      if (Object.keys(conditions).length) container.appendChild(this.renderConditions(conditions, currentValues, onChange, extra.conditionSource));
+    };
 
     if (!props || typeof props !== 'object' || Object.keys(props).length === 0) {
       container.innerHTML = '<div style="color: var(--text-muted); font-size: 12.5px; padding: 10px 0; font-style: italic;"><i class="fas fa-check-circle" style="color: #10b981; margin-right: 6px;"></i>Tác vụ chạy tự động theo thiết lập tối ưu.</div>';
+      addConditions();
       return;
     }
 
@@ -159,10 +248,9 @@ window.TaskConfigRenderer = {
       if (isLimitField(key)) prop = { ...schemaProp, title: LEVEL_LIMIT_TITLES[key] };
       // "Ngẫu nhiên" sits right under the dropdown it switches off.
       const isRandomBox = key === 'random_resource' && !!wrappers.resource_type;
-      if (key === 'target_level') prop = { ...prop, enum: [1, 2, 3, 4, 5, 6] };
       if (isArmyField) {
         prop = { ...schemaProp, title: armyFieldTitles[key] };
-        if (key === 'target_level' && !prop.enum) prop.enum = [1, 2, 3, 4, 5, 6];
+        if (key === 'target_level' && !prop.enum) prop.enum = [0, 1, 2, 3, 4, 5, 6];
         if (key === 'troop_slot' && !prop.enum) prop.enum = [1, 2];
       }
 
@@ -352,6 +440,28 @@ window.TaskConfigRenderer = {
       showFields();
     }
 
+    // Fields that mean nothing while another one has a certain value: [field, value].
+    const applies = (rule) => {
+      const other = rule && inputEls[rule[0]];
+      return !!other && String(other.type === 'checkbox' ? other.checked : other.value) === String(rule[1]);
+    };
+    for (const [key, prop] of Object.entries(props)) {
+      const other = prop && prop.hidden_if ? inputEls[prop.hidden_if[0]] : null;
+      if (!other || !wrappers[key]) continue;
+      const apply = () => { wrappers[key].style.display = applies(prop.hidden_if) ? 'none' : 'flex'; };
+      other.addEventListener('change', apply);
+      apply();
+    }
+    if (inputEls.auto_level && extra.monsterNote !== undefined) {
+      const note = document.createElement('div');
+      note.className = 'config-monster-note';
+      note.textContent = extra.monsterNote || 'Tài khoản này chưa đánh trận nào để tính cấp.';
+      wrappers.auto_level.appendChild(note);
+      const apply = () => { note.style.display = inputEls.auto_level.checked ? 'block' : 'none'; };
+      inputEls.auto_level.addEventListener('change', apply);
+      apply();
+    }
+
     // A select that only offers the values belonging to the choice in another select.
     for (const [key, prop] of Object.entries(props)) {
       const by = prop && prop.options_by_parent;
@@ -431,6 +541,7 @@ window.TaskConfigRenderer = {
     }
 
     container.appendChild(formGrid);
+    addConditions();
   },
 
   /** A level limit as it will be saved: a whole number inside the allowed range, the default when left empty. */
@@ -769,7 +880,9 @@ window.TaskConfigRenderer = {
         rawVal = input._aozSelect.getValue();
       }
 
-      if (type === 'boolean') {
+      if (isConditionKey(key)) {
+        values[key] = this.conditionValue(input);
+      } else if (type === 'boolean') {
         values[key] = input.checked;
       } else if (type === 'array') {
         values[key] = JSON.parse(rawVal || '[]');
@@ -867,6 +980,11 @@ window.TaskConfigRenderer = {
    * Format human-readable summary of effective task parameters for display in inherited summary cards.
    */
   formatSummary: function(schema, values = {}) {
+    const conditions = this.conditionSummary(values);
+    return this.formatSettings(schema, values) + (conditions ? `\n• Điều kiện: ${conditions}` : '');
+  },
+
+  formatSettings: function(schema, values = {}) {
     const rawProps = (schema && schema.properties) ? schema.properties : (schema || {});
     if (!this.hasUserParameters(schema)) {
       return 'Tác vụ chạy tự động theo thiết lập tối ưu.';
@@ -919,7 +1037,8 @@ window.TaskConfigRenderer = {
     };
     if (rawProps && typeof rawProps === 'object') {
       for (const [key, prop] of Object.entries(rawProps)) {
-        if (INTERNAL_CONFIG_KEYS.has(key) || !prop || typeof prop !== 'object') continue;
+        if (INTERNAL_CONFIG_KEYS.has(key) || isConditionKey(key) || !prop || typeof prop !== 'object') continue;
+        if (prop.hidden_if && String(values && values[prop.hidden_if[0]]) === String(prop.hidden_if[1])) continue;
         if (prop.visible_if && rawProps[prop.visible_if] && !isOn(prop.visible_if)) continue;
         const val = (values && values[key] !== undefined) ? values[key] : prop.default;
         if (val === undefined || val === null || val === '') continue;
@@ -939,7 +1058,7 @@ window.TaskConfigRenderer = {
     }
     if (parts.length === 0 && values && typeof values === 'object') {
       for (const [k, v] of Object.entries(values)) {
-        if (INTERNAL_CONFIG_KEYS.has(k) || v === undefined || v === null || v === '') continue;
+        if (INTERNAL_CONFIG_KEYS.has(k) || isConditionKey(k) || v === undefined || v === null || v === '') continue;
         parts.push(`${k}: ${v}`);
       }
     }

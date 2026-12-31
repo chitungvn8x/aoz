@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_city_expansion_task import SPEEDUP_STATES, FakeGame, R, S, ce, covered_states, frame, play, press_target  # noqa: E402
+from test_city_expansion_task import LAST_PLOT, SPEEDUP_STATES, FakeGame, R, S, ce, covered_states, frame, play, press_target  # noqa: E402
 from screen_text import read_text  # noqa: E402
 
 FREE = ("team_free", "team_free_hall")
@@ -82,9 +82,11 @@ def test_free_button_that_never_reacts_is_reported():
 
 
 def test_hall_finished_from_the_team_panel_counts_for_the_target(monkeypatch):
+    monkeypatch.setattr(ce.CityExpansionTask, "_peek_hall_level", lambda self: 13)
     game, task, result = press_target(
         monkeypatch, team=("team_free_hall", [(327, 366, 15, "team_idle")], "BAD"),
-        team_idle=("team_idle", [], "end"), end=("city", [], None))
+        team_idle=("team_idle", [], "end"), **LAST_PLOT)
+    assert task.stats["battles_skipped"] == 1, "the plot that this level opens is taken in the same run"
     assert result == R.TARGET_LEVEL_REACHED and task.last_result().payload["hall_upgraded"] == 1, game.log
 
 

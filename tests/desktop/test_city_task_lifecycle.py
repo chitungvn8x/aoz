@@ -80,6 +80,21 @@ def test_expansion_is_reported_once_and_survives_a_restart(env, tmp_path):
     assert again.city_task_done(env[4][0].id, EXPAND) and not again.city_task_done(env[4][1].id, EXPAND)
 
 
+def test_cities_finished_before_the_last_plot_counted_are_looked_at_once_more(env, clock):
+    a = env[4][0]
+    a.city_progress = {"expansion_done": True, "hall_done_at": clock.now - HOUR, "development_due": False,
+                       "development_done": True, "hall_building": False}
+    env[0].save_account(a)
+    assert not done(env, EXPAND)
+    record(env, EXPAND, "OUT_OF_SPEEDUPS", hall_building=True)
+    assert not done(env, EXPAND) and done(env, DEVELOP)
+    events = record(env, EXPAND, "TARGET_LEVEL_REACHED", target_reached=True, battles_won=1)
+    assert events == ["expansion_done"] and done(env, EXPAND)
+    assert not done(env, DEVELOP) and due(env), "the new land has icons again"
+    env[1].restart_city_task(a.id, EXPAND)
+    assert not done(env, EXPAND)
+
+
 def test_missing_plan_never_finishes_but_is_told_once_per_episode(env):
     assert record(env, EXPAND, "NO_RESCUE_PLAN") == ["no_plan"]
     assert record(env, EXPAND, "NO_RESCUE_PLAN") == []

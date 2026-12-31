@@ -232,7 +232,17 @@
       const when = next > Date.now() ? `${first ? 'Tiếp theo' : 'Lượt'} ${hhmm(next)}`
         : next ? (first || !a.turn ? 'Tiếp theo' : `Chờ lượt thứ ${a.turn}`) : '';
       if (group !== 'running' && id === String(p.last_known_account_id)) return when ? `Đang mở trong game · ${when}` : 'Đang mở trong game';
-      return when || 'Chưa có lịch';
+      const held = a.waits || [];
+      return when || (held.length && held.length === this.scriptsOf(a).length ? held[0].reason : 'Chưa có lịch');
+    },
+
+    // The other scripts of the city wait for its level, and what its last turn left out: only when there is something to say.
+    heldHtml: function (a) {
+      const list = (items) => e(items.map(([what, why]) => `${what}: ${why}`).join(' · '));
+      const waits = (a?.waits || []).map(w => [w.script, w.reason]);
+      const left = (a?.skipped || []).map(x => [this.getTaskDisplayName(x.task_key) || x.name, x.reason]);
+      return (waits.length ? `<div class="wmut wcut" data-tip="${list(waits)}">${list(waits)}</div>` : '')
+        + (left.length ? `<div class="wmut wcut" data-tip="${list(left)}">${left.length > 1 ? `Bỏ qua ${left.length} việc: ` : 'Bỏ qua '}${list(left)}</div>` : '');
     },
 
     runningId: function (p) { return String(p.running_account_id || p.account?.id || p.active_account_id); },
@@ -467,9 +477,9 @@
         <div class="wrow wlh"><span class="wnm" title="${e(p.profile_name || '')}">${e(this.shortName(p))}</span><span class="wmut">${e(this.modelName(p))}</span>${this.statusPill(p, false)}
           <span class="wrow wend">${this.mainButton(p)}<button type="button" class="btn btn-secondary" data-act="view" data-id="${id}" ${online ? '' : 'disabled'}>${ic('phone')}Xem màn hình</button>${this.iconButton('more', 'dots', 'Thêm thao tác', p, false, 'q')}</span></div>
         <div class="wcells">
-          <section><h4>Tài khoản</h4>${this.accountPick(p)}<div class="wmut wcut">${a ? e(this.accountNote(p, a)) : ''}${count > 1 ? ` · ${count} tài khoản` : ''}</div>${this.turnsHtml(p, true)}${this.coordsHtml(p, a)}</section>
+          <section><h4>Tài khoản</h4>${this.accountPick(p)}<div class="wmut wcut">${a ? e(this.accountNote(p, a)) : ''}${count > 1 ? ` · ${count} tài khoản` : ''}</div>${a?.stage ? `<div class="wmut wcut" data-tip="${e(a.stage)}">${e(a.stage)}</div>` : ''}${this.turnsHtml(p, true)}${this.coordsHtml(p, a)}</section>
           <section><h4>${bad ? 'Lý do dừng' : 'Kịch bản và tác vụ'}</h4>${bad ? `<div class="wwhy werr" data-tip="${e(title)}">${e(title)}</div><button type="button" class="wtxt" data-act="journal-of" data-id="${id}">${ic('image')}Xem nhật ký và ảnh lỗi</button>`
-            : `<b class="wjob wcut" title="${e(title)}">${e(title)}</b><div class="wsub wcut" title="${e(detail)}">${e(detail)}</div>${this.statusGroup(p) === 'running' && step ? `<div class="wmut">Bước ${e(step[0])}</div>` : ''}`}</section>
+            : `<b class="wjob wcut" title="${e(title)}">${e(title)}</b><div class="wsub wcut" title="${e(detail)}">${e(detail)}</div>${this.statusGroup(p) === 'running' && step ? `<div class="wmut">Bước ${e(step[0])}</div>` : ''}${this.heldHtml(a)}`}</section>
           <section class="wsk">${this.clockHtml(p)}</section>
           <section><h4 class="wrow">Tài nguyên<span class="wrow wend wtight">${a ? this.noteHtml(p, a) + this.iconButton('resources', 'refresh', 'Đọc lại tài nguyên', p, this.resourceNote(p, a)[1] || !online, 'q') : ''}</span></h4>
             ${a ? `<div class="wrl" data-act="resource-detail" data-id="${id}">${this.resourceHtml(a, 'wr2')}</div>` : ''}</section></div></div></article>`;
@@ -747,6 +757,8 @@
     accountRowHtml: function (p, a) {
       const id = e(idOf(a));
       const scripts = this.scriptsOf(a);
+      const reason = Object.fromEntries((a.waits || []).map(w => [w.script, w.reason]));
+      const about = [a.stage, scripts.map(s => (reason[s] ? `${s} (${reason[s]})` : s)).join(', ')].filter(Boolean).join('. ');
       const on = a.is_active !== false;
       const picked = this.pickedAccounts.has(idOf(a));
       const login = a.creation_state === 'PENDING' ? ['Chưa tạo trong game', 'warn'] : a.creation_state === 'OPENING' ? ['Đang mở đầu', 'warn']
@@ -757,7 +769,7 @@
         <td class="c-nm"><div class="wrow wtight"><span class="wlv" data-tip="Cấp thành phố">${level(a)}</span><b class="wcut">${e(accName(a))}</b></div></td>
         <td class="c-us wcut" title="${e(a.username || '')}">${e(a.username || '—')}</td>
         <td class="c-lg"><span class="wtag" style="--c:var(--w-${login[1]});--cb:var(--w-${login[1]}bg)">${ic(login[1] === 'ok' ? 'check' : 'alert')}${login[0]}</span></td>
-        <td class="c-sc wcut ${scripts.length ? '' : 'wwarn'}" data-tip="${e(scripts.join(', ') || 'Bấm Tùy biến để gán kịch bản')}">${e(scripts[0] || 'Chưa gán')}${scripts.length > 1 ? ` <i>+${scripts.length - 1}</i>` : ''}</td>
+        <td class="c-sc wcut ${scripts.length ? '' : 'wwarn'}" data-tip="${e(about || 'Bấm Tùy biến để gán kịch bản')}">${e(scripts[0] || 'Chưa gán')}${scripts.length > 1 ? ` <i>+${scripts.length - 1}</i>` : ''}</td>
         <td class="c-on"><button type="button" class="wsw" role="switch" aria-checked="${on}" data-act="acc-switch" data-acc="${id}" data-tip="${on ? 'Đang bật. Bấm để tắt, bot bỏ qua thành phố này' : 'Đang tắt. Bấm để bật'}" aria-label="Cho phép chạy ${e(accName(a))}"></button></td>
         <td class="c-ac"><div class="wrow wtight">${button('acc-edit', 'edit', 'Chỉnh sửa')}${button('acc-script', 'sliders', 'Tùy biến')}<button type="button" class="wib q werr" data-act="acc-delete" data-acc="${id}" data-tip="Xóa tài khoản" aria-label="Xóa ${e(accName(a))}">${ic('trash')}</button></div></td></tr>`;
     },
@@ -875,7 +887,7 @@
         const on = s.enabled !== false;
         return `<div class="profile-script-item wtr ${on ? '' : 'script-disabled'}" data-script-id="${id}" draggable="true">
           <span class="drag-handle" data-tip="Kéo để đổi thứ tự ưu tiên">⋮⋮</span><span class="wlv prof-script-num">${i + 1}</span>
-          <div class="wgrow"><b class="wcut" title="${e(s.name)}">${e(s.name)}</b><span class="wmut">${e(this.scheduleText(s))} · ${Number(s.task_count) || 0} việc${s.is_custom_schedule ? ' · lịch riêng' : ''}${count ? ` · bật ở ${Number(s.on_accounts) || 0}/${count} tài khoản` : ''}</span></div>
+          <div class="wgrow"><b class="wcut" title="${e(s.name)}">${e(s.name)}</b><span class="wmut">${e(this.scheduleText(s))} · ${Number(s.task_count) || 0} việc${this.scriptLevelText(s) ? ` · ${this.scriptLevelText(s).toLowerCase()}` : ''}${s.is_custom_schedule ? ' · lịch riêng' : ''}${count ? ` · bật ở ${Number(s.on_accounts) || 0}/${count} tài khoản` : ''}</span></div>
           <label class="switch" data-tip="${on ? 'Đang bật cho máy này. Tắt thì lịch tự động cũng tắt' : 'Đang tắt cho máy này. Bật thì lịch tự động cũng bật'}"><input type="checkbox" ${on ? 'checked' : ''} aria-label="Bật kịch bản cho máy này" onchange="AOZApp.toggleProfileScript('${id}', this.checked)"><span class="slider"></span></label>
           <button type="button" class="btn btn-secondary btn-sm" onclick="AOZApp.openProfileScheduleModal('${id}')">${ic('clock')}Lập lịch</button>
           <button type="button" class="btn btn-sm wdel" onclick="AOZApp.askRemoveScript('${id}')">${ic('x')}Gỡ</button></div>`;

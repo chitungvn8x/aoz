@@ -476,6 +476,68 @@ def apply_formation_ratio(
         return False
 
 
+SHARE_SLACK = 1.03      # one percent of the slider is a few hundred troops
+
+
+def split_evenly(adapter, remaining_fleets: int, read, sleep_fn=time.sleep, apply=None,
+                 first: Optional[int] = None, most: Optional[int] = None) -> Optional[int]:
+    """
+    Give this fleet an even share of every row (front, middle, back) and return its percentage.
+
+    The game fills a fleet that would exceed its capacity with the strongest troops first, which leaves
+    rows empty. So the share is min(100 / remaining fleets, what fits), and the troop count is read again
+    after every entry: a fleet still at its capacity gets a smaller share.
+
+    first: the share that fitted the last time with as many fleets left; tried first, it saves two entries.
+    most: troops of one fair share; a fleet never takes more, also when another fleet has just come home.
+    read() returns an object with troops, capacity, percent and full (see monster_screens.read_formation).
+    None: the share could not be entered or read back; the caller must not send the fleet.
+    """
+    apply = apply or apply_formation_ratio
+    want = max(1, 100 // max(1, int(remaining_fleets or 1)))
+    if want == 100:
+        # The screen opens with everybody selected. Unreadable: leave it as it is.
+        now = read()
+        over = most and now.troops and now.percent in (None, 100) and now.troops > most * SHARE_SLACK
+        if not now.full and not over:
+            return 100 if now.percent in (None, 100) else (100 if apply(adapter, 100) else None)
+        percent = 50 if now.full else max(1, int(100 * most / now.troops))
+    else:
+        percent = want
+    if first is not None and 0 < first < want:
+        percent = first
+    settled = False
+    for _ in range(8):
+        if not apply(adapter, percent):
+            return None
+        sleep_fn(0.5)
+        now = read()
+        if now.troops is None or now.percent != percent:
+            sleep_fn(0.8)
+            now = read()
+        if now.troops is None or now.percent != percent:
+            print(f"[formation_ratio] Even split: {percent}% not confirmed ({now}).")
+            return None
+        if now.full:
+            if percent <= 2:
+                return None
+            if most and not settled:
+                percent = 100 // (round(100 / percent) + 1)     # one more fleet is at home than expected
+            else:
+                percent = percent - 2 if settled or percent == first else percent // 2
+            continue
+        cap = min(now.capacity, most or now.capacity)
+        fits = max(1, min(want, int(cap * percent / max(1, now.troops))))
+        if now.troops > cap * SHARE_SLACK and fits < percent:
+            percent, settled = fits, True
+            continue
+        if settled or fits <= percent + (3 if percent == first else 1):
+            print(f"[formation_ratio] Even split: {percent}% -> {now.troops}/{now.capacity} troops.")
+            return percent
+        percent, settled = fits, True
+    return None
+
+
 def save_formation_preset(
     adapter,
     slot_index: int = 1,

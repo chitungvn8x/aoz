@@ -6,6 +6,7 @@ Quet ban do thanh pho tu vi tri hien tai (khong can Chu thanh lam moc), voi moi 
   3. o dat trong            -> xay cong trinh game dang chon san neu nut la Mien phi -> nang cap Mien phi.
 Nut Mien phi chuyen thanh so vang thi dung cong trinh do. Khong bao gio tieu vang; thieu tai nguyen thi chi
 dung ruong co san trong tui. Het viec thi doc thoi gian doi xay dung con lai de hen gio quay lai.
+Khung nhin nao het viec ma co bong bong tai nguyen thi cham mot cai: game thu ca loai do trong toan thanh.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import numpy as np
 
 import city_expansion_task as ce
 from city_expansion_task import CityExpansionResult, CityExpansionTask, Screen, _Stop
+from city_harvest_bubbles import RESOURCE_TYPES, BubbleDetector
 from screen_text import parse_duration, read_text
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -254,6 +256,23 @@ _MENU_LABELS = ("chi tiet", "bo nhiem", "si quan", "ky nang", "chieu mo", "nghie
                 "thong tin", "tang toc", "chua tri", "lien minh ho tro")
 
 
+# Xuong cong nghe: trai farm khong can (nguoi dung chon 2027-01-01), khong danh va khong tu sua. Ba ten sau de so sanh,
+# vi OCR doc "Xuong" thanh "Xtrdng".
+_SKIPPED_BUILDING, _LOOKALIKES = "xuong cong nghe", ("xuong co gioi", "xuong luyen dau", "xuong luyen thep")
+_REPAIR_TITLE, _CLEAR_NAME = (.2, 0, .8, .10), (.15, .38, .85, .48)
+
+
+def is_skipped_building(img: np.ndarray, text, region) -> bool:
+    """Ten cong trinh trong vung nay cua bang la Xuong cong nghe. Doc ca man hinh co luc sot chu "Xuong": doc lai rieng."""
+    return _names_skipped(text, region) or any(_names_skipped(read_text(img, region, scale), region) for scale in (3, 5))
+
+
+def _names_skipped(text, region) -> bool:
+    hit = text.find(_SKIPPED_BUILDING, region, .72)
+    others = [text.find(name, region, .5) for name in _LOOKALIKES]
+    return hit is not None and all(o is None or o.score < hit.score for o in others)
+
+
 def building_menu_open(img: np.ndarray) -> bool:
     """Menu tron quanh cong trinh dang mo (doc duoc it nhat mot nhan nut trong vung ban do)."""
     for scale in (3, 4):
@@ -299,12 +318,15 @@ class CityDevelopmentConfig:
     max_same_screen: int = 8
     max_views: int = 30
     dry_run: bool = False
+    harvest_bubbles: bool = True
 
 
 class CityDevelopmentTask(CityExpansionTask):
     """Dung chung vong lap, nhan dien va cac chot an toan cua CityExpansionTask."""
 
     CELL = (200, 300)            # buoc quet, tinh bang pixel ban do o be ngang 400
+    HARVEST_AREA = (.20, .15, .86, .80)           # khung ngoai cua is_tappable
+    HARVEST_SCORE = .90          # cai ro nhat trong moi anh that >= .91; hinh thung dau o bang mua bang vang: .86
     _MENU_OFFSETS = {
         TargetKind.REPAIR: ((-4, 52), (2, 66), (-12, 40), (0, 80)),
         TargetKind.PLOT: ((0, 0), (0, -8), (6, 6), (-8, 4)),
@@ -314,6 +336,8 @@ class CityDevelopmentTask(CityExpansionTask):
         super().__init__(adapter, config or CityDevelopmentConfig(), **kwargs)
         self.stats = ce.Counts({k: 0 for k in (
             "repaired", "cleared", "clear_lost", "clear_forced", "built", "free_upgrades", "views", "icons")})       # icons: so bieu tuong viec can lam da thay, lam duoc hay khong
+
+        self._bubble_detector: Optional[BubbleDetector] = None
 
     def _reset_flow(self) -> None:
         super()._reset_flow()
@@ -333,6 +357,7 @@ class CityDevelopmentTask(CityExpansionTask):
         self._hints: List[Tuple[float, float]] = []       # muc tieu thay o ria man hinh, chua bam duoc
         self._hinted: List[Tuple[float, float]] = []
         self._icons: List[Tuple[float, float]] = []
+        self._ignored: List[Tuple[float, float]] = []     # cong trinh khong can cho farm, khong tinh la con viec
         self._anchor = ""                             # "" | GO (dang mo ke hoach) | WAIT (camera dang chay) | DONE
         self._closing = False
         self._opened_speedup = False
@@ -343,6 +368,8 @@ class CityDevelopmentTask(CityExpansionTask):
         self._menu_moved = False
         self._menu_blocked = 0                        # so lan bam Nang cap lai trung bang Ke hoach giai cuu
         self._full_plots = 0                          # so o trong lien tiep khong xay duoc
+        self._bubble_types = list(RESOURCE_TYPES) if self.config.harvest_bubbles else []       # loai chua cham
+        self._bubble_tapped: Optional[Tuple[str, int]] = None        # loai vua cham, so bong bong thay truoc do
 
     def status(self) -> Dict[str, Any]:
         return {**super().status(), "task_key": "city_development_task"}
@@ -355,7 +382,7 @@ class CityDevelopmentTask(CityExpansionTask):
 
     def _signature(self, screen: Screen) -> Tuple:
         return (screen, self._phase, self._tries, self._target, tuple(self.stats.values()), len(self._done),
-                len(self._visited), self._chest_tries, self._closing, self._anchor)
+                len(self._visited), self._chest_tries, self._closing, self._anchor, len(self._bubble_types))
 
     # -- tung man hinh --------------------------------------------------------
     def _on_unknown(self, img, text) -> None:
@@ -363,6 +390,15 @@ class CityDevelopmentTask(CityExpansionTask):
         if skip and self._target is not None and self._target.kind == TargetKind.CLEAR:
             self._tap(skip[0][:2], "Bo qua tran danh")
             return
+        if self._target is not None and self._target.kind == TargetKind.REPAIR and self._phase == "OPEN":
+            if is_skipped_building(img, text, _REPAIR_TITLE):
+                self._ignore_target()
+                self._esc("dong bang Xuong cong nghe")
+                return
+            if text.find("tu sua", (.3, .90, .7, 1), .7) and text.find("chuyen tiep", (.7, .5, 1, .9), .7):
+                self._finish_target("chua du dieu kien tu sua")
+                self._esc("dong bang tu sua")
+                return
         super()._on_unknown(img, text)
 
     def _on_event(self, img, text) -> None:
@@ -383,6 +419,10 @@ class CityDevelopmentTask(CityExpansionTask):
         if self._target is None or self._tries > 6:
             self._finish_target("khong chiem duoc")
             self._esc("dong bang giai phong")
+            return
+        if is_skipped_building(img, text, _CLEAR_NAME):
+            self._ignore_target()
+            self._esc("dong bang Xuong cong nghe")
             return
         self._tries += 1
         self._phase = "FIGHT"
@@ -503,6 +543,19 @@ class CityDevelopmentTask(CityExpansionTask):
         self._target, self._phase, self._tries, self._built_here = None, "", 0, False
         self._menu_blocked, self._menu_moved = 0, False
 
+    def _ignore_target(self) -> None:
+        """Bo qua han: bieu tuong nay con mai tren ban do, neu tinh la con viec thi tac vu khong bao gio xong."""
+        spot = self._world(self._target.x, self._target.y)
+        left = [q for q in self._icons if not self._close(spot, q)]
+        self.stats["icons"] -= len(self._icons) - len(left)
+        self._icons = left
+        self._ignored.append(spot)
+        self._finish_target("Xuong cong nghe, farm khong can")
+
+    @staticmethod
+    def _close(a: Tuple[float, float], b: Tuple[float, float]) -> bool:
+        return abs(a[0] - b[0]) <= 24 and abs(a[1] - b[1]) <= 24
+
     def _is_done(self, t: Target) -> bool:
         wx, wy = self._world(t.x, t.y)
         return any(k == t.kind and abs(wx - x) < 24 and abs(wy - y) < 20 for k, x, y in self._done)
@@ -536,14 +589,15 @@ class CityDevelopmentTask(CityExpansionTask):
             self._anchor = "DONE"
             self._pos, self._ref = (0.0, 0.0), None
             self._visited, self._frontier = set(), {(0, 0)}
-            self._done, self._hints, self._hinted = [], [], []
+            self._done, self._hints, self._hinted, self._ignored = [], [], [], []
         self._track(img)
+        self._check_harvest(img)
         if self._target is not None and self._work_on_target(img):
             return
         seen = self._targets(img)
         for t in seen:
             spot = self._world(t.x, t.y)
-            if all(abs(spot[0] - q[0]) > 24 or abs(spot[1] - q[1]) > 24 for q in self._icons):
+            if not any(self._close(spot, q) for q in self._icons + self._ignored):
                 self._icons.append(spot)
                 self.stats["icons"] += 1
         targets = [t for t in seen if self._wanted(t)]
@@ -559,10 +613,45 @@ class CityDevelopmentTask(CityExpansionTask):
                 self._tap(icon, "Ke hoach giai cuu (dua camera ve moc)")
                 return
             self._anchor = "DONE"
+        if self._harvest(img):
+            return
         if not self._next_view(img):
             self.stats["icons"] += len(self._hints)       # thay o ria ma chua toi duoc: van la con viec
             self._closing = True
             self._tap(ce.find_build_team_icon(img, .66), "Doi ngu xay dung")
+
+    def _bubbles(self, img: np.ndarray, types) -> Dict[str, list]:
+        """Bong bong tai nguyen bam duoc trong khung nhin; loi o day khong duoc lam hong viec xay."""
+        if not types:
+            return {}
+        try:
+            if self._bubble_detector is None:
+                self._bubble_detector = BubbleDetector(os.path.join(_HERE, "patterns", "CityHarvest"))
+            h, w = img.shape[:2]
+            return {kind: [b for b in found if is_tappable(b.x, b.y, w, h)]
+                    for kind, found in self._bubble_detector.detect(img, types, self.HARVEST_AREA).items()}
+        except Exception as exc:
+            self._log("HARVEST", f"bo qua thu tai nguyen: {type(exc).__name__}: {exc}")
+            self._bubble_types = []
+            return {}
+
+    def _harvest(self, img: np.ndarray) -> bool:
+        """Cham mot bong bong cua loai chua thu; moi loai mot lan moi luot chay. True neu da cham."""
+        for kind, found in self._bubbles(img, self._bubble_types).items():
+            if found and found[0].score >= self.HARVEST_SCORE:
+                self._bubble_types.remove(kind)
+                self._bubble_tapped = kind, len(found)
+                self._tap((found[0].x, found[0].y), f"Thu tai nguyen {kind}")
+                return True
+        return False
+
+    def _check_harvest(self, img: np.ndarray) -> None:
+        """Bong bong da cham bien mat thi moi tinh la thu duoc."""
+        if self._bubble_tapped is None:
+            return
+        (kind, before), self._bubble_tapped = self._bubble_tapped, None
+        if len(self._bubbles(img, (kind,)).get(kind, ())) < before:
+            self.stats["harvested"] = True
 
     def _work_on_target(self, img: np.ndarray) -> bool:
         """True neu da thao tac; False neu muc tieu ket thuc va can chon viec khac."""

@@ -15,6 +15,7 @@ class ProfileService:
     def __init__(self, storage: EncryptedLocalStorage):
         self.storage = storage
         self._level_doubts: Dict[str, Dict[str, Any]] = {}   # account -> odd city level waiting to be seen again
+        self._stages = None
 
     def list_profiles(self) -> List[Profile]:
         """Return all saved profiles."""
@@ -296,7 +297,12 @@ class ProfileService:
             self._refuse_used_login(username, account_id)
             acc.city_level, acc.city_level_at = None, 0.0        # another login is another city
             acc.troop_check = None
+            acc.city_stage = acc.city_progress = None
             self._level_doubts.pop(account_id, None)
+            from aoz_desktop.runtime.run_conditions import RunLedger
+            RunLedger(self.storage, account_id).clear()
+            from monster_auto import MonsterLedger
+            MonsterLedger(self.storage, account_id).clear()
         if account_name is not None:
             acc.account_name = account_name
         if username is not None:
@@ -364,6 +370,24 @@ class ProfileService:
         self.storage.save_account(acc)
         return True
 
+    # -- two script templates, one for the first levels and one for later (services/stages.py) ----------------
+
+    @property
+    def stages(self):
+        if self._stages is None:
+            from aoz_desktop.services.script_service import ScriptService
+            from aoz_desktop.services.stages import StageBook
+            self._stages = StageBook(self.storage, ScriptService(self.storage))
+        return self._stages
+
+    def stage_view(self, account_id: str) -> Dict[str, Any]:
+        """{"stage": "EARLY"|"STEADY"|None, "level": int|None, "text": str}; None = no script with a level range."""
+        return self.stages.view(account_id)
+
+    def script_wait_reason(self, profile_id: str, account_id: str, script_id: str) -> Optional[str]:
+        """Why a script with a level range does not run for this account now, e.g. "Chờ cấp 13, hiện cấp 9"."""
+        return self.stages.wait_reason(profile_id, account_id, script_id)
+
     # City Development is over after this many runs in a row without any icon, spread over this long.
     EMPTY_RUNS_NEEDED = 3
     EMPTY_RUNS_SPAN_S = 6 * 3600.0
@@ -374,6 +398,12 @@ class ProfileService:
     def city_progress(self, account_id: str) -> Dict[str, Any]:
         return dict(getattr(self.storage.get_account(account_id), "city_progress", None) or {})
 
+    @staticmethod
+    def expansion_over(state: Dict[str, Any]) -> bool:
+        """Main Hall at the target AND the plot it opened is taken. Before 2027-01-01 only the first half was
+        remembered (expansion_done without last_plot): those cities are looked at once more."""
+        return bool(state.get("expansion_done") and state.get("last_plot"))
+
     def city_development_due(self, account_id: str) -> bool:
         """False when City Development finished and nothing new was opened since.
 
@@ -382,14 +412,16 @@ class ProfileService:
         """
         state = self.city_progress(account_id)
         now = time.time()
-        if state.get("expansion_done") and now >= float(state.get("hall_done_at") or 0):
+        if self.expansion_over(state) and now >= float(state.get("hall_done_at") or 0):
             last = state.get("empty_last_at")
             return last is None or not 0 <= now - last < self.EMPTY_RUN_GAP_S
         return bool(state.get("development_due", True))
 
     def city_task_done(self, account_id: str, task_key: str) -> bool:
-        flag = {"city_expansion_task": "expansion_done", "city_development_task": "development_done"}.get(task_key)
-        return bool(flag and self.city_progress(account_id).get(flag))
+        state = self.city_progress(account_id)
+        if task_key == "city_expansion_task":
+            return self.expansion_over(state)
+        return task_key == "city_development_task" and bool(state.get("development_done"))
 
     def restart_city_task(self, account_id: str, task_key: str) -> bool:
         """The user wants a finished task to work again on this account."""
@@ -400,7 +432,7 @@ class ProfileService:
         drop = ["development_done", "empty_runs", "empty_since", "empty_last_at", "stalled_since", "stalled_told",
                 "retired_scripts"]
         if task_key == "city_expansion_task":
-            drop += ["expansion_done", "hall_done_at", "target_pressed", "no_plan_told",
+            drop += ["expansion_done", "last_plot", "hall_done_at", "target_pressed", "no_plan_told",
                      "side_job_until", "side_wait_until", "side_memory"]
         for key in drop:
             state.pop(key, None)
@@ -419,7 +451,7 @@ class ProfileService:
 
     def _record_development(self, state: Dict[str, Any], completed: bool, payload: Dict[str, Any], now: float) -> List[str]:
         """Life cycle of City Development once the expansion and its last Main Hall upgrade are over."""
-        if not state.get("expansion_done") or state.get("development_done") or now < float(state.get("hall_done_at") or 0):
+        if not self.expansion_over(state) or state.get("development_done") or now < float(state.get("hall_done_at") or 0):
             return []
         worked = sum(int(payload.get(k) or 0) for k in ("repaired", "cleared", "built", "free_upgrades")) > 0
         empty = completed and not worked and payload.get("icons") == 0 and int(payload.get("views") or 0) >= self.MIN_VIEWS
@@ -496,11 +528,11 @@ class ProfileService:
                     state["tap_points"] = dict(payload["tap_points"])
                 else:
                     state.pop("tap_points", None)
-            if payload.get("target_reached") and not state.get("expansion_done"):
-                state["expansion_done"] = True
+            if payload.get("target_reached") and not self.expansion_over(state):
+                state["expansion_done"] = state["last_plot"] = True
                 state["hall_done_at"] = float(next_wake_at or 0) if payload.get("hall_building") else 0.0
                 events.append("expansion_done")
-            if success and result_type == "NO_RESCUE_PLAN" and not state.get("expansion_done"):
+            if success and result_type == "NO_RESCUE_PLAN" and not self.expansion_over(state):
                 if not state.get("no_plan_told"):
                     state["no_plan_told"] = True
                     events.append("no_plan")
@@ -515,6 +547,9 @@ class ProfileService:
                 hall_done, state["hall_building"] = True, False
             state["hall_building"] = state["hall_building"] or bool(payload.get("hall_building"))
             state["development_due"] = state["development_due"] or plots > 0 or hall_done
+            if plots > 0:                    # new land: what an earlier look at the whole city found no longer holds
+                for key in ("development_done", "empty_runs", "empty_since", "empty_last_at"):
+                    state.pop(key, None)
             if hall_done and state.get("side_memory"):       # buildings that waited for the Main Hall may go on
                 state["side_memory"] = {**state["side_memory"], "skip": {}}
         if state != acc.city_progress:

@@ -105,6 +105,8 @@ GAMEPLAY_TASK_KEYS: tuple[str, ...] = (
 DYNAMIC_SCHEMA_PROVIDERS: Dict[str, Any] = {}
 
 # Authoritative user-facing parameter localization and UI metadata catalog
+TROOP_LEVEL_TITLES = {0: "Cao nhất đang mở"}         # army_task target_level 0: the highest open one, up to 4
+
 GLOBAL_PARAMETER_METADATA: Dict[str, Dict[str, Any]] = {
     # Expedition / Gathering
     "resource_type": {
@@ -211,6 +213,12 @@ GLOBAL_PARAMETER_METADATA: Dict[str, Dict[str, Any]] = {
         "minimum": 1,
         "maximum": 30,
     },
+    "auto_level": {
+        "title": "Tự nâng cấp quái",
+        "description": "Bot tự chọn cấp quái mà mọi xe đều thắng cho từng tài khoản, quân mạnh lên thì thử cấp cao hơn.",
+        "type": "boolean",
+        "default": False,
+    },
     "search_only": {
         "title": "Chỉ tìm kiếm (Không đánh)",
         "description": "Chỉ tìm vị trí quái và định vị mục tiêu, không gửi quân tấn công",
@@ -264,9 +272,16 @@ GLOBAL_PARAMETER_METADATA: Dict[str, Dict[str, Any]] = {
         "description": "",
         "type": "integer",
         "default": 1,
-        "minimum": 1,
+        "minimum": 0,
         "maximum": 6,
-        "enum": [1, 2, 3, 4, 5, 6],
+        "enum": [0, 1, 2, 3, 4, 5, 6],
+        "enum_titles": TROOP_LEVEL_TITLES,
+    },
+    "auto_level_4": {
+        "title": "Tự lên lính cấp 4 khi nhà lính đã mở",
+        "description": "Doanh trại hay Xưởng cơ giới nào đã mở lính cấp 4 (nhà Lv.10) thì tuyển cấp 4, nhà chưa mở vẫn tuyển cấp đã chọn. Thiếu tài nguyên cho cấp 4 thì tuyển cấp đã chọn.",
+        "type": "boolean",
+        "default": False,
     },
     "troop_slot": {
         "title": "Loại quân huấn luyện",
@@ -782,6 +797,7 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
         "research_use_speedups",
     ],
     "monster_task": [
+        "auto_level",
         "configured_level",
         "fleet_count",
         "enable_event_boss",
@@ -813,10 +829,33 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
     "building_upgrade_task": ["target_building", "use_resources", "main_hall_max_level", "workshop_max_level", "camp_max_level"],
     "building_upgrade": ["target_building", "use_resources", "main_hall_max_level", "workshop_max_level", "camp_max_level"],
     "city_expansion_task": [],
-    "city_development_task": [],
+    "city_development_task": ["harvest_bubbles"],
     "revival_plan_task": [],
     "seven_day_plan_task": [],
 }
+
+
+def _condition(title: str, maximum: int, description: str) -> Dict[str, Any]:
+    return {"title": title, "type": "integer", "default": 0, "minimum": 0, "maximum": maximum,
+            "description": description, "group": "conditions"}
+
+
+# When a task may run. Kept in the config of the task, so account > phone > script holds for them, too.
+# 0 or missing = no condition. They are read by the engine (runtime/run_conditions.py), never by the task itself.
+CONDITION_FIELDS: Dict[str, Dict[str, Any]] = {
+    "cond_from_level": _condition("Từ cấp", 40, "Chỉ chạy khi thành phố đạt cấp này."),
+    "cond_to_level": _condition("Đến cấp", 40, "Thành phố cao hơn cấp này thì không chạy nữa."),
+    "cond_max_runs": _condition("Lượt mỗi ngày", 99, "Số lượt thành công tối đa trong ngày, ngày mới bắt đầu lúc 7 giờ sáng."),
+    "cond_min_hours": _condition("Cách nhau (giờ)", 168, "Số giờ tối thiểu tính từ lần thành công trước."),
+    "cond_rest_hours": _condition("Hỏng 3 lần, nghỉ (giờ)", 168, "Hỏng 3 lần liền thì nghỉ bấy nhiêu giờ rồi mới thử lại."),
+}
+
+
+def get_condition_schema(task_key: str) -> Dict[str, Any]:
+    """The run conditions of a task the user can put into a script; empty for the others."""
+    if normalize_task_key(task_key) not in GAMEPLAY_TASK_KEYS:
+        return {}
+    return {key: dict(spec) for key, spec in CONDITION_FIELDS.items()}
 
 
 def enrich_task_schema(raw_schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -1009,6 +1048,7 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
         },
     },
     "monster_task": {
+        "auto_level": dict(GLOBAL_PARAMETER_METADATA["auto_level"]),
         "configured_level": {
             "title": "Cấp độ quái mục tiêu",
             "type": "integer",
@@ -1097,9 +1137,10 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "title": "Cấp độ quân huấn luyện",
             "type": "integer",
             "default": 1,
-            "minimum": 1,
+            "minimum": 0,
             "maximum": 6,
-            "enum": [1, 2, 3, 4, 5, 6],
+            "enum": [0, 1, 2, 3, 4, 5, 6],
+            "enum_titles": TROOP_LEVEL_TITLES,
             "description": "",
         },
         "troop_slot": {
@@ -1128,6 +1169,14 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "type": "boolean",
             "default": True,
             "description": "Bot vào Xưởng xe đọc tổng quân số, số xe và sức chứa một xe. Tổng quân đủ đầy mọi xe thì chỉ thu lính đã huấn luyện xong, không tuyển thêm. Chưa đủ thì xem lại sau mỗi lần thu lính; đủ rồi thì xem lại sau 7 ngày hoặc khi Xưởng xe lên cấp.",
+        },
+    },
+    "city_development_task": {
+        "harvest_bubbles": {
+            "title": "Thu hoạch bong bóng trên đường quét",
+            "type": "boolean",
+            "default": True,
+            "description": "Đang quét thành phố mà thấy bong bóng tài nguyên thì chạm để thu luôn.",
         },
     },
     "officer_recruit_task": {
@@ -2171,6 +2220,13 @@ def get_task_config_schema(task_key: str) -> Dict[str, Any]:
         )
     if canon_key == 'quest_task':
         _add_officer_choices(schema)
+    # A field that has no meaning while another one has this value: the form hides it and keeps its number.
+    if canon_key == 'monster_task' and 'configured_level' in schema:
+        schema['configured_level']['hidden_if'] = ["auto_level", True]
+    if canon_key == 'army_task' and 'target_level' in schema:
+        schema['target_level'].update(minimum=0, enum=[0, 1, 2, 3, 4, 5, 6], enum_titles=dict(TROOP_LEVEL_TITLES))
+        if 'auto_level_4' in schema:
+            schema['auto_level_4']['hidden_if'] = ["target_level", 0]
     return schema
 
 
@@ -2238,6 +2294,7 @@ TASK_AUTHORITATIVE_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "override_preset": True,
     },
     "monster_task": {
+        "auto_level": False,
         "configured_level": 8,
         "max_dispatches": 0,
         "fleet_count": 2,
@@ -2434,6 +2491,9 @@ class TaskRegistry:
 
     def get_task_ui_schema(self, task_key: str) -> Dict[str, Any]:
         return get_task_ui_schema(self.normalize_key(task_key))
+
+    def get_condition_schema(self, task_key: str) -> Dict[str, Any]:
+        return get_condition_schema(task_key)
 
     def has_user_parameters(self, task_key: str) -> bool:
         return has_user_parameters(self.normalize_key(task_key))

@@ -21,6 +21,15 @@ from gather_wake import merge_wakes
 
 logger = logging.getLogger(__name__)
 
+JOIN_BUILDING_S = 3600.0                     # fleets home this long before the next build run wait for it
+
+
+def growing_wake(building: Optional[float], gather: Optional[float]) -> Optional[float]:
+    """Next run of a city that is still growing: building decides, gathering joins it or gets a short run before it."""
+    if building is None or gather is None:
+        return building if gather is None else gather
+    return gather if gather < building - JOIN_BUILDING_S else building
+
 
 def synchronized(method):
     @wraps(method)
@@ -238,6 +247,20 @@ class PriorityScheduler:
     ) -> Optional[float]:
         """Return the recorded gather wake timestamp for a script, if any."""
         return self._gather_wakes.get((profile_id, account_id, script_id))
+
+    def get_building_wake(self, profile_id: str, account_id: str, script_id: str) -> Optional[float]:
+        """When the running construction of this script is finished, if known."""
+        with self._lock:
+            return self._building_wakes.get((profile_id, account_id, script_id))
+
+    @saved
+    def move_wakes(self, profile_id: str, account_id: str, old_script_id: str, new_script_id: str) -> None:
+        """Another script took over this account: it inherits the fleets on the way, the construction and the event."""
+        old, new = (profile_id, account_id, old_script_id), (profile_id, account_id, new_script_id)
+        for wakes in (self._gather_wakes, self._building_wakes, self._event_wakes):
+            at = wakes.pop(old, None)
+            if at is not None:
+                wakes[new] = at
 
     @saved
     def record_building_wake(

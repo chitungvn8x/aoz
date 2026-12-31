@@ -32,6 +32,7 @@ from formation_ratio import (
     apply_formation_ratio,
     select_formation_preset,
     save_formation_preset,
+    split_evenly,
     TOP_PRESET_COORDS,
 )
 
@@ -45,6 +46,10 @@ from monster_claims import (
 # Shared Entry State recovery and ads dismissal module
 from entry_recovery import EntryRecovery, EntryState
 from roi_adapter import adapt_box_pixel, get_anchor_for_frame
+
+import monster_screens as screens
+from monster_auto import AutoLevel, match_reports
+from monster_reports import MonsterReports
 
 
 class MonsterResult(Enum):
@@ -70,6 +75,11 @@ FLEET_WAIT_CEILING_UNREADABLE_S = 300.0
 MIN_AWAY_S = 20.0
 # Time away when no countdown can be read.
 AWAY_UNREADABLE_S = 60.0
+# One fleet moves to another level (not open yet, too strong) at most this often.
+MAX_LEVEL_CHANGES = 6
+# auto_level: longest wait at the end of the task for the last fights to be over.
+# Results that are not there yet are read at the start of the next run.
+LAST_FIGHTS_WAIT_S = 90.0
 
 
 class MonsterGameState(Enum):
@@ -100,6 +110,8 @@ class MonsterConfig:
     use_preset: bool = True  # Use formation preset when fleet_count is configured
     override_preset: bool = False  # If True, re-save preset ratio on initial dispatch of session
     wait_home_at_end: bool = True  # False: Gather runs later in the script and waits for these fleets itself
+    auto_level: bool = False  # True: the level is computed so that every fleet wins; configured_level is the fallback
+    ledger: Any = None  # monster_auto.MonsterLedger of the account (auto_level)
 
 
 @dataclass
@@ -130,6 +142,11 @@ class MonsterTask:
     12. Monitor active march until round-trip completes and city recovers
     13. Return MonsterResult.SUCCESS
     """
+
+    auto: Optional[AutoLevel] = None         # decides the level when auto_level is on
+    _level_cap: Optional[int] = None         # highest open level, once a card showed "Tìm nhanh"
+    _next_level: Optional[int] = None        # search again at this level instead of the current one
+    _card_power: Optional[int] = None
 
     def __init__(self, adapter, config: MonsterConfig):
         self.adapter = adapter
@@ -212,6 +229,10 @@ class MonsterTask:
         self._in_search = False
         self._in_run_loop = False
         self._session_level_set: Optional[int] = None
+        if config.auto_level:
+            self.auto = AutoLevel(config.ledger, config.configured_level)
+        self._share: Dict[int, Optional[int]] = {}   # fleets left -> percent that fitted
+        self._fair_troops: Optional[float] = None    # troops of one fleet when all fleets are equal
         import roi_adapter as _roi_adapter
         self.roi_adapter = _roi_adapter
 
@@ -1563,6 +1584,12 @@ class MonsterTask:
             return False, 1.0, 200, 265, 24
 
         h, w = screenshot.shape[:2]
+        # By colour and shape first: bright ground behind the arrow spoils the template match.
+        shift = (h // 2 - 326) if h != 652 else 0
+        arrow = screens.find_yellow_arrow(screenshot, (70, 140 + shift, 330, 420 + shift))
+        if arrow is not None:
+            return True, 0.05, arrow[0], arrow[1], 22
+
         hsv = cv2.cvtColor(screenshot, cv2.COLOR_BGR2HSV)
 
         best_score = 1.0
@@ -1988,6 +2015,12 @@ class MonsterTask:
             self._ensure_world_map()
             return MonsterResult.TRANSITION_FAILED
 
+        # 3a2. "Tìm nhanh" instead of "Công": this level is not open yet.
+        if self._is_locked_card(sc, atk_cx, atk_cy):
+            return self._leave_locked_monster(sc, atk_cx, atk_cy)
+        if self.auto is not None:
+            self._read_card_power(sc, atk_cx, atk_cy)
+
         # 3b. The camera is at rest now, so this reading is the reliable one.
         if getattr(self, "_claim_conflicts", 0) < CLAIM_SEARCH_RETRIES and not self._claim_target(sc, panel_open=False):
             self._claim_conflicts = getattr(self, "_claim_conflicts", 0) + 1
@@ -2009,6 +2042,9 @@ class MonsterTask:
             if self._detect_queue_full(sc):
                 print("[MonsterTask] QUEUE_FULL detected after Attack.")
                 return self._handle_queue_full()
+            busy = screens.find_target_busy(sc)
+            if busy is not None:
+                return self._leave_busy_monster(busy)
             form_matched, form_score, set_out_center = self._detect_formation_screen(sc)
             if form_matched:
                 break
@@ -2053,7 +2089,12 @@ class MonsterTask:
                 return MonsterResult.NO_TROOPS
 
         # 7. Apply formation troop ratio or preset (if multi-fleet dispatch configured)
-        fleet_count = getattr(self.config, 'fleet_count', None)
+        if self.auto is not None and not self._prepare_auto_fleet():
+            self._press_esc()
+            self._ensure_world_map()
+            return MonsterResult.TRANSITION_FAILED
+        # auto_level has shared the troops above; no presets then.
+        fleet_count = getattr(self.config, 'fleet_count', None) if getattr(self, 'auto', None) is None else None
         if fleet_count is not None and fleet_count > 1:
             use_preset = getattr(self.config, 'use_preset', True)
             override_preset = getattr(self.config, 'override_preset', False)
@@ -2158,6 +2199,10 @@ class MonsterTask:
                 print("[MonsterTask] QUEUE_FULL detected after Set Out.")
                 return self._handle_queue_full()
 
+            busy = screens.find_target_busy(sc)
+            if busy is not None:
+                return self._leave_busy_monster(busy)
+
             warn_detected, warn_pos = self._detect_battle_power_warning(sc)
             if warn_detected and warn_pos != (0, 0):
                 print(f"[MonsterTask] Low Combat Power warning detected in dispatch loop! Clicking 'Kiên quyết xuất phát' at {warn_pos}...")
@@ -2172,6 +2217,8 @@ class MonsterTask:
             if st == MonsterGameState.WORLD_MAP_READY or radar_m:
                 dispatched = True
                 self.attacked_level = self.found_level
+                if self.auto is not None:
+                    self.auto.sent(self.search_level)
                 MONSTER_CLAIMS.confirm(self._claim_owner())
                 break
 
@@ -2224,6 +2271,184 @@ class MonsterTask:
         else:
             return MonsterResult.TRANSITION_FAILED
 
+    # --- Level: locked cards, busy monsters, automatic level ---------------------
+
+    @staticmethod
+    def _is_locked_card(screenshot, atk_cx: int, atk_cy: int) -> bool:
+        return isinstance(screenshot, np.ndarray) and screenshot.ndim == 3 \
+            and screens.is_quick_find(screenshot, (atk_cx, atk_cy))
+
+    def _leave_locked_monster(self, screenshot, atk_cx: int, atk_cy: int) -> MonsterResult:
+        """The card offers "Tìm nhanh": go down to the highest open level."""
+        level = int(self.search_level)
+        opened = screens.read_unlock_level(screenshot, (atk_cx, atk_cy))
+        if opened is None or opened >= level:
+            opened = level - 1
+        opened = max(1, opened)
+        print(f"[MonsterTask] Level {level} is not open yet (\"Tìm nhanh\"). Highest open level: {opened}.")
+        self._level_cap = opened
+        self._next_level = self.auto.locked(opened) if self.auto is not None else opened
+        self._press_esc()
+        self._ensure_world_map()
+        return MonsterResult.TRANSITION_FAILED
+
+    def _leave_busy_monster(self, cancel) -> MonsterResult:
+        """Another player's fleet is on its way there: cancel and keep away from this monster."""
+        print(f"[MonsterTask] Somebody is already marching to this monster. Cancelling at {cancel}.")
+        self.adapter.click(*cancel)
+        self._last_frame = None
+        time.sleep(1.0)
+        coords = getattr(self, "_claimed_coords", None)
+        if coords is not None:
+            self._release_claim()
+            other = f"player:{self._claim_owner()}"
+            if MONSTER_CLAIMS.claim(other, coords):
+                MONSTER_CLAIMS.confirm(other)
+        if self._detect_formation_screen(self._capture_screenshot())[0]:
+            self._press_esc()
+        self._ensure_world_map()
+        return MonsterResult.TRANSITION_FAILED
+
+    def _read_level_limit(self) -> Optional[int]:
+        """Highest open level written in the search panel; None when not read the same twice."""
+        for _ in range(2):
+            limit = screens.read_limit(self._capture_screenshot())
+            if limit is not None:
+                return limit
+        return None
+
+    def _level_to_attack(self) -> int:
+        """Level for this dispatch; the search panel is open."""
+        wanted = int(self.config.configured_level)
+        if self.auto is not None:
+            remaining = getattr(self, "current_remaining_fleets", None) or 1
+            plan = getattr(self, "_dispatch_plan_size", None) or 1
+            # The last fleet of a round takes what the others left: only this one tries a higher level.
+            return self.auto.pick(self._read_level_limit(), plan,
+                                  last_fleet=remaining == 1 and self.auto.last_of_round(plan))
+        if self._level_cap is None or wanted <= self._level_cap:
+            return wanted
+        # A win opens the next level, so look again before every dispatch.
+        self._level_cap = max(self._level_cap, self._read_level_limit() or 0)
+        return min(wanted, self._level_cap)
+
+    def _read_card_power(self, screenshot, atk_cx: int, atk_cy: int) -> None:
+        card = screens.read_card(screenshot, (atk_cx, atk_cy))
+        if card.power is None:
+            card = screens.read_card(self._capture_screenshot(), (atk_cx, atk_cy))
+        self._card_power = card.power if card.level == self.search_level else None
+        if self._card_power is not None:
+            self.auto.powers.learn(card.level, card.power)
+            if self.auto.powers.power(card.level) != card.power:
+                self._card_power = None     # the monster's weapon can cover a digit: 65,500 was read as 5,500
+
+    def _read_formation(self) -> "screens.Formation":
+        """Formation header; empty when the formation screen is not there."""
+        form = screens.Formation(None, None, None, None)
+        for _ in range(2):
+            screenshot = self._capture_screenshot()
+            if self._detect_formation_screen(screenshot)[0]:
+                form = screens.read_formation(screenshot)
+                if None not in (form.power, form.troops, form.percent):
+                    break
+            time.sleep(0.4)
+        return form
+
+    def _toggle_titan(self, slot, ticked: bool) -> bool:
+        """Tap a titan until it is (un)ticked; the formation screen must be there."""
+        for _ in range(2):
+            screenshot = self._capture_screenshot()
+            if not self._detect_formation_screen(screenshot)[0]:
+                return False
+            if (screens.ticked_titan(screenshot) == slot) == ticked:
+                return True
+            self.adapter.click(*slot)
+            time.sleep(1.0)
+        screenshot = self._capture_screenshot()
+        return self._detect_formation_screen(screenshot)[0] and (screens.ticked_titan(screenshot) == slot) == ticked
+
+    def _prepare_auto_fleet(self) -> bool:
+        """Share the troops, then ask whether this fleet should fight this monster. False: leave the formation."""
+        remaining = getattr(self, "current_remaining_fleets", None) or 1
+        self._share[remaining] = split_evenly(self.adapter, remaining, self._read_formation, sleep_fn=time.sleep,
+                                              first=self._share.get(remaining),
+                                              most=int(self._fair_troops) if self._fair_troops else None)
+        if self._share[remaining] is None:
+            print("[MonsterTask] Troop share not confirmed; not sending this fleet.")
+            return False
+        form = self._read_formation()
+        self._note_fair_share(form, remaining)
+        power = form.power
+        estimate, slot = power, None
+        if self.auto.needs_estimate and remaining > 1 and power is not None:
+            # Only the first fleet gets the best titan: its power without one stands for the last fleet.
+            slot = screens.ticked_titan(self._capture_screenshot())
+            if slot is not None:
+                estimate = self._read_formation().power if self._toggle_titan(slot, False) else None
+        level = self.auto.decide(int(self.search_level), power, estimate, self._card_power)
+        if level is not None:
+            self._next_level = level
+            return False
+        if slot is not None and not self._toggle_titan(slot, True):
+            print("[MonsterTask] The titan could not be selected again; not sending this fleet.")
+            return False
+        return self._detect_formation_screen(self._capture_screenshot())[0]
+
+    def _note_fair_share(self, form, remaining: int) -> None:
+        """Remember the troops of one fleet when all are equal, so that no fleet takes the part of the next one."""
+        if not form.troops:
+            return
+        home = form.troops * 100 / (self._share[remaining] or 100)
+        if self._fair_troops is None:
+            if remaining > 1:
+                self._fair_troops = home / remaining
+        elif remaining == 1 and self._share[remaining] == 100 and home < self._fair_troops:
+            # Troops were lost: spread what is missing over all fleets.
+            self._fair_troops -= (self._fair_troops - home) / max(1, self._dispatch_plan_size or 1)
+
+    def _on_world_map(self, screenshot) -> bool:
+        return self._detect_state(screenshot)[0] == MonsterGameState.WORLD_MAP_READY
+
+    def _settle_reports(self) -> None:
+        """Read win/loss of the fleets sent and update the level. Never fails the task.
+
+        Fights that are not over yet stay in the ledger for the next reading; after 15 minutes
+        a missing report counts as unknown (the level stays, nothing higher is tried).
+        """
+        ledger = self.auto.ledger
+        sent = ledger.pending()
+        if not sent:
+            return
+        final = ledger.clock() - max(s["at"] for s in sent) > FLEET_WAIT_CEILING_S
+        rows = None
+        try:
+            reader = MonsterReports(self.adapter, self._capture_screenshot, self._on_world_map,
+                                    lambda: self._ensure_world_map()[0])
+            rows = reader.read(lambda found: match_reports(sent, found, ledger.clock())[1])
+        except Exception as exc:
+            check = getattr(self.adapter, "check_cancelled", None)
+            if callable(check):
+                check()  # raises when the user pressed Stop
+            print(f"[MonsterTask] Reading the battle reports failed: {exc}")
+        self._session_level_set = None
+        self._last_frame = None
+        known = ledger.settle(rows, final=final)
+        print(f"[MonsterTask] Battle results {'read' if known else 'not known yet' if not final else 'unknown'}: "
+              f"{ledger.describe()}")
+
+    def _wait_for_last_fights(self, tracker, max_wait: float = LAST_FIGHTS_WAIT_S) -> None:
+        """Wait until no visible monster fleet is on its way out any more."""
+        deadline = time.monotonic() + max_wait
+        while time.monotonic() < deadline and self._not_cancelled():
+            screenshot = self._capture_screenshot()
+            if not self._on_world_map(screenshot):
+                return
+            out = [r["seconds"] for r in read_march_rows(screenshot, ocr_reader=tracker.ocr_reader)
+                   if r["seconds"] is not None and not is_gather_row(r) and "quay" not in r["text"].lower()]
+            if not out:
+                return
+            time.sleep(min(max(out) + 3.0, max(1.0, deadline - time.monotonic())))
+
     def run(self, wait_march: bool = True) -> MonsterResult:
         """
         Run the complete Monster attack task.
@@ -2244,6 +2469,7 @@ class MonsterTask:
         self.attacked_level = None
         self._claim_conflicts = 0
         self._tap_depth = 2.8
+        self._next_level = None
 
         # Validate level
         if not (1 <= self.config.configured_level <= 35):
@@ -2289,10 +2515,10 @@ class MonsterTask:
 
         print(f"[MonsterTask] MONSTER_SEARCH_BASE detected (score={score:.4f})")
 
+        self.configured_level = self.current_level = self.search_level = self._level_to_attack()
+
         # Set configured level once per run_loop session; standalone run() always sets it.
-        already_set = (self._in_run_loop and
-                       self._session_level_set == self.config.configured_level and
-                       self.current_level == self.config.configured_level)
+        already_set = self._in_run_loop and self._session_level_set == self.configured_level
         if already_set:
             print(f"[MonsterTask] Level {self.configured_level} is already set in this session")
         else:
@@ -2301,7 +2527,7 @@ class MonsterTask:
                 self.last_world_state = MonsterGameState.MONSTER_SEARCH_BASE
                 return MonsterResult.TRANSITION_FAILED
             if self._in_run_loop:
-                self._session_level_set = self.config.configured_level
+                self._session_level_set = self.configured_level
 
         print(f"[MonsterTask] Level set to {self.configured_level}")
 
@@ -2342,17 +2568,26 @@ class MonsterTask:
                 if getattr(self.config, "search_only", False):
                     return MonsterResult.FOUND
                 target_found = True
-                for attempt in range(3):
+                failures = 0
+                for _ in range(3 + MAX_LEVEL_CHANGES):
                     # Attack only what a search just found: whatever is on screen
                     # after a failed recovery (e.g. a full-screen ad) is not a monster.
                     if target_found:
+                        self._next_level = None
                         result = self._attack_unclaimed(wait_march)
                         if result != MonsterResult.TRANSITION_FAILED:
                             return result
-                    if attempt == 2:
-                        return MonsterResult.TRANSITION_FAILED
+                    if target_found and self._next_level is not None:
+                        # Not a failure: this fleet belongs on another level.
+                        self.configured_level = self._next_level
+                        self._session_level_set = None
+                        print(f"[MonsterTask] Searching again at level {self.configured_level}.")
+                    else:
+                        failures += 1
+                        if failures == 3:
+                            return MonsterResult.TRANSITION_FAILED
+                        print("[MonsterTask] Attack landmark not verified (misclick). Escaped to World Map, retrying search at same level...")
                     target_found = False
-                    print("[MonsterTask] Attack landmark not verified (misclick). Escaped to World Map, retrying search at same level...")
                     self.current_level = self.configured_level
                     self.search_level = self.configured_level
                     ok, _ = self._ensure_world_map()
@@ -2371,6 +2606,8 @@ class MonsterTask:
                     if not self._verify_exact_search_level():
                         if not self._set_level(self.configured_level) or not self._verify_exact_search_level():
                             continue
+                    if self._in_run_loop:
+                        self._session_level_set = self.configured_level
                     retry_state, retry_score = self._scan_level()
                     if retry_state != MonsterGameState.MONSTER_SEARCH_FOUND:
                         self.current_level = self.configured_level
@@ -2489,6 +2726,16 @@ class MonsterTask:
         return extension
 
     def run_loop(self, max_dispatches: Optional[int] = None) -> MonsterLoopResult:
+        """Dispatch loop (see _run_loop); with auto_level the last results are read afterwards."""
+        result = self._run_loop(max_dispatches)
+        if (self.auto is not None and self.auto.ledger.pending()
+                and result.terminal_reason not in (MonsterResult.STOPPED, MonsterResult.MAIN_CITY_UNREACHABLE)
+                and self._not_cancelled()):
+            self._wait_for_last_fights(getattr(self, "fleet_tracker", None) or FleetTracker())
+            self._settle_reports()
+        return result
+
+    def _run_loop(self, max_dispatches: Optional[int] = None) -> MonsterLoopResult:
         """
         Coordinate the multi-dispatch monster attack loop.
 
@@ -2513,6 +2760,7 @@ class MonsterTask:
         self._in_run_loop = True
         self._session_level_set = None
         self._dispatch_plan_size = None
+        self._fair_troops = None
         self.current_dispatch_number = None
         try:
             success_wm, wm_state = self._ensure_world_map()
@@ -2522,6 +2770,8 @@ class MonsterTask:
             raw_limit = max_dispatches if max_dispatches is not None else getattr(self.config, 'max_dispatches', None)
             limit = raw_limit if (raw_limit is not None and raw_limit > 0) else None
             fleet_count = getattr(self.config, 'fleet_count', None)
+            if self.auto is not None and fleet_count is not None:
+                fleet_count = min(fleet_count, self.auto.ledger.march_limit() or fleet_count)
             tracker = getattr(self, 'fleet_tracker', None) or FleetTracker()
             poll_interval = getattr(self.config, 'poll_interval', 5.0)
             dispatch_count = 0
@@ -2541,6 +2791,10 @@ class MonsterTask:
                       "Ending Monster task without dispatching.")
                 return MonsterLoopResult(total_dispatches=0, terminal_reason=MonsterResult.QUEUE_FULL,
                                          start_active_fleets=start_active)
+
+            if self.auto is not None:
+                # Fleets of the last run whose results were not there yet.
+                self._settle_reports()
 
             # Marches the next look at the map should show: a single frame that
             # shows them all is enough proof, fewer needs a second look.
@@ -2677,6 +2931,9 @@ class MonsterTask:
                     ratio_str = f"{ratio_val}%" if ratio_val is not None else "100%"
                     print(f"[MonsterLoop] Active fleets: {active}/{fleet_count} on map -> S_free = {s_free}. Next dispatch ratio: {ratio_str}")
 
+                if self.auto is not None and self.auto.should_read():
+                    self._settle_reports()
+
                 result = self.run_dispatch()
                 print(f"[MonsterLoop] run_dispatch #{dispatch_count + 1} -> {getattr(result, 'value', result)}")
 
@@ -2709,6 +2966,18 @@ class MonsterTask:
                         print(f"[MonsterLoop] {result.value} on first dispatch (no fleets sent yet). Ending loop immediately without waiting for fleets.")
                         self._ensure_world_map()
                         return _result(result)
+
+                    if (self.auto is not None and result == MonsterResult.QUEUE_FULL and fleet_count is not None
+                            and expected_active and expected_active < fleet_count):
+                        # The city cannot send as many fleets as configured: share the troops among those it can.
+                        print(f"[MonsterLoop] This city sends at most {expected_active} march(es), not {fleet_count}.")
+                        fleet_count = expected_active
+                        # Marches of other tasks do not come from this plan.
+                        planned = self._dispatch_plan_size or fleet_count
+                        self._dispatch_plan_size = max(1, fleet_count - (start_active or 0))
+                        if self._fair_troops:
+                            self._fair_troops *= planned / self._dispatch_plan_size
+                        self.auto.march_limit_found(fleet_count, self._dispatch_plan_size)
 
                     print(f"[MonsterLoop] {result.value}: Checking active fleets...")
                     active, _ = count_when_visible(tracker, self._capture_screenshot, check=self._not_cancelled,
@@ -2763,6 +3032,10 @@ class MonsterTask:
                     if not success_wm:
                         print(f"[MonsterLoop] Failed to verify WORLD_MAP_READY after dispatch #{dispatch_count}. State: {wm_state}")
                         return _result(MonsterResult.TRANSITION_FAILED)
+
+                elif result == MonsterResult.MONSTER_NOT_FOUND and self.auto is not None and self.auto.not_found():
+                    print("[MonsterLoop] No monster of this level nearby; looking for a lower one for this fleet.")
+                    self._ensure_world_map()
 
                 else:
                     # Terminal error (MONSTER_NOT_FOUND, TRANSITION_FAILED, etc.)

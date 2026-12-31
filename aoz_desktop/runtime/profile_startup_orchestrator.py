@@ -45,6 +45,11 @@ DEFAULT_WAIT_SCREEN_READY_TIMEOUT_S = 150.0
 FROZEN_PIXEL_DELTA = 25
 FROZEN_CHANGED_FRACTION = 0.002
 
+# Server maintenance: the game is closed and opened again this long after its countdown ends.
+MAINTENANCE_BUFFER_S = 30.0
+MAINTENANCE_UNREAD_S = 300.0            # countdown unreadable or already at 0: look again after this pause
+MAINTENANCE_LOAD_TIMEOUT_S = 300.0      # the first start after it may download game data
+
 _AOZ_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _PATTERNS_DIR = os.path.join(_AOZ_ROOT, "patterns")
 
@@ -670,6 +675,68 @@ class ProfileStartupOrchestrator:
             logger.warning("[Startup] Game '%s' still has a process after force-stop.", still)
         return bool(self.ensure_game_running(adapter, serial=serial, timeout_s=timeout_s))
 
+    def maintenance_on_screen(self, adapter: Any, screenshot: Optional[np.ndarray] = None) -> Optional[Any]:
+        """The game's "server under maintenance" notice on screen, or None."""
+        try:
+            from maintenance import read_maintenance
+            return read_maintenance(screenshot if screenshot is not None else self._capture_screenshot(adapter))
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            logger.debug("[Startup] Maintenance check failed: %s", exc)
+            return None
+
+    def wait_out_maintenance(self, adapter: Any, screenshot: Optional[np.ndarray] = None) -> Optional[bool]:
+        """User decision 2026-12-31: tap "Thoat game", wait for the countdown, open the game again.
+
+        None: no maintenance on screen. True: the game was opened again; the notice may come back, the caller
+        looks again. False: stopped by the user, or the game did not open.
+        """
+        notice = self.maintenance_on_screen(adapter, screenshot)
+        if notice is None:
+            return None
+        # A frozen or misread countdown must not send the phone to sleep for a day: the next look must agree.
+        self.sleep_fn(2.0)
+        again = self.maintenance_on_screen(adapter)
+        left = notice.left_s
+        if left is not None and (again is None or again.left_s is None or not 0 <= left - again.left_s <= 15):
+            left = None
+        pause = left + MAINTENANCE_BUFFER_S if left else MAINTENANCE_UNREAD_S
+        until = time.time() + pause
+        logger.warning("[Startup] Server maintenance (countdown %s s). Closing the game until %s.",
+                       left, time.strftime("%H:%M:%S", time.localtime(until)))
+        self._emit("MAINTENANCE", {"until": until, "left_s": left})
+        try:
+            if self._is_cancelled():
+                return False
+            self._leave_game(adapter, notice.exit_button)
+            while time.time() < until:
+                if self._is_cancelled():
+                    return False
+                self.sleep_fn(min(1.0, max(0.05, until - time.time())))
+            serial = getattr(adapter, "serial", None)
+            for _ in range(3):
+                if self._is_cancelled():
+                    return False
+                if self.ensure_game_running(adapter, serial=serial):
+                    return True
+            return False
+        finally:
+            self._emit("MAINTENANCE", {"until": None})
+
+    def _leave_game(self, adapter: Any, exit_button: Optional[Tuple[int, int]]) -> None:
+        """Tap "Thoat game"; force-stop a game that is still there afterwards."""
+        serial = getattr(adapter, "serial", None)
+        if exit_button is not None and callable(getattr(adapter, "click", None)):
+            adapter.click(*exit_button)
+            for _ in range(5):
+                self.sleep_fn(1.0)
+                if not self.is_game_running(adapter, serial):
+                    return
+        package = self.is_game_running(adapter, serial)
+        if package:
+            self._run_shell(adapter, f"am force-stop {package}", serial)
+
     def _recover_failed_startup(
         self,
         profile: Profile,
@@ -804,6 +871,14 @@ class ProfileStartupOrchestrator:
 
             last_sc = self._capture_screenshot(adapter)
             st = self.check_game_screen_state(adapter, screenshot=last_sc)
+            if st != "IN_GAME":
+                waited = self.wait_out_maintenance(adapter, last_sc)
+                if waited is not None:
+                    if not waited:
+                        return ("CANCELLED" if self._is_cancelled() else "UNKNOWN"), last_sc
+                    start_t, non_splash_unknown_polls = time.time(), 0
+                    effective_timeout = max(effective_timeout, MAINTENANCE_LOAD_TIMEOUT_S)
+                    continue
             if st in ("LOGIN_SCREEN", "IN_GAME", "IN_GAME_OBSTRUCTED"):
                 detected_state = st
                 break
@@ -962,6 +1037,9 @@ class ProfileStartupOrchestrator:
             # If screen is at LOGIN_SCREEN, generic entry recovery cannot reach MAIN_CITY without login.
             # Halt entry recovery immediately to permit login transition.
             sc_check = recovery.capture_screenshot()
+            if sc_check is not None and self.maintenance_on_screen(adapter, sc_check) is not None:
+                logger.info("[Startup] ensure_entry_ready: server maintenance. Halting entry recovery.")
+                return False
             if sc_check is not None and recovery.is_login_screen_present(sc_check):
                 logger.info("[Startup] ensure_entry_ready detected LOGIN_SCREEN. Halting entry recovery to permit login.")
                 return False
@@ -1279,6 +1357,8 @@ class ProfileStartupOrchestrator:
             )
             if failure is None:
                 break
+            if failure.error_code != "ERR_CANCELLED" and self.wait_out_maintenance(active_adapter):
+                continue                     # the notice came up late; this is not a failed start
             if (
                 not restarted_for_recovery
                 and failure.error_code in ("ERR_SCREEN_NOT_READY", "ERR_ENTRY_RECOVERY_FAILED")

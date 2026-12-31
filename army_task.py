@@ -39,7 +39,7 @@ def _as_bool(value: Any) -> bool:
 class ArmyConfig:
     """Application-contract config_schema. use_resources default false."""
     use_resources: bool = False
-    target_level: int = 1  # 1..4
+    target_level: int = 1  # 1..4; 0 = the highest level open in each building (up to 4)
     troop_slot: int = 1    # 1..2
     auto_level_4: bool = False   # each building trains Lv.4 once its Lv.4 tab is open (building Lv.10)
     collect_only: bool = False
@@ -189,6 +189,12 @@ COLLECT_REF_BOXES: Tuple[Tuple[Tuple[float, float], Tuple[float, float]], ...] =
     ((0.0675, 0.3651), (0.1725, 0.3912)), # row2 col1 mech (measured 0.1062 army_full)
 )
 COLLECT_SLOT_IDS: Tuple[str, ...] = ("r1c1", "r1c2", "r1c3", "r2c1")
+SLOT_NAMES: Dict[str, str] = {
+    "r1c1": "Doanh trại dũng sĩ 1",
+    "r1c2": "Doanh trại dũng sĩ 2",
+    "r1c3": "Xưởng cơ giới 1",
+    "r2c1": "Xưởng cơ giới 2",
+}
 COLLECT_SLOT_FACILITY: Dict[str, str] = {
     "r1c1": "barracks",
     "r1c2": "barracks",
@@ -659,6 +665,7 @@ class ArmyTask:
         self._last_collection_slot_states: Dict[str, ArmySlotState] = {}
         self._last_collect_targets: List[Dict[str, Any]] = []
         self._collection_last_error: Optional[str] = None
+        self._skipped_slots: List[str] = []           # slots nobody could read, left alone in this run
 
         # shared entry-recovery (MAIN_CITY origin) - lazy, cached
         self._entry_recovery: Optional[AdaptiveEntryRecovery] = None
@@ -702,6 +709,7 @@ class ArmyTask:
         self._last_collection_slot_states.clear()
         self._last_collect_targets.clear()
         self._collection_last_error = None
+        self._skipped_slots.clear()
         self._cancelled = False
         self._stopped = False
         self.lifecycle_state = "READY"
@@ -1113,7 +1121,8 @@ class ArmyTask:
 
     @staticmethod
     def _reads_countdown(screenshot, slot_id: str) -> bool:
-        """Read the caption of a slot the shape checks missed: ``15:12:41`` with touching digits (S10+ 2026-12-29)."""
+        """Read the caption of a slot the shape checks missed: ``15:12:41`` with touching digits (S10+ 2026-12-29),
+        or ``Chưa xây dựng``: a second building a young city does not have yet, so there is nothing to collect."""
         if not _HAS_CV2 or screenshot is None or getattr(screenshot, "ndim", 0) != 3 or screenshot.shape[0] == 652:
             return False
         from screen_text import dark_on_white, read_text
@@ -1127,7 +1136,10 @@ class ArmyTask:
             for floor in (120, 90):
                 picture = cv2.copyMakeBorder(dark_on_white(strip, floor, 2), 14, 14, 20, 20, cv2.BORDER_CONSTANT, value=(255, 255, 255))
                 for scale in (2, 2.5, 3, 3.5):
-                    for line, _box in read_text(picture, None, scale).line_texts():
+                    caption = read_text(picture, None, scale)
+                    if caption.find("chua xay dung", threshold=.75):
+                        return True
+                    for line, _box in caption.line_texts():
                         text = line.replace(" ", "").replace("O", "0").replace("o", "0").replace("A", "4")
                         if re.fullmatch(r"\d{1,2}:\d{2}([:.]?\d{2})?", text):
                             return True
@@ -1486,8 +1498,9 @@ class ArmyTask:
 
         recruited = 0
         wanted = lvl
+        best = wanted == 0
         while True:
-            if self._check_cancel():
+            if self._check_cancel() or recruited >= 2 * len(SLOT_IDLE_SLOT_IDS):   # a slot that stays idle after a press
                 break
             ss = self._capture()
             state = self._detect_state(ss)
@@ -1504,43 +1517,24 @@ class ArmyTask:
                 self._recover_to_main_city_best_effort()
                 return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
 
-            # Level reset + target selection
-            self._level_4_too_dear, self._chosen_level = False, None
-            ok, err = self._select_level(wanted)
-            lvl = self._chosen_level or wanted
-            if not ok:
-                # ESC recovery to menu
-                self._press_esc()
-                self._recover_to_main_city_best_effort()
-                return self._build_result(False, ArmyResultType.FAILED.value, error_code=err)
-
-            # Troop selection by parity
-            ok2, err2 = self._select_troop_type(lvl, slot)
-            if not ok2:
-                self._press_esc()
-                self._recover_to_main_city_best_effort()
-                return self._build_result(False, ArmyResultType.FAILED.value, error_code=err2)
-
-            # Recruit
-            if not self._click_recruit():
-                self._press_esc()
-                self._recover_to_main_city_best_effort()
-                return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
-
-            # Resource popup branch
-            action, err_code = self._handle_resource_popup()
-            if action == "terminated" and lvl > wanted:
-                # Not enough for Lv.4: train the level the user chose instead of leaving the building empty.
-                self.resource_terminated, self._level_4_too_dear, self._chosen_level = False, True, None
+            # Level, troop type, recruit; a level that cannot be paid for gives way to a cheaper one:
+            # the next one down with target_level 0, the level the user chose when auto Lv.4 was too dear.
+            ask, self._level_4_too_dear = 4 if best else wanted, False
+            while True:
+                self._chosen_level = None
+                ok, err = self._select_level(ask)
+                lvl = self._chosen_level or ask
+                if ok:
+                    ok, err = self._select_troop_type(lvl, slot)
+                if ok and not self._click_recruit():
+                    ok, err = False, ArmyErrorCode.ERR_UNKNOWN_STATE.value
+                action, err_code = self._handle_resource_popup() if ok else ("failed", err)
+                cheaper = lvl - 1 if best else wanted
+                if action not in (("terminated", "failed") if best else ("terminated",)) or not 0 < cheaper < lvl:
+                    break
+                self.resource_terminated, self._level_4_too_dear, ask = False, True, cheaper
                 time.sleep(0.5)
-                ok, err = self._select_level(wanted)
-                lvl = self._chosen_level or wanted
-                if not ok or not self._select_troop_type(lvl, slot)[0] or not self._click_recruit():
-                    self._press_esc()
-                    self._recover_to_main_city_best_effort()
-                    return self._build_result(False, ArmyResultType.FAILED.value, error_code=err or ArmyErrorCode.ERR_UNKNOWN_STATE.value)
-                action, err_code = self._handle_resource_popup()
-            if action == "fail_closed":
+            if action in ("failed", "fail_closed"):
                 self._press_esc()
                 self._recover_to_main_city_best_effort()
                 return self._build_result(False, ArmyResultType.FAILED.value, error_code=err_code)
@@ -1600,6 +1594,7 @@ class ArmyTask:
             return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
         collected = 0
         unknown_rescans = 0
+        self._skipped_slots = []
         while True:
             if self._check_cancel():
                 return self._build_result(
@@ -1631,6 +1626,9 @@ class ArmyTask:
                         unknown_rescans += 1
                         time.sleep(1.0)
                         continue
+                    if len(unknown_slots) < len(COLLECT_SLOT_IDS):
+                        self._skip_slots(unknown_slots, ss)       # one odd slot does not stop the others
+                        break
                     self._recover_to_main_city_best_effort()
                     return self._build_result(
                         False,
@@ -1658,7 +1656,16 @@ class ArmyTask:
             unknown_rescans = 0
         if close_menu_on_exit:
             self._close_army_menu()
-        return self._build_result(True, ArmyResultType.SUCCESS.value)
+        return self._build_result(True, (ArmyResultType.PARTIAL_SUCCESS if self._skipped_slots else ArmyResultType.SUCCESS).value)
+
+    def _skip_slots(self, slots: List[str], screenshot) -> None:
+        self._skipped_slots = list(slots)
+        from aoz_desktop.core.debug_frames import save_debug_frame
+        save_debug_frame(screenshot, "", "army_task", "unknown_slot_" + "_".join(slots))
+
+    def _skipped_text(self) -> str:
+        names = ", ".join(SLOT_NAMES[slot_id] for slot_id in self._skipped_slots)
+        return f", bỏ qua ô không nhận ra: {names}" if names else ""
 
     def run(self, target_level: Optional[int] = None, troop_slot: Optional[int] = None) -> ArmyTaskResult:
         """
@@ -1716,7 +1723,8 @@ class ArmyTask:
                 self._close_army_menu()
             self.lifecycle_state = "COMPLETED"
             col_result.summary = (f"Đã đủ quân cho các xe: thu {self.collected_count} lượt lính huấn luyện xong, "
-                                  "không tuyển thêm. Xem lại ở Xưởng xe sau 7 ngày hoặc khi Xưởng xe lên cấp.")
+                                  "không tuyển thêm. Xem lại ở Xưởng xe sau 7 ngày hoặc khi Xưởng xe lên cấp."
+                                  + self._skipped_text())
             self._last_result = col_result
             return col_result
 
@@ -1725,7 +1733,7 @@ class ArmyTask:
 
         total_recruited = self.recruited_count
         total_collected = self.collected_count
-        summary = f"Recruited {total_recruited}, Collected {total_collected}"
+        summary = f"Recruited {total_recruited}, Collected {total_collected}" + self._skipped_text()
         if self.resource_terminated:
             summary += " , terminated RESOURCE_REQUIRED_NOT_ALLOWED"
 
@@ -1746,7 +1754,7 @@ class ArmyTask:
         self.lifecycle_state = "COMPLETED" if success else "FAILED"
         res = ArmyTaskResult(
             success=success,
-            result_type=ArmyResultType.SUCCESS.value if (col_result.success and rec_result.success) else ArmyResultType.PARTIAL_SUCCESS.value,
+            result_type=ArmyResultType.SUCCESS.value if (col_result.success and rec_result.success and not self._skipped_slots) else ArmyResultType.PARTIAL_SUCCESS.value,
             recruited_count=total_recruited,
             collected_count=total_collected,
             resource_terminated=self.resource_terminated,
@@ -1765,7 +1773,7 @@ class ArmyTask:
             collected_count=self.collected_count,
             resource_terminated=self.resource_terminated,
             training_slots=list(self.training_slots),
-            summary=f"Recruited {self.recruited_count}, Collected {self.collected_count}" + (f", terminated {result_type}" if self.resource_terminated else ""),
+            summary=f"Recruited {self.recruited_count}, Collected {self.collected_count}" + (f", terminated {result_type}" if self.resource_terminated else "") + self._skipped_text(),
             error_code=error_code,
         )
 
@@ -1791,7 +1799,7 @@ class ArmyTask:
     @staticmethod
     def config_schema() -> Dict[str, Any]:
         return {
-            "target_level": {"type": "integer", "default": 1, "minimum": 1, "maximum": 6, "enum": [1, 2, 3, 4, 5, 6], "description": ""},
+            "target_level": {"type": "integer", "default": 1, "minimum": 0, "maximum": 6, "enum": [0, 1, 2, 3, 4, 5, 6], "description": ""},
             "troop_slot": {"type": "integer", "default": 1, "minimum": 1, "maximum": 2, "enum": [1, 2], "description": ""},
             "use_resources": {"type": "boolean", "default": False, "description": ""},
             "auto_level_4": {"type": "boolean", "default": False, "description": ""},

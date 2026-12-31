@@ -1605,7 +1605,9 @@ def test_phone_center_anchor_countdown_is_not_ready_evidence():
     assert "r2c1" in task.detect_training_slot_hits(phone)
 
 
-def test_collection_unknown_does_not_click_or_continue_recruitment():
+@pytest.mark.parametrize("read", [(), ("r1c1", "r1c2", "r1c3")])
+def test_collection_unknown_stops_only_when_no_slot_is_read(read, monkeypatch):
+    monkeypatch.setattr("aoz_desktop.core.debug_frames.save_debug_frame", lambda *a: None)
     task, adapter = make_task()
     ss = np.zeros((652, 400, 3), dtype=np.uint8)
     task._ensure_army_entry = lambda: True
@@ -1614,11 +1616,16 @@ def test_collection_unknown_does_not_click_or_continue_recruitment():
     task._recover_to_main_city_best_effort = lambda: True
     mock_capture(task, ss)
     task.detect_collect_targets = lambda s: []
-    task.detect_idle_slot_hits = lambda s: _idle_hits("r1c1", "r1c2", "r1c3")
+    task.detect_idle_slot_hits = lambda s: _idle_hits(*read)
     task.detect_training_slot_hits = lambda s: []
     recruitment_called = []
-    task.run_recruitment = lambda **kwargs: recruitment_called.append(True)
+    task.run_recruitment = lambda **kwargs: recruitment_called.append(True) or task._build_result(True, "SUCCESS")
     result = task.run()
+    assert adapter.click_log == []
+    if read:                                     # only r2c1 is odd: it is left alone, the others are recruited
+        assert result.success and result.result_type == ArmyResultType.PARTIAL_SUCCESS.value
+        assert "Xưởng cơ giới 2" in result.summary and recruitment_called == [True]
+        return
     assert result.success is False
     assert result.result_type == ArmyResultType.FAILED.value
     assert result.error_code == ArmyErrorCode.ERR_UNKNOWN_STATE.value

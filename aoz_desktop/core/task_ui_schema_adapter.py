@@ -122,6 +122,8 @@ FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     "use_preset": ("Tổng số quân các xe bằng nhau", ""),
     "override_preset": ("Tối ưu hóa tỷ lệ lính", "Tự động phân bổ lại tỷ lệ các loại lính tối ưu khi xuất trận"),
     "configured_level": ("Cấp độ quái mục tiêu", "Cấp bậc quái vật trên bản đồ thế giới cần tấn công (1 - 30)"),
+    "auto_level": ("Tự nâng cấp quái", "Bot tự chọn cấp quái mà mọi xe đều thắng cho từng tài khoản, quân mạnh lên thì thử cấp cao hơn."),
+    "harvest_bubbles": ("Thu hoạch bong bóng trên đường quét", "Đang quét thành phố mà thấy bong bóng tài nguyên thì chạm để thu luôn."),
     "enable_event_boss": ("Đánh Mạt thế chủ mẫu", "Sự kiện khoảng 7 ngày một lần, 10 lượt. Đánh trước quái siêu cấp và quái thường; tự dùng kỹ năng Triệu hồi toàn quân để gọi hết quân về. Ngày không có sự kiện thì bỏ qua."),
     "enable_iron_fist": ("Thiết quyền tận thế", "Sự kiện khoảng 7 ngày một lần, 10 lượt, đánh bằng toàn bộ quân ngay lần chạy đầu trong ngày. Tự triệu hồi quân về trước; xe nào chưa về được thì vẫn đánh với quân trong thành. Ngày không có sự kiện thì bỏ qua."),
     "enable_elite_monster": ("Đánh quái siêu cấp", "Đánh hết 2 lượt Khiêu chiến Zombie siêu cấp của liên minh trước khi đánh quái thường. Mỗi ngày một lần, lượt mới lúc 7 giờ sáng."),
@@ -284,7 +286,7 @@ class TaskUiSchemaAdapter:
             # Sensible defaults for known fields
             if control_type == UiControlType.INTEGER:
                 if min_val is None:
-                    min_val = 0 if "max_dispatches" in field_key else 1
+                    min_val = 0 if "max_dispatches" in field_key or field_key.startswith("cond_") else 1
                 if max_val is None:
                     if "level" in field_key:
                         max_val = 30 if "configured_level" in field_key else (6 if "max_level" in field_key else 4)

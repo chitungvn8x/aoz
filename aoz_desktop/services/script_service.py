@@ -29,8 +29,10 @@ def has_monster_and_gather(tasks: Optional[List[Any]], normalize=lambda key: key
     return MONSTER_TASK in keys and GATHER_TASK in keys
 
 
-def pin_monster_and_gather(tasks: Optional[List[Any]], normalize=lambda key: key) -> List[Any]:
+def pin_monster_and_gather(tasks: Optional[List[Any]], normalize=lambda key: key, monster_first: bool = True) -> List[Any]:
     """Monster first and Gather last when a script has both; else unchanged.
+
+    monster_first False: Monster keeps its place (a young city builds first), only Gather goes last.
 
     The other tasks keep their order: they run while monster fleets are out,
     and gather marches must not take the slots before that is over.
@@ -38,7 +40,7 @@ def pin_monster_and_gather(tasks: Optional[List[Any]], normalize=lambda key: key
     tasks = list(tasks or [])
     if not has_monster_and_gather(tasks, normalize):
         return tasks
-    rank = {MONSTER_TASK: 0, GATHER_TASK: 2}
+    rank = {MONSTER_TASK: 0 if monster_first else 1, GATHER_TASK: 2}
     return sorted(tasks, key=lambda t: rank.get(normalize(t.task_key), 1))
 
 
@@ -93,9 +95,10 @@ class ScriptService:
         return [self._pinned(s) for s in self.storage.list_scripts()]
 
     def _pinned(self, script: Optional[SavedScript]) -> Optional[SavedScript]:
-        """Script with Monster first and Gather last (scripts saved earlier too)."""
+        """Script in the order of pin_monster_and_gather (scripts saved earlier too)."""
         if script is not None and isinstance(getattr(script, "tasks", None), list):
-            ordered = pin_monster_and_gather(script.tasks, self.registry.normalize_key)
+            ordered = pin_monster_and_gather(script.tasks, self.registry.normalize_key,
+                                             getattr(script, "monster_first", True) is not False)
             if [id(t) for t in ordered] != [id(t) for t in script.tasks]:
                 script.tasks = ordered
         return script
@@ -261,7 +264,10 @@ class ScriptService:
         schedule_mode: str = "USER",
         schedule_config: Optional[Dict[str, Any]] = None,
         tasks: Optional[List[ScriptTaskItem]] = None,
-        script_id: Optional[str] = None
+        script_id: Optional[str] = None,
+        level_from: int = 0,
+        level_to: int = 0,
+        monster_first: bool = True,
     ) -> SavedScript:
         """Create and persist a new automation script with authoring eligibility enforcement."""
         norm_mode, norm_cfg = normalize_schedule(
@@ -277,9 +283,19 @@ class ScriptService:
             name=name,
             schedule_mode=norm_mode,
             schedule_config=norm_cfg,
-            tasks=task_list
+            tasks=task_list,
+            level_from=level_from,
+            level_to=level_to,
+            monster_first=monster_first,
         )
+        self._check_levels(script)
         return self._save(script)
+
+    @staticmethod
+    def _check_levels(script: SavedScript) -> None:
+        low, high = getattr(script, "level_from", 0), getattr(script, "level_to", 0)
+        if isinstance(low, int) and isinstance(high, int) and 0 < high < low:
+            raise ValueError(f"Khoảng cấp của kịch bản không đúng: từ cấp {low} đến cấp {high}.")
 
     def update_script(self, script: SavedScript) -> SavedScript:
         """Save modifications to an existing script with authoring eligibility enforcement."""
@@ -289,6 +305,7 @@ class ScriptService:
         if mode == "GATHER":
             if not self.has_auto_schedule_task(getattr(script, "tasks", [])):
                 raise ValueError("Chế độ Theo đoàn quân yêu cầu kịch bản phải có ít nhất một tác vụ Thu gom tài nguyên.")
+        self._check_levels(script)
         return self._save(script)
 
     def delete_script(self, script_id: str) -> bool:
@@ -319,6 +336,9 @@ class ScriptService:
             name=target_name,
             schedule_mode=src.schedule_mode,
             schedule_config=dict(src.schedule_config),
+            level_from=src.level_from,
+            level_to=src.level_to,
+            monster_first=src.monster_first,
             tasks=cloned_tasks
         )
         return self._save(new_script)

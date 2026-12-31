@@ -1696,6 +1696,7 @@ window.AOZApp = {
             ${allTasksOffBadge}
             ${legacyWarningBadge}
           </div>
+          ${s.wait_reason ? `<div class="acc-wait" title="${this.escapeHtml(s.wait_reason)}">${this.escapeHtml(s.wait_reason)}</div>` : ''}
         </div>
         <div class="acc-script-actions">
           <label class="switch" onclick="event.stopPropagation();" title="Bật/Tắt Kịch bản cho tài khoản này">
@@ -1742,7 +1743,9 @@ window.AOZApp = {
         };
 
         const hasUserParams = this.taskHasUserParameters(t.task_key);
-        const taskBadge = !hasUserParams
+        const conditions = window.TaskConfigRenderer?.conditionSummary?.(t.config || {}) || '';
+        const under = [conditions, t.skip_reason && `Lượt trước bỏ qua: ${t.skip_reason}`].filter(Boolean).join(' · ');
+        const taskBadge = !hasUserParams && !t.has_config_override
           ? '<span class="badge badge-neutral" style="font-size: 9px; padding: 1px 4px;">Tự động</span>'
           : (t.has_config_override
             ? '<span class="badge badge-warning" style="font-size: 9px; padding: 1px 4px;">Tùy chỉnh</span>'
@@ -1757,7 +1760,7 @@ window.AOZApp = {
               <span title="${t.task_key}">${taskDisplayName}</span>
               ${taskBadge}
             </div>
-            <div style="font-size: 10.5px; color: var(--text-muted);">Cấu hình tác vụ</div>
+            <div style="font-size: 10.5px; color: var(--text-muted);" title="${this.escapeHtml(under)}">${this.escapeHtml(under) || 'Cấu hình tác vụ'}</div>
           </div>
           <label class="switch" onclick="event.stopPropagation();" title="Bật/Tắt tác vụ này">
             <input type="checkbox" ${t.enabled !== false ? 'checked' : ''} onchange="AOZApp.toggleAccountTask('${s.script_id}', '${t.task_key}', this.checked)">
@@ -2157,8 +2160,16 @@ window.AOZApp = {
     const isCustom = t.has_config_override;
     const badgeText = t.badge_source || (isCustom ? 'Tùy chỉnh' : 'Kế thừa Kịch bản');
 
+    const renderer = window.TaskConfigRenderer;
+    const ownConditions = (config) => Object.keys(config || {}).some(k => k.startsWith('cond_'));
+    const formExtra = {
+      conditionSource: ownConditions(t.override_config) ? 'Tùy chỉnh' : (ownConditions(t.profile_override_config) ? 'Kế thừa Profile' : 'Kế thừa Kịch bản'),
+      monsterNote: t.monster_note,
+    };
+
     const applyParameterMode = (schema) => {
-      const hasUserParams = this.taskHasUserParameters(taskKey, schema);
+      const known = schema || (this.taskSchemas && this.taskSchemas[taskKey]);
+      const hasUserParams = this.taskHasUserParameters(taskKey, schema) || !!renderer?.hasConditions?.(known);
       const summary = document.getElementById('col3-task-inherited-summary');
       const editor = document.getElementById('col3-task-editor-container');
       const automaticCard = document.getElementById('col3-task-automatic-card');
@@ -2205,7 +2216,8 @@ window.AOZApp = {
       const summaryTextEl = document.getElementById('col3-task-summary-text');
       if (!summaryTextEl) return;
       if (window.TaskConfigRenderer && typeof window.TaskConfigRenderer.formatSummary === 'function') {
-        summaryTextEl.innerText = window.TaskConfigRenderer.formatSummary(schema, t.config || {});
+        summaryTextEl.innerText = window.TaskConfigRenderer.formatSummary(schema, t.config || {})
+          + (t.monster_note && t.config?.auto_level ? `\n• ${t.monster_note}` : '');
       }
     };
 
@@ -2221,7 +2233,7 @@ window.AOZApp = {
           const el = document.getElementById(`col3-form-${f}`);
           if (el) el.style.display = 'none';
         });
-        window.TaskConfigRenderer.render(dynContainer, schema, t.config || {});
+        window.TaskConfigRenderer.render(dynContainer, schema, t.config || {}, null, formExtra);
       } else {
         this.populateTaskFormValues(taskKey, t.config || {});
       }
@@ -2267,7 +2279,7 @@ window.AOZApp = {
     if (taskKey.toLowerCase().includes('army')) {
       const lvl = document.getElementById('col3-army-level');
       if (lvl) {
-        const level = config.target_level || config.soldier_level || config.troop_level || 1;
+        const level = config.target_level ?? config.soldier_level ?? config.troop_level ?? 1;
         lvl.value = String(level);
         if (lvl._aozSelect) lvl._aozSelect.setValue(String(level), false);
       }
@@ -2365,6 +2377,8 @@ window.AOZApp = {
         : {};
       // Ensure all form values explicitly override existing config (avoiding stale override retention)
       cfg = Object.assign({}, existingOvrCfg, allFormVals);
+      // A condition that says the same as the script or the phone keeps following them.
+      Object.keys(cfg).filter(k => k.startsWith('cond_') && Number(cfg[k] || 0) === Number(baseCfg[k] || 0)).forEach(k => delete cfg[k]);
     } else {
       const taskKey = this.currentEffectiveTaskKey;
       const rawCfg = {};
@@ -3880,10 +3894,49 @@ window.AOZApp = {
           <div class="profile-card-title">${s.name}</div>
           ${modeBadge}
         </div>
-        <div class="profile-card-meta">${s.task_count || 0} tác vụ</div>
+        <div class="profile-card-meta">${[`${s.task_count || 0} tác vụ`, this.scriptLevelText(s)].filter(Boolean).join(' · ')}</div>
       `;
       container.appendChild(card);
     });
+  },
+
+  scriptLevelText: function(s) {
+    const [from, to] = [Number(s.level_from) || 0, Number(s.level_to) || 0];
+    return from && to ? `Cấp ${from} đến ${to}` : from ? `Từ cấp ${from}` : to ? `Đến cấp ${to}` : '';
+  },
+
+  // City levels the whole script is for, and the place of the monster task. Older data has neither.
+  renderScriptRules: function(s) {
+    const box = document.getElementById('studio-script-rules');
+    if (!box) return;
+    box.hidden = !s;
+    const put = (id, value) => { const n = document.getElementById(id); if (n && document.activeElement !== n) n.value = Number(value) || ''; };
+    put('studio-level-from', s && s.level_from);
+    put('studio-level-to', s && s.level_to);
+    const first = document.getElementById('studio-monster-first');
+    if (first) {
+      first.checked = !s || s.monster_first !== false;
+      first.closest('label').hidden = !(s && (s.tasks || []).some(t => this.normalizeTaskKey(t.task_key) === 'monster_task'));
+    }
+    const [from, to] = [Number(s && s.level_from) || 0, Number(s && s.level_to) || 0];
+    const warn = document.getElementById('studio-level-warning');
+    if (warn) warn.hidden = !(from && to && from > to);
+  },
+
+  onScriptRulesChange: function() {
+    const s = this.selectedScript;
+    if (!s) return;
+    const level = (id) => Math.min(40, Math.max(0, parseInt(document.getElementById(id)?.value, 10) || 0));
+    const wasFirst = s.monster_first !== false;
+    s.level_from = level('studio-level-from');
+    s.level_to = level('studio-level-to');
+    s.monster_first = document.getElementById('studio-monster-first')?.checked !== false;
+    const cached = (this.scripts || []).find(x => x.id === s.id);
+    if (cached) Object.assign(cached, { level_from: s.level_from, level_to: s.level_to });
+    this.renderScriptsList();
+    if (wasFirst !== s.monster_first) this.renderScriptSequence();
+    else this.renderScriptRules(s);
+    this.saveCurrentScript(true, true);
   },
 
   selectScript: function(scriptId) {
@@ -3934,6 +3987,7 @@ window.AOZApp = {
   },
 
   renderScriptEmptyDetail: function() {
+    this.renderScriptRules(null);
     const titleEl = document.getElementById('studio-script-title');
     if (titleEl) titleEl.innerText = 'Chưa có Kịch bản';
     const titleSub = document.querySelector('#studio-script-title + p');
@@ -4118,16 +4172,20 @@ window.AOZApp = {
 
   // Script with both tasks: Monster is fixed first and Gather last (the
   // backend enforces the same order). Returns true when the order is locked.
+  // "Quái chạy trước tiên" switched off: Monster stays where the user put it.
   pinMonsterAndGather: function(tasks) {
-    const rank = t => ({ monster_task: 0, gather_task: 2 })[this.normalizeTaskKey(t.task_key)] ?? 1;
-    const locked = tasks.some(t => rank(t) === 0) && tasks.some(t => rank(t) === 2);
+    const monster = this.selectedScript?.monster_first === false ? 1 : 0;
+    const rank = t => ({ monster_task: monster, gather_task: 2 })[this.normalizeTaskKey(t.task_key)] ?? 1;
+    const has = key => tasks.some(t => this.normalizeTaskKey(t.task_key) === key);
+    const locked = has('monster_task') && has('gather_task');
     if (locked) tasks.sort((a, b) => rank(a) - rank(b));
     return locked;
   },
 
   isPinnedTask: function(tasks, idx) {
     const key = t => this.normalizeTaskKey(t.task_key);
-    return ['monster_task', 'gather_task'].includes(key(tasks[idx])) &&
+    const fixed = this.selectedScript?.monster_first === false ? ['gather_task'] : ['monster_task', 'gather_task'];
+    return fixed.includes(key(tasks[idx])) &&
       tasks.some(t => key(t) === 'monster_task') && tasks.some(t => key(t) === 'gather_task');
   },
 
@@ -4137,6 +4195,7 @@ window.AOZApp = {
 
     const tasks = (this.selectedScript && this.selectedScript.tasks) ? this.selectedScript.tasks : [];
     this.pinMonsterAndGather(tasks);
+    this.renderScriptRules(this.selectedScript);
 
     if (tasks.length === 0) {
       container.innerHTML = `
@@ -4154,10 +4213,11 @@ window.AOZApp = {
       const descVi = taskMeta ? taskMeta.description_vi : '';
       const iconSvg = this.getTaskIconSvg(taskMeta || { key: t.task_key });
       const hasUserParams = this.taskHasUserParameters(t.task_key);
+      const conditions = window.TaskConfigRenderer?.conditionSummary?.(t.config || {}) || '';
       const pinned = this.isPinnedTask(tasks, idx);
       const cannotMove = step => pinned || !tasks[idx + step] || this.isPinnedTask(tasks, idx + step);
       const handle = pinned
-        ? '<span style="cursor: default;" title="Cố định: Diệt quái luôn chạy đầu, Thu thập luôn chạy cuối">🔒</span>'
+        ? `<span style="cursor: default;" title="Cố định: ${this.selectedScript?.monster_first === false ? '' : 'Diệt quái luôn chạy đầu, '}Thu thập luôn chạy cuối">🔒</span>`
         : '<span class="drag-handle" style="cursor: grab; color: var(--text-muted);" title="Kéo để đổi thứ tự">⋮⋮</span>';
 
       const row = document.createElement('div');
@@ -4176,6 +4236,7 @@ window.AOZApp = {
             <div style="min-width: 0; flex: 1;">
               <div style="font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${nameVi}</div>
               <div style="font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${descVi}</div>
+              <div class="task-conditions" data-conditions>${conditions}</div>
             </div>
           </div>
           <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
@@ -4264,6 +4325,8 @@ window.AOZApp = {
         window.TaskConfigRenderer.render(container, schema, task.config || {}, () => {
           const vals = window.TaskConfigRenderer.collectValues(container);
           task.config = Object.assign({}, task.config || {}, vals);
+          const line = container.closest('.task-row')?.querySelector('[data-conditions]');
+          if (line) line.textContent = window.TaskConfigRenderer.conditionSummary(vals);
           // Sync with cached script list entry and auto-save Global Script
           if (Array.isArray(this.scripts)) {
             const cached = this.scripts.find(s => s.id === this.selectedScript.id);
@@ -4430,6 +4493,9 @@ window.AOZApp = {
       name: this.selectedScript.name,
       schedule_mode: schedConfig.mode || 'INTERVAL',
       schedule_config: schedConfig,
+      level_from: Number(this.selectedScript.level_from) || 0,
+      level_to: Number(this.selectedScript.level_to) || 0,
+      monster_first: this.selectedScript.monster_first !== false,
       tasks: (this.selectedScript.tasks || []).map(t => ({
         task_key: t.task_key,
         enabled: t.enabled !== false,

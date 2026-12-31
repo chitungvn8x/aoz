@@ -5,7 +5,8 @@ Ready-made scripts are added once per storage so a first-time user has a
 working reference:
   - tasks with a daily limit or a cooldown,
   - tasks that can simply be re-checked on every run,
-  - growing a new account.
+  - growing a new account,
+  - a pair for the whole life of a city: until level 12, and from level 13 (see services/stages.py).
 
 They are ordinary scripts (editable, removable, assignable). Until the user
 assigns one it never runs: see ScriptService.is_script_assigned_enabled.
@@ -26,7 +27,10 @@ MIGRATED_SETTING_KEY = "default_scripts_migrated"
 DAILY_LIMITED_SCRIPT_ID = "default_daily_limited"
 CONTINUOUS_SCRIPT_ID = "default_continuous"
 NEW_ACCOUNT_SCRIPT_ID = "default_new_account"
-DEFAULT_SCRIPT_IDS = frozenset({DAILY_LIMITED_SCRIPT_ID, CONTINUOUS_SCRIPT_ID, NEW_ACCOUNT_SCRIPT_ID})
+EARLY_SCRIPT_ID = "default_early"
+STEADY_SCRIPT_ID = "default_steady"
+DEFAULT_SCRIPT_IDS = frozenset({DAILY_LIMITED_SCRIPT_ID, CONTINUOUS_SCRIPT_ID, NEW_ACCOUNT_SCRIPT_ID,
+                                EARLY_SCRIPT_ID, STEADY_SCRIPT_ID})
 
 DEFAULT_SCRIPTS: List[Dict[str, Any]] = [
     {
@@ -89,6 +93,60 @@ DEFAULT_SCRIPTS: List[Dict[str, Any]] = [
             ("city_development_task", {}),
         ],
     },
+    {
+        "id": EARLY_SCRIPT_ID,
+        "name": "Mẫu đầu - Cấp 1 đến 12",
+        "level_from": 1, "level_to": 12, "monster_first": False,
+        "schedule_mode": "GATHER",
+        "schedule_config": {
+            "mode": "GATHER", "ui_mode": "GATHER",
+            "fallback_minutes": 60, "fallback_wait": 60,
+        },
+        # Building comes first and decides when the script runs; whatever sends troops away comes last.
+        "tasks": [
+            ("city_expansion_task", {}),
+            ("seven_day_plan_task", {}),
+            ("read_email_task", {}),
+            ("quest_task", {}),
+            ("city_development_task", {}),
+            # City Development collects on its way and counts as a harvest, so this is only the replacement.
+            ("city_harvest_task", {"cond_min_hours": 4}),
+            ("wounded_healing_task", {}),
+            ("alliance_help_task", {}),
+            ("army_task", {"target_level": 0, "cond_from_level": 8}),
+            ("monster_task", {"auto_level": True, "cond_from_level": 8, "cond_max_runs": 2, "cond_min_hours": 6,
+                              "cond_rest_hours": 4}),
+            # Below level 15 a random pick can only be food or oil (gather_task.RESOURCE_CITY_LEVEL).
+            ("gather_task", {"random_resource": True, "max_level": 6, "fleet_count": 2}),
+        ],
+    },
+    {
+        "id": STEADY_SCRIPT_ID,
+        "name": "Mẫu sau - Từ cấp 13",
+        "level_from": 13,
+        "schedule_mode": "GATHER",
+        "schedule_config": {
+            "mode": "GATHER", "ui_mode": "GATHER",
+            "fallback_minutes": 60, "fallback_wait": 60,
+        },
+        # The tasks of the farm's own script "Các công việc thường trực", in its order.
+        "tasks": [
+            ("monster_task", {"auto_level": True}),
+            ("city_harvest_task", {}),
+            ("alliance_tech_task", {}),
+            ("commander_skill_task", {}),
+            ("wounded_healing_task", {}),
+            ("army_task", {"target_level": 0}),
+            ("alliance_help_task", {}),
+            ("quest_task", {"enable_ruins_exploration": True, "enable_black_market": True, "enable_soldier_promotion": True,
+                            "enable_alliance_gifts": True, "enable_officer_training": True, "enable_tech_research": True}),
+            ("read_email_task", {}),
+            ("officer_recruit_task", {"enable_elite_recruit": False}),
+            ("bio_exploration_task", {}),
+            ("building_upgrade_task", {}),
+            ("gather_task", {"random_resource": True, "max_level": 5, "fleet_count": 3}),
+        ],
+    },
 ]
 
 
@@ -149,6 +207,9 @@ def seed_default_scripts(script_service) -> bool:
                 name=spec["name"],
                 schedule_mode=spec["schedule_mode"],
                 schedule_config=dict(spec["schedule_config"]),
+                level_from=spec.get("level_from", 0),
+                level_to=spec.get("level_to", 0),
+                monster_first=spec.get("monster_first", True),
                 tasks=tasks,
             ))
         storage.save_raw_setting(SEEDED_SETTING_KEY, seeded + [spec["id"] for spec in missing])

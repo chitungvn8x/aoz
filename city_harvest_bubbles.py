@@ -118,27 +118,33 @@ class BubbleDetector:
     def detectable_types(self) -> List[str]:
         return [t for t in RESOURCE_TYPES if self.templates.get(t)]
 
-    def detect(self, screen: Optional[np.ndarray]) -> Dict[str, List[BubbleMatch]]:
-        """Return matches per resource type, best score first, HUD areas excluded."""
-        result: Dict[str, List[BubbleMatch]] = {t: [] for t in self.detectable_types}
+    def detect(self, screen: Optional[np.ndarray], types: Optional[Sequence[str]] = None,
+               area: Tuple[float, float, float, float] = (0, 0, 1, 1)) -> Dict[str, List[BubbleMatch]]:
+        """Return matches per resource type, best score first, HUD areas excluded.
+
+        ``types`` and ``area`` (x0, y0, x1, y1 as fractions) limit the search: a whole screen takes 0.75 s.
+        """
+        result: Dict[str, List[BubbleMatch]] = {t: [] for t in self.detectable_types if types is None or t in types}
         if screen is None or getattr(screen, "size", 0) == 0:
             return result
         if screen.ndim == 2:
             screen = cv2.cvtColor(screen, cv2.COLOR_GRAY2BGR)
         sh, sw = screen.shape[:2]
         excluded = ui_exclusion_boxes(sw, sh)
+        left, top = int(area[0] * sw), int(area[1] * sh)
+        part = screen[top:int(area[3] * sh), left:int(area[2] * sw)]
         for rtype in result:
             raw: List[Tuple[float, float, float]] = []
             for tpl in self.templates[rtype]:
                 for s in self.scales:
                     t = tpl if s == 1.0 else cv2.resize(tpl, None, fx=s, fy=s, interpolation=cv2.INTER_LINEAR)
                     th, tw = t.shape[:2]
-                    if th > sh or tw > sw:
+                    if th > part.shape[0] or tw > part.shape[1]:
                         continue
-                    res = cv2.matchTemplate(screen, t, cv2.TM_CCOEFF_NORMED)
+                    res = cv2.matchTemplate(part, t, cv2.TM_CCOEFF_NORMED)
                     ys, xs = np.where(res >= self.threshold)
                     for yy, xx in zip(ys, xs):
-                        raw.append((float(res[yy, xx]), xx + tw / 2.0, yy + th / 2.0))
+                        raw.append((float(res[yy, xx]), left + xx + tw / 2.0, top + yy + th / 2.0))
             raw.sort(key=lambda p: p[0], reverse=True)
             kept: List[BubbleMatch] = []
             for score, x, y in raw:

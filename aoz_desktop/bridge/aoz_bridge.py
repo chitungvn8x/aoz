@@ -301,6 +301,67 @@ def profile_blocked_reason(profile: Any) -> Optional[str]:
             or (metadata.get("blocked_reason") if isinstance(metadata, dict) else None))
 
 
+def ask_service(service: Any, name: str, *args: Any, kind: type = str) -> Any:
+    """What the service says, or None: it may not know this question, and a failure must not hide the whole page."""
+    ask = getattr(service, name, None)
+    if not callable(ask):
+        return None
+    try:
+        answer = ask(*args)
+    except Exception as exc:
+        logger.warning("%s failed: %s", name, exc)
+        return None
+    return answer if isinstance(answer, kind) and answer else None
+
+
+def script_rules(s: Any) -> Dict[str, Any]:
+    """City levels the script is for (0 = no limit) and whether the monster task goes first."""
+    def level(key: str) -> int:
+        value = getattr(s, key, 0)
+        return value if isinstance(value, int) else 0
+    return {"level_from": level("level_from"), "level_to": level("level_to"),
+            "monster_first": getattr(s, "monster_first", True) is not False}
+
+
+def monster_note(storage: Any, account_id: str) -> str:
+    """The monster level the bot found for this account, in one line; empty when there is none yet."""
+    try:
+        from monster_auto import MonsterLedger
+        return str(MonsterLedger(storage, account_id).describe() or "")
+    except Exception as exc:
+        logger.debug("monster note not read (%s)", type(exc).__name__)
+        return ""
+
+
+def skipped_steps(runner: Any) -> Dict[str, List[Dict[str, str]]]:
+    """account id -> tasks its newest turn left out, with the reason. A task the user switched off is not one."""
+    history = getattr(runner, "task_history", None)
+    if not isinstance(history, list):
+        return {}
+    turns = getattr(runner, "script_history", None)
+    turns = [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+    now_on = getattr(runner, "_run_account_id", None) or getattr(runner, "_current_account_id", None)
+    found: Dict[str, List[Dict[str, str]]] = {}
+    turn_of: Dict[str, Any] = {}
+    ended = iter(turns)
+    turn = next(ended, None)
+    for item in history[-300:]:
+        # The steps carry no account: they belong to the first turn that ended after them, or to the one still on.
+        while turn and (turn.get("timestamp") or 0) < (item.get("timestamp") or 0):
+            turn = next(ended, None)
+        account = item.get("account_id") or (turn.get("account_id") if turn else now_on)
+        if not isinstance(account, str):
+            continue
+        key = turn.get("timestamp") if turn else "now"
+        if turn_of.get(account) != key:
+            turn_of[account], found[account] = key, []
+        reason = str(item.get("reason") or "")
+        if item.get("status") == "SKIPPED" and reason and not reason.startswith("Task disabled"):
+            found[account].append({"task_key": str(item.get("task_key") or ""), "name": str(item.get("task_name") or ""),
+                                   "reason": re.sub(r"^Bỏ qua:\s*", "", reason)})
+    return found
+
+
 def build_dashboard_data(
     profile_service: ProfileService,
     script_service: Optional[ScriptService] = None,
@@ -457,7 +518,10 @@ def _build_dashboard_data(
                 if not r_task_name and r_task_key:
                     r_task_name = TASK_TITLE_MAP.get(r_task_key, r_task_key)
 
-                if getattr(runner, "_is_starting_up", False) is True and not r_task_name:
+                reopen_at = getattr(runner, "_maintenance_until", None)
+                if isinstance(reopen_at, (int, float)):
+                    current_task_name = f"Máy chủ bảo trì, mở lại game lúc {time.strftime('%H:%M', time.localtime(reopen_at))}"
+                elif getattr(runner, "_is_starting_up", False) is True and not r_task_name:
                     current_task_name = "Đang kiểm tra tài khoản & kết nối"
                 elif r_task_status == "FAILED":
                     task_display = r_task_name or "Task"
@@ -585,12 +649,16 @@ def _build_dashboard_data(
                         prof_default_scripts = [o for o in prof_ovrs if o.profile_id == p.id]
                         prof_default_scripts.sort(key=lambda o: getattr(o, "priority_index", 0))
 
+                    held = None                      # the first script, when all of them wait for another city level
                     for p_item in prof_default_scripts:
                         s_cand = getattr(p_item, "script_id", None) or (p_item.get("script_id") if isinstance(p_item, dict) else None)
                         if not s_cand:
                             continue
                         if script_service and hasattr(script_service, "is_script_assigned_enabled"):
                             if script_service.is_script_assigned_enabled(p.id, acc_obj.id, s_cand):
+                                if ask_service(profile_service, "script_wait_reason", p.id, acc_obj.id, s_cand):
+                                    held = held or s_cand
+                                    continue
                                 a_eff_script_id = s_cand
                                 acc_ovr = storage.get_account_override(acc_obj.id, s_cand) if (storage and hasattr(storage, "get_account_override")) else None
                                 if acc_ovr is not None and getattr(acc_ovr, "enabled", None) is not None:
@@ -606,6 +674,8 @@ def _build_dashboard_data(
                                 a_script_source = "PROFILE"
                                 a_is_inherited = True
                                 break
+
+                    a_eff_script_id = a_eff_script_id or held
 
                     # 3. Fallback to profile default_script_id
                     if not a_eff_script_id and getattr(p, "default_script_id", None):
@@ -710,6 +780,7 @@ def _build_dashboard_data(
         accounts_data = []
         aside = getattr(runner, "_set_aside", None)              # accounts the bot gave up on for now
         aside = dict(aside) if isinstance(aside, dict) else {}
+        skipped = skipped_steps(runner)
         for acc in accounts:
             total_farms += 1
             if acc.resource_snapshot:
@@ -723,6 +794,8 @@ def _build_dashboard_data(
             acc_next_run = get_due_ts(acc_queue[0]) if acc_queue else None
             acc_eff = _resolve_for_account(acc)
             acc_scripts = account_bulk.configured_scripts(profile_service, script_service, acc) if script_service else []
+            waits = {s.id: ask_service(profile_service, "script_wait_reason", p.id, acc.id, s.id) for s in acc_scripts}
+            acc_scripts = sorted(acc_scripts, key=lambda s: bool(waits[s.id]))     # first: the one that runs at this city level
             accounts_data.append({
                 "id": acc.id,
                 "name": acc.account_name,
@@ -749,6 +822,9 @@ def _build_dashboard_data(
                 "effective_config": acc_eff["effective_config"],
                 "auto_schedule_enabled": acc_eff["auto_schedule_enabled"],
                 "script_names": [s.name for s in acc_scripts],
+                "stage": (ask_service(profile_service, "stage_view", acc.id, kind=dict) or {}).get("text") or "",
+                "waits": [{"script": s.name, "reason": waits[s.id]} for s in acc_scripts if waits[s.id]],
+                "skipped": skipped.get(acc.id, []),
                 "schedule": script_service.resolve_effective_schedule(p.id, acc.id, acc_scripts[0].id) if acc_scripts else None,
                 "resources": extract_account_resources(acc.resource_snapshot),
                 "resource_snapshot": acc.resource_snapshot,
@@ -1576,6 +1652,7 @@ class ProfileBridge(QObject):
                     "schedule_source_badge": sched_source_badge,
                     "is_custom_schedule": is_custom_sched,
                     "task_count": len(s.tasks) if s.tasks else 0,
+                    **script_rules(s),
                     "on_accounts": sum(s.id in ids for ids in running),
                     "priority_index": getattr(ovr, "priority_index", 0),
                     "tasks": prof_tasks_data,
@@ -2244,6 +2321,9 @@ class ProfileBridge(QObject):
                 if sid not in prof_script_ids and sid in assigned_ids
             ]
             all_script_ids = list(prof_script_ids.keys()) + valid_acc_only_ids
+            runner = (getattr(self.engine, "_runners", None) or {}).get(profile_id) if self.engine else None
+            skipped = {x["task_key"]: x["reason"] for x in skipped_steps(runner).get(account_id, [])}
+            fight = monster_note(self.profile_service.storage, account_id)
 
             scripts_data = []
             for sid in all_script_ids:
@@ -2309,6 +2389,8 @@ class ProfileBridge(QObject):
                         "name_vi": task_display_name,
                         "enabled": t_state["enabled"],
                         "finished": self.profile_service.city_task_done(account_id, t.task_key),
+                        "skip_reason": skipped.get(t.task_key, ""),
+                        **({"monster_note": fight} if t.task_key == "monster_task" else {}),
                         "is_overridden": t_state["is_overridden"],
                         "has_config_override": t_state["has_config_override"],
                         "has_profile_config_override": t_state["has_profile_config_override"],
@@ -2342,6 +2424,7 @@ class ProfileBridge(QObject):
                     "is_runnable": is_runnable,
                     "execution_status": execution_status,
                     "warning_message": warning_message,
+                    "wait_reason": ask_service(self.profile_service, "script_wait_reason", profile_id, account_id, sid) or "",
                     "tasks": tasks_data,
                 })
 
@@ -2921,6 +3004,7 @@ class ScriptBridge(QObject):
                 "schedule_mode": s.schedule_mode,
                 "schedule_config": s.schedule_config,
                 "task_count": len(s.tasks),
+                **script_rules(s),
             })
         return json.dumps(res, ensure_ascii=False)
 
@@ -2946,6 +3030,7 @@ class ScriptBridge(QObject):
             "name": s.name,
             "schedule_mode": s.schedule_mode,
             "schedule_config": s.schedule_config,
+            **script_rules(s),
             "tasks": tasks,
         }
         return json.dumps(data, ensure_ascii=False)
@@ -2997,6 +3082,11 @@ class ScriptBridge(QObject):
             s.name = data.get("name", s.name)
             s.schedule_mode = target_mode
             s.schedule_config = data.get("schedule_config", s.schedule_config)
+            for key in ("level_from", "level_to"):
+                if key in data and hasattr(s, key):
+                    setattr(s, key, min(40, max(0, int(data[key] or 0))))
+            if "monster_first" in data and hasattr(s, "monster_first"):
+                s.monster_first = data["monster_first"] is not False
 
             task_items = []
             for t in raw_tasks:
@@ -3633,7 +3723,7 @@ class TaskBridge(QObject):
     @Slot(str, result=str)
     def getTaskSchema(self, task_key: str) -> str:
         """Return user-facing JSON configuration schema for task (filtered of technical params)."""
-        schema = self.registry.get_task_ui_schema(task_key)
+        schema = {**self.registry.get_task_ui_schema(task_key), **self.registry.get_condition_schema(task_key)}
         return json.dumps(schema, ensure_ascii=False)
 
     @Slot(str, result=bool)

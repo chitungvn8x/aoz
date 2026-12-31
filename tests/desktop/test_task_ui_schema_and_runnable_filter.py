@@ -33,6 +33,7 @@ import pytest
 from aoz_desktop.core.task_registry import (
     TaskRegistry,
     get_available_tasks,
+    CONDITION_FIELDS,
     get_task_config_schema,
     get_task_ui_schema,
     get_default_config,
@@ -145,6 +146,7 @@ class TestTaskUiSchemaFiltering:
     def test_monster_task_ui_schema(self):
         schema = get_task_ui_schema("monster_task")
         expected_keys = {
+            "auto_level",
             "configured_level",
             "fleet_count",
             "enable_event_boss",
@@ -261,11 +263,12 @@ class TestTaskUiSchemaFiltering:
             "estimated_gather_time",
             "fleet_count",
             "use_preset",
+            *CONDITION_FIELDS,
         }
 
         harvest_schema_json = bridge.getTaskSchema("city_harvest_task")
         harvest_schema = json.loads(harvest_schema_json)
-        assert len(harvest_schema) == 0
+        assert set(harvest_schema) == set(CONDITION_FIELDS)       # no settings of its own, only when it may run
 
 
 class TestBackendDefaultPreservation:

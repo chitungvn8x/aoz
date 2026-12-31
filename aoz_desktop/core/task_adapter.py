@@ -1013,6 +1013,14 @@ class UnifiedTaskAdapter:
         except ValueError:
             fist_enabled = False
         m_cfg.wait_home_at_end = bool(cfg.get("_wait_home_at_end", True))
+        try:
+            m_cfg.auto_level = as_bool("auto_level", cfg.get("auto_level", False)) and not m_cfg.search_only
+        except ValueError:
+            m_cfg.auto_level = False
+        if m_cfg.auto_level:
+            m_cfg.ledger = cfg.get("_monster_ledger")
+            m_cfg.fleet_count = fleet_count = fleet_count or 1
+            m_cfg.max_dispatches = 0    # the field is hidden then: a number saved earlier must not limit the run
         self._task_instance = MonsterTask(self.device_adapter, m_cfg)
         self._task_instance.run_while_waiting = cfg.get("_run_while_waiting")
         event_note = self._run_event_boss(cfg.get("_event_boss"), screenshot_dir) if event_enabled else ""
@@ -1020,7 +1028,7 @@ class UnifiedTaskAdapter:
                                          ("iron_fist", "IronFist")) if fist_enabled else ""
         elite_note = self._run_elite_monster(cfg.get("_elite_ledger"), screenshot_dir) if elite_enabled else ""
         loop_result = None
-        if cfg.get("_max_dispatches_explicit", False) and max_dispatches == 0:
+        if m_cfg.auto_level or (cfg.get("_max_dispatches_explicit", False) and max_dispatches == 0):
             loop_result = self._task_instance.run_loop(max_dispatches=None)
             raw_res = loop_result.terminal_reason
         else:
@@ -1048,6 +1056,8 @@ class UnifiedTaskAdapter:
             summary += (f" (dispatched={loop_result.total_dispatches}, "
                         f"marches_on_map_at_start={start_active})")
             logger.info("[MonsterAdapter] %s", summary)
+        if m_cfg.auto_level and m_cfg.ledger is not None:
+            summary += f"; {m_cfg.ledger.describe() or 'chưa chọn được cấp quái'}"
         summary += event_note + fist_note + elite_note
 
         return TaskExecutionResult(

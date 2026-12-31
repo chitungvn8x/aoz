@@ -27,6 +27,9 @@ from aoz_desktop.services.profile_service import ProfileService
 from aoz_desktop.services.script_service import ScriptService
 from aoz_desktop.runtime.scheduler import PriorityScheduler, synchronized
 from aoz_desktop.runtime import timing
+from aoz_desktop.runtime.run_conditions import without_conditions
+from aoz_desktop.runtime.run_flow import RunFlow
+from aoz_desktop.services.stages import is_ranged
 from aoz_desktop.core.debug_frames import save_debug_frame
 from device_adapter import GameClosedError
 
@@ -83,7 +86,7 @@ def city_name_shown(info_screen: Any, name: str, siblings: List[str]) -> bool:
         return False
 
 
-class ProfileRunner(QObject):
+class ProfileRunner(QObject, RunFlow):
     """
     Dedicated background worker executing automation pipeline for one Profile.
     Runs inside a native Python background thread to isolate crashes and preserve GUI responsiveness.
@@ -162,7 +165,7 @@ class ProfileRunner(QObject):
                 "profile_service": self.profile_service,
                 "device_adapter_factory": self.device_adapter_factory,
                 "stop_event": self._stop_event,
-                "event_callback": lambda evt, data: self._emit("log_emitted", "INFO", "STARTUP", f"{evt}: {data}"),
+                "event_callback": self._on_startup_event,
             }
             if wait_screen_ready_timeout_s is not None:
                 orch_kwargs["wait_screen_ready_timeout_s"] = wait_screen_ready_timeout_s
@@ -343,6 +346,32 @@ class ProfileRunner(QObject):
     def terminate(self):
         """Request cooperative termination."""
         self.request_stop()
+
+    _maintenance_until = None                # the game is closed until then: the server is under maintenance
+
+    def _on_startup_event(self, event: str, data: Any) -> None:
+        if event != "MAINTENANCE":
+            self._emit("log_emitted", "INFO", "STARTUP", f"{event}: {data}")
+            return
+        until = self._maintenance_until = (data or {}).get("until")
+        self._emit("activity_changed", self.profile_id)
+        self._emit("log_emitted", "WARNING" if until else "INFO", "GAME",
+                   f"Máy chủ đang bảo trì. Đã thoát game, mở lại lúc {time.strftime('%H:%M:%S', time.localtime(until))}."
+                   if until else "Hết giờ chờ bảo trì, mở lại game.")
+
+    def _wait_out_maintenance(self) -> bool:
+        """True = the server was under maintenance; the wait is over and the game was opened again."""
+        boot = self._startup_orchestrator
+        if self._device_adapter is None or self._stop_event.is_set():
+            return False
+        try:
+            if boot.wait_out_maintenance(self._device_adapter) is not True:
+                return False
+            boot.wait_for_game_screen_ready(self._device_adapter)
+        except InterruptedError:             # stopped by the user
+            return False
+        self._verified_account_id = self._name_read = self._ahead_confirmed = None
+        return not self._stop_event.is_set()
 
     def _emit(self, signal_name: str, *args):
         """Safely emit signal by name, catching underlying C++ object deletion during shutdown."""
@@ -682,6 +711,7 @@ class ProfileRunner(QObject):
         Returns True if target account is active or switch succeeded; False if switch failed.
         _switch_retryable then tells whether trying again can help.
         """
+        self._wait_out_maintenance()
         self._switch_retryable = False
         self._login_not_sent = self._landed_in_opening = False
         self._login_problem = ""
@@ -880,7 +910,7 @@ class ProfileRunner(QObject):
             return False
         if self._game_problem:               # it was closed and could not be reopened just now
             return False
-        if self._step_restarted:
+        if self._step_restarted and not self._wait_out_maintenance():
             self._game_problem = "Đã khởi động lại game 1 lần mà vẫn không qua được bước này."
             return False
         self._step_restarted = True
@@ -1047,7 +1077,7 @@ class ProfileRunner(QObject):
             else:
                 reopened = self._reopen_game_if_closed(profile, account_id, switch=False)
                 if (confirmed and not reopened and not self._game_problem and profile.status != "BLOCKED"
-                        and not self._stop_event.is_set()):
+                        and not self._wait_out_maintenance() and not self._stop_event.is_set()):
                     self._switch_retry.pop(account_id, None)
                     self._set_aside.pop(account_id, None)
                     self._failed_in_row.clear()
@@ -1072,6 +1102,10 @@ class ProfileRunner(QObject):
                 return False
             ok = self._log_in_and_play_opening(profile, account_id, script_id, priority_index)
         if ok is None:
+            return False
+        if not ok and self._wait_out_maintenance():      # not the account's fault: start over at once
+            self._switch_retry.pop(account_id, None)
+            self._postpone_script(account_id, script_id, priority_index, time.time())
             return False
         if ok:
             self._switch_retry.pop(account_id, None)
@@ -1153,7 +1187,7 @@ class ProfileRunner(QObject):
             self._ahead_seen = seen
             item = self.scheduler.peek_next_account(
                 self.profile_id, lambda it: self.script_service.is_script_assigned_enabled(
-                    self.profile_id, it.account_id, it.script_id))
+                    self.profile_id, it.account_id, it.script_id) and not self._is_put_off(it.account_id, it.script_id))
             if not item or item.due_timestamp <= time.time() or item.account_id == self._ahead_tried:
                 return
             account_id = item.account_id
@@ -1287,6 +1321,7 @@ class ProfileRunner(QObject):
             normalize(t.task_key) == "gather_task" and self.script_service.resolve_effective_task_state(
                 account_id=account_id, script_id=script_id, task_key=t.task_key,
                 profile_id=self.profile_id).get("enabled", True)
+            and not self._condition_skip(account_id, script_id, t.task_key)
             for t in (getattr(self, "_script_tasks", None) or [])[done:])
 
     def _event_boss_hooks(self, account_id: str, script_id: str, priority_index: int,
@@ -1573,6 +1608,11 @@ class ProfileRunner(QObject):
             self.scheduler._task_offsets.pop((profile.id, account_id, script_id), None)
             return
 
+        self._run_from, self._cond_skips = time.time(), []
+        if not self._script_may_start(profile, account_id, script, priority_index, logged_in=False) \
+                or self._let_builders_go_first(account_id, script, priority_index):
+            return
+
         # 0. Account ticked "Chua tao": create it in game first (or resume its tutorial)
         created = self._run_account_creation_if_needed(profile, account_id, script_id, priority_index)
         if created is False:
@@ -1580,6 +1620,8 @@ class ProfileRunner(QObject):
 
         # 1. Multi-Account Orchestration: Ensure target account is active
         if not self._ensure_account(profile, account_id, script_id, priority_index):
+            return
+        if not self._script_may_start(profile, account_id, script, priority_index, logged_in=True):
             return
 
         self._current_account_id = account_id
@@ -1636,6 +1678,7 @@ class ProfileRunner(QObject):
             self._daily_jobs_phase = None
             self._challenge_tried = False
             self._script_tasks = list(script.tasks)
+            carried = False                      # the 7-day plan of the previous template had its turn
             if not offset:
                 self._run_challenge_first(profile, account_id, script_id, priority_index)
                 self._run_daily_jobs_first(profile, account_id, script_id, priority_index, script.tasks)
@@ -1688,6 +1731,15 @@ class ProfileRunner(QObject):
                 self._task_started_ts = time.time()
                 self._last_task_error = None
 
+                if not carried and self.script_service.registry.normalize_key(task_key) == "gather_task":
+                    carried = True
+                    step_text = self._current_step_text
+                    self._run_carried_plan(profile, account_id, script, priority_index)
+                    if self._stop_event.is_set() or profile.status == "BLOCKED":
+                        break
+                    self._current_step_text, self._task_status = step_text, "RUNNING"
+                    self._task_started_ts = time.time()
+
                 if self._gather_follows and task_key == "monster_task":
                     self._run_while_waiting = lambda seconds, first=step_idx + 1: self._run_steps_while_waiting(
                         profile, account_id, script_id, priority_index, script.tasks, first, done_early, seconds)
@@ -1702,7 +1754,7 @@ class ProfileRunner(QObject):
                     last = self.task_history[-1] if self.task_history else {}
                     out_of_speedups = last.get("result_type") == "OUT_OF_SPEEDUPS"
                 elif expansion_step and self._is_speedup_reward_task(task_key):
-                    got_rewards = got_rewards or bool(task_success)
+                    got_rewards = got_rewards or bool(task_success and not (self.task_history or [{}])[-1].get("left_out"))
                 if step_idx == last_reward_step and out_of_speedups and got_rewards:
                     # Mail and quests may have brought speed-ups: use them now, once per cycle.
                     out_of_speedups = False
@@ -1717,7 +1769,9 @@ class ProfileRunner(QObject):
                         break
                 self.scheduler._task_offsets[cycle_key] = step_idx
 
-            if not self._stop_event.is_set() and profile.status != "BLOCKED":
+            if not carried and not self._stop_event.is_set() and profile.status != "BLOCKED":
+                self._run_carried_plan(profile, account_id, script, priority_index)
+            if not self._short_run and not self._stop_event.is_set() and profile.status != "BLOCKED":
                 self._run_filler_build(profile, account_id, script_id, priority_index, script.tasks, history_start)
 
             if profile.status == "BLOCKED":
@@ -1737,6 +1791,7 @@ class ProfileRunner(QObject):
                 return
 
             finished_for_good = self._script_finished_for_good(profile, account_id, script_id)
+            gave_way = self._stage_after_run(profile, account_id, script)
 
             # Resolve effective schedule for requeue
             eff_sched = self.script_service.resolve_effective_schedule(
@@ -1751,6 +1806,8 @@ class ProfileRunner(QObject):
             # Requeue script after completion, or switch it off once everything it was made for is done
             if finished_for_good:
                 self._retire_script(profile, account_id, script_id)
+            elif gave_way:
+                self._put_off(profile, account_id, script, priority_index)
             else:
                 self.scheduler.requeue_after_completion(
                     profile_id=self.profile_id,
@@ -1762,6 +1819,8 @@ class ProfileRunner(QObject):
                     auto_schedule_enabled=auto_sched_enabled,
                     schedule_config=eff_sched.get("schedule_config"),
                 )
+                self._plan_growing_wake(account_id, script, priority_index, eff_sched)
+                self._wake_for_conditions(account_id, script, priority_index, self.task_history[history_start:], eff_sched)
             self._emit("log_emitted", "INFO", "SCRIPT", f"Script '{script.name}' cycle finished for account '{account_id}'.")
             self._current_task_key = None
             self._current_task_name = None
@@ -1840,7 +1899,7 @@ class ProfileRunner(QObject):
         task_key = tasks[step - 1].task_key
         state = self.script_service.resolve_effective_task_state(
             account_id=account_id, script_id=script_id, task_key=task_key, profile_id=profile.id)
-        if not state.get("enabled", True):
+        if not state.get("enabled", True) or self._condition_skip(account_id, script_id, task_key):
             return
         cfg = self.script_service.get_effective_task_config(
             account_id=account_id, script_id=script_id, task_key=task_key, profile_id=profile.id) or {}
@@ -1867,7 +1926,7 @@ class ProfileRunner(QObject):
                          if normalize(t.task_key) == "seven_day_plan_task"), None)
         if task_key is None or not self.script_service.resolve_effective_task_state(
                 account_id=account_id, script_id=script_id, task_key=task_key,
-                profile_id=self.profile_id).get("enabled", True):
+                profile_id=self.profile_id).get("enabled", True) or self._condition_skip(account_id, script_id, task_key):
             return None
         from ruins_exploration import RuinsLedger
         from seven_day_plan_task import ChallengeLedger
@@ -1888,7 +1947,8 @@ class ProfileRunner(QObject):
             if normalize(item.task_key) != "quest_task":
                 continue
             where = dict(account_id=account_id, script_id=script_id, task_key=item.task_key, profile_id=profile.id)
-            if not self.script_service.resolve_effective_task_state(**where).get("enabled", True):
+            if not self.script_service.resolve_effective_task_state(**where).get("enabled", True) \
+                    or self._condition_skip(account_id, script_id, item.task_key):
                 return False
             cfg = self.script_service.get_effective_task_config(**where) or {}
             return step == 1 or self._daily_job_due(self._daily_job_ledgers(account_id, cfg), cfg)
@@ -1933,6 +1993,7 @@ class ProfileRunner(QObject):
             script = self.script_service.get_script(sid)
             return any(normalize(t.task_key) in wanted and self.script_service.resolve_effective_task_state(
                 account_id=account_id, script_id=sid, task_key=t.task_key, profile_id=profile.id).get("enabled", True)
+                and not getattr(self._condition_skip(account_id, sid, t.task_key), "over", False)
                 for t in (script.tasks if script else []))
 
         if now < float(progress.get("side_wait_until") or 0):
@@ -1953,12 +2014,12 @@ class ProfileRunner(QObject):
             short += [kind for kind in seen["main_short"] if kind not in short]
         if lacking:
             return {"need": need, "short": short}
-        if not progress.get("expansion_done") or now < float(progress.get("hall_done_at") or 0) \
+        if not self.profile_service.expansion_over(progress) or now < float(progress.get("hall_done_at") or 0) \
                 or not enabled(script_id, self.LIFECYCLE_TASKS):
             return None
         for script in self.script_service.list_scripts():
             if self.script_service.is_script_assigned_enabled(profile.id, account_id, script.id) \
-                    and enabled(script.id, ("building_upgrade_task",)):
+                    and enabled(script.id, ("building_upgrade_task",)) and not self._is_put_off(account_id, script.id):
                 return None                          # that script decides what is built
         return {"need": {}, "short": []}
 
@@ -2002,7 +2063,7 @@ class ProfileRunner(QObject):
                     break
                 state = self.script_service.resolve_effective_task_state(
                     account_id=account_id, script_id=script_id, task_key=task_key, profile_id=profile.id)
-                if not state.get("enabled", True):
+                if not state.get("enabled", True) or self._condition_skip(account_id, script_id, task_key):
                     continue  # reported as skipped when the script gets there
                 self._current_step_index = step_idx
                 self._current_step_text = f"Task {step_idx}/{self._total_steps} (chờ xe diệt quái)"
@@ -2093,10 +2154,12 @@ class ProfileRunner(QObject):
             return False
         if self.profile_service.city_task_done(account_id, "city_expansion_task"):
             return not self.profile_service.city_development_due(account_id)
+        expansion = script.tasks[before.index("city_expansion_task")].task_key
         state = self.script_service.resolve_effective_task_state(
-            account_id=account_id, script_id=script_id,
-            task_key=script.tasks[before.index("city_expansion_task")].task_key,
+            account_id=account_id, script_id=script_id, task_key=expansion,
             profile_id=profile.id if profile else None)
+        if getattr(self._condition_skip(account_id, script_id, expansion), "over", False):
+            return False                     # the city outgrew that step: it opens nothing any more
         return state.get("enabled", True) and not self.profile_service.city_development_due(account_id)
 
     # A script made only of these tasks exists to start a new account; any other script is never switched off.
@@ -2141,6 +2204,8 @@ class ProfileRunner(QObject):
         script = self.script_service.get_script(script_id)
         if not script or script_id in self.profile_service.city_progress(account_id).get("retired_scripts", []):
             return False                     # switched on again by the user: leave it alone
+        if is_ranged(script):
+            return False                     # the city level decides when it ends (services/stages.py)
         normalize = self.script_service.registry.normalize_key
         finite = []
         for item in script.tasks:
@@ -2203,12 +2268,18 @@ class ProfileRunner(QObject):
             reason = ("Bỏ qua: lượt trước không thấy việc gì, chờ vài giờ để kiểm tra lại"
                       if self.profile_service.city_progress(account_id).get("empty_last_at")
                       else "Bỏ qua: Chủ thành chưa lên cấp và chưa có khu đất mới từ lần xây dựng trước")
+        left_out = None
+        if filler is None and not reason:
+            left_out = self._condition_skip(account_id, script_id, task_key)
+            if left_out:
+                reason = left_out.reason
+                self._cond_skips = [*self._cond_skips, left_out.until]
         if reason:
             self._task_status = "SKIPPED"
             self._emit("log_emitted", "INFO", "TASK", f"Task '{task_key}' skipped: {reason}")
             self.task_history.append({
                 "task_key": task_key, "task_name": self._current_task_name, "status": "SKIPPED", "error": None,
-                "reason": reason, "elapsed_s": 0.0, "timestamp": time.time(),
+                "reason": reason, "elapsed_s": 0.0, "timestamp": time.time(), "left_out": left_out is not None,
             })
             return True
         try:
@@ -2218,7 +2289,7 @@ class ProfileRunner(QObject):
                 task_key=task_key,
                 profile_id=profile.id if profile else None,
             )
-            cfg_copy = dict(effective_cfg or {})
+            cfg_copy = without_conditions(dict(effective_cfg or {}))
             if task_key == "gather_task":
                 cfg_copy["_existing_gather_due_at"] = self.scheduler.get_gather_wake(
                     self.profile_id, account_id, script_id
@@ -2229,6 +2300,8 @@ class ProfileRunner(QObject):
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_monster_plan_size"] = getattr(self, "_monster_plan_size", None)
             elif task_key == "monster_task":
+                if cfg_copy.get("auto_level"):
+                    cfg_copy["_monster_ledger"] = self._monster_ledger(account_id)
                 if cfg_copy.get("enable_event_boss"):
                     cfg_copy["_event_boss"] = self._event_boss_hooks(account_id, script_id, priority_index)
                 if cfg_copy.get("enable_iron_fist"):
@@ -2602,6 +2675,8 @@ class ProfileRunner(QObject):
                     account_id, city_key, bool(res.success), str(getattr(res, "result_type", "") or ""),
                     dict(getattr(res, "telemetry", None) or {}), getattr(res, "next_wake_at", None)),
                     str(getattr(res, "summary", "") or ""))
+            if not skipped:
+                self._note_task_run(account_id, city_key, res)
             self._note_garage_upgrade(account_id, city_key, res)
             if city_key == "building_upgrade_task":
                 self.profile_service.note_copy_floors(

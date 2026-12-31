@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 import army_task
+from aoz_desktop.core import debug_frames
 from army_task import COLLECT_SLOT_IDS, ArmySlotState, ArmyState, ArmyTask
 
 _FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -46,8 +47,10 @@ def test_only_timers_count_as_training(name, hits):
     assert ArmyTask(adapter=_Adapter()).detect_training_slot_hits(_screen(name)) == hits
 
 
-def _collection_task(monkeypatch, sequence):
+def _collection_task(monkeypatch, sequence, odd=("r1c1",)):
     task = ArmyTask(adapter=_Adapter())
+    task.saved = []
+    monkeypatch.setattr(debug_frames, "save_debug_frame", lambda *a: task.saved.append(a[-1]))
     reads = iter(sequence)
     calls = []
     monkeypatch.setattr(army_task.time, "sleep", lambda s: None)
@@ -58,7 +61,8 @@ def _collection_task(monkeypatch, sequence):
 
     def states(_):
         calls.append(1)
-        return {slot: next(reads) if slot == "r1c1" else ArmySlotState.NOT_READY for slot in COLLECT_SLOT_IDS}
+        read = next(reads)
+        return {slot: read if slot in odd else ArmySlotState.NOT_READY for slot in COLLECT_SLOT_IDS}
 
     monkeypatch.setattr(task, "detect_collection_slot_states", states)
     return task, calls
@@ -70,7 +74,28 @@ def test_slot_hidden_by_a_toast_is_read_again(monkeypatch):
     assert len(calls) == 2
 
 
-def test_slot_that_stays_unknown_still_fails(monkeypatch):
-    task, calls = _collection_task(monkeypatch, [ArmySlotState.UNKNOWN] * 10)
-    assert not task.run_collection(close_menu_on_exit=False).success
+def test_no_readable_slot_still_fails(monkeypatch):
+    task, calls = _collection_task(monkeypatch, [ArmySlotState.UNKNOWN] * 10, odd=COLLECT_SLOT_IDS)
+    result = task.run_collection(close_menu_on_exit=False)
+    assert not result.success and result.result_type == "FAILED" and task.saved == []
     assert len(calls) == 1 + ArmyTask.COLLECTION_UNKNOWN_RESCANS
+
+
+def test_one_odd_slot_is_left_alone(monkeypatch):
+    """City Lv.8-9: the second barracks was never read and all 210 runs ended there (farm, 2026-12-30)."""
+    task, calls = _collection_task(monkeypatch, [ArmySlotState.UNKNOWN] * 10, odd=("r1c2",))
+    result = task.run_collection(close_menu_on_exit=False)
+    assert result.success and result.result_type == "PARTIAL_SUCCESS"
+    assert result.summary.endswith("bỏ qua ô không nhận ra: Doanh trại dũng sĩ 2")
+    assert task.saved == ["unknown_slot_r1c2"]
+    assert len(calls) == 1 + ArmyTask.COLLECTION_UNKNOWN_RESCANS
+
+
+def test_building_not_built_yet_is_no_odd_slot(monkeypatch):
+    pytest.importorskip("winrt.windows.media.ocr")
+    screen = _screen("ready")                            # its technology workshop says "Chưa xây dựng"
+    screen[190:265, 88:166] = screen[265:340, 88:166]
+    task = ArmyTask(adapter=_Adapter())
+    monkeypatch.setattr(task, "detect_training_slot_hits", lambda s: [])
+    states = task.detect_collection_slot_states(screen)
+    assert states.pop("r1c2") == ArmySlotState.NOT_READY and set(states.values()) == {ArmySlotState.READY}

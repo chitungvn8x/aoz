@@ -105,7 +105,8 @@ class CityExpansionConfig:
     poll_s: float = 1.0
     max_same_screen: int = 6         # bam mai ma van dung man hinh do -> coi la ket
     accept_protection_loss: bool = True    # len Lv.9 la mat bao ve; nguoi dung dong y 2026-12-23
-    target_hall_level: int = 13      # khai pha ket thuc khi Chu thanh duoc nang len cap nay (nguoi dung chon 2026-12-26)
+    target_hall_level: int = 13      # khong nang Chu thanh qua cap nay (nguoi dung chon 2026-12-26); toi cap nay con chiem not
+                                     # khu dat cuoi ma no mo ra roi moi xong (nguoi dung nhac 2027-01-01)
     target_pressed: bool = False     # lan chay truoc da bam nang len cap dich nhung chua kip xac nhan
     side_jobs: bool = True           # thieu tai nguyen thi cho doi xay nang mo / trai linh (side_upgrade)
     side_job_until: float = 0.0      # doi xay dang lam viec phu toi gio nay: khong tang toc cho no
@@ -895,6 +896,7 @@ class CityExpansionTask:
         self._goal_pressed = bool(getattr(self.config, "target_pressed", False))
         self._goal_building = False          # bang doi xay xac nhan Chu thanh dang len cap dich
         self._goal_done = False
+        self._goal_rounds = 0                # so lan Chu thanh len cap dich ngay trong lan chay nay
         self._level_misses = 0
         self._target_try = 0
         self._skipped: Set[Tuple[int, bool]] = set()
@@ -1351,9 +1353,7 @@ class CityExpansionTask:
         if self._goal_building and not self._goal_done:      # tang toc het gio thi doi xay ve 0/1, khong con gi de doc
             self._goal_done = build_team_is_idle(img, find_build_team_icon(img, .66))
         if self._goal_done:
-            self._hall_upgraded += self._hall_building
-            self._hall_building = False
-            raise self._goal_stop("Chu thanh da nang xong")
+            self._open_last_plot()
         if self._finish is not None:
             if self._finish.result == CityExpansionResult.INSUFFICIENT_RESOURCES or getattr(self.config, "side_only", None):
                 self._do_side_job(img)
@@ -1504,9 +1504,24 @@ class CityExpansionTask:
             why += "; khong co viec phu nao hop"
         self._finish = _Stop(self._finish.result, why)
 
+    def _open_last_plot(self) -> None:
+        """Chu thanh vua len cap dich: o dat dang doi cap do da mo, di chiem not chu khong dung o day.
+
+        Neu that ra chua len cap thi o do van khoa va dan ve bang Chu thanh, bang do se noi dung cap.
+        """
+        self._hall_upgraded += self._hall_building
+        self._hall_building = self._goal_done = self._goal_building = self._goal_pressed = False
+        self._hall_level = None
+        self._goal_rounds += 1
+        if self._finish is not None and self._finish.result == CityExpansionResult.OUT_OF_SPEEDUPS and self._goal_rounds == 1:
+            self._finish = self._wake_at = None
+        self._expect, self._no_plan, self._beacon_tries, self._after_progress = "PLAN", 0, 0, ()
+        self._log("HALL", f"Chu thanh da len Lv.{self.config.target_hall_level}: di chiem khu dat cuoi")
+
     def _goal_stop(self, why: str) -> _Stop:
+        """Chu thanh da o cap dich VA khong con o dat nao mo de khai pha."""
         return _Stop(CityExpansionResult.TARGET_LEVEL_REACHED,
-                     f"Khai pha xong: Chu thanh len Lv.{self.config.target_hall_level} ({why})")
+                     f"Khai pha xong: Chu thanh da Lv.{self.config.target_hall_level} ({why})")
 
     def _continue_after_plan(self, img) -> None:
         """Het ke hoach giai cuu: o dat ke tiep doi Chu thanh cap cao hon, nen nang Chu thanh.
@@ -1733,8 +1748,9 @@ class CityExpansionTask:
             self._finish = _Stop(CityExpansionResult.OUT_OF_SPEEDUPS,
                                  f"Khong con tang toc dung duoc ma khong lang phi; cong trinh con {minutes} phut")
             if self._goal_building:
-                self._wake_at = time.time() + view.remaining_s + 60      # khong ai bam Mien phi nua: doi xay xong han
-                self._finish = self._goal_stop(f"dang nang, con {minutes} phut, het tang toc phu hop")
+                self._finish = _Stop(CityExpansionResult.OUT_OF_SPEEDUPS,
+                                     f"Chu thanh dang len Lv.{self.config.target_hall_level}, con {minutes} phut; "
+                                     "xong se chiem khu dat cuoi")
             self._esc("het tang toc phu hop")
             return
         self._last_tile = tile

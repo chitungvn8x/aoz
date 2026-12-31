@@ -8,7 +8,8 @@ from aoz_desktop.core.task_registry import GAMEPLAY_TASK_KEYS
 from aoz_desktop.runtime.engine import ExecutionEngine
 from aoz_desktop.runtime.scheduler import PriorityScheduler
 from aoz_desktop.services.default_scripts import (
-    CONTINUOUS_SCRIPT_ID, DAILY_LIMITED_SCRIPT_ID, DEFAULT_SCRIPT_IDS, NEW_ACCOUNT_SCRIPT_ID, SEEDED_SETTING_KEY,
+    CONTINUOUS_SCRIPT_ID, DAILY_LIMITED_SCRIPT_ID, DEFAULT_SCRIPT_IDS, EARLY_SCRIPT_ID, NEW_ACCOUNT_SCRIPT_ID,
+    SEEDED_SETTING_KEY, STEADY_SCRIPT_ID,
     seed_default_scripts,
 )
 from aoz_desktop.services.profile_service import ProfileService
@@ -70,18 +71,20 @@ def test_edited_or_deleted_scripts_are_not_restored(path):
     _, scripts = open_services(path)
     assert seed_default_scripts(scripts) is False
     assert {x.id: x.name for x in scripts.list_scripts()} == {
-        DAILY_LIMITED_SCRIPT_ID: "Renamed", NEW_ACCOUNT_SCRIPT_ID: "Mẫu 3 - Tài khoản mới"}
+        DAILY_LIMITED_SCRIPT_ID: "Renamed", NEW_ACCOUNT_SCRIPT_ID: "Mẫu 3 - Tài khoản mới",
+        EARLY_SCRIPT_ID: "Mẫu đầu - Cấp 1 đến 12", STEADY_SCRIPT_ID: "Mẫu sau - Từ cấp 13"}
 
 
-def test_storage_seeded_before_the_new_account_script_only_gets_that_one(path):
+def test_storage_seeded_before_the_new_account_script_only_gets_the_newer_ones(path):
     _, scripts = open_services(path)
     seed_default_scripts(scripts)
-    for sid in (CONTINUOUS_SCRIPT_ID, NEW_ACCOUNT_SCRIPT_ID):
+    for sid in (CONTINUOUS_SCRIPT_ID, NEW_ACCOUNT_SCRIPT_ID, EARLY_SCRIPT_ID, STEADY_SCRIPT_ID):
         scripts.delete_script(sid)
     scripts.storage.save_raw_setting(SEEDED_SETTING_KEY, True)
     _, scripts = open_services(path)
     assert seed_default_scripts(scripts) is True and seed_default_scripts(scripts) is False
-    assert {s.id for s in scripts.list_scripts()} == {DAILY_LIMITED_SCRIPT_ID, NEW_ACCOUNT_SCRIPT_ID}
+    assert {s.id for s in scripts.list_scripts()} == {
+        DAILY_LIMITED_SCRIPT_ID, NEW_ACCOUNT_SCRIPT_ID, EARLY_SCRIPT_ID, STEADY_SCRIPT_ID}
     new = scripts.get_script(NEW_ACCOUNT_SCRIPT_ID)
     assert [t.task_key for t in new.tasks] == [
         "city_expansion_task", "seven_day_plan_task", "read_email_task", "quest_task",

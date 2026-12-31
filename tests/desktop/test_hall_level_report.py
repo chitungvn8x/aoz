@@ -14,7 +14,7 @@ def test_current_level_is_reported_while_the_next_one_is_being_built(monkeypatch
     game, task, result = press_target(monkeypatch, 11)
     assert result == R.OUT_OF_SPEEDUPS and "panel>busy_city" in game.log and level_of(task) == 11
     game, task, result = press_target(monkeypatch)                       # 12 > 13 dang xay: van la 12
-    assert result == R.TARGET_LEVEL_REACHED and level_of(task) == 12
+    assert result == R.OUT_OF_SPEEDUPS and level_of(task) == 12
 
 
 def test_nothing_is_reported_when_the_level_was_not_read(monkeypatch):

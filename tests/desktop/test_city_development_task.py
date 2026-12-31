@@ -1,7 +1,9 @@
 """city_development_task: choi thu tren game gia lap dung bang anh that cua nguoi dung."""
+import os
 import time
 import types
 
+import cv2
 import numpy as np
 import pytest
 
@@ -9,6 +11,7 @@ pytest.importorskip("winrt.windows.media.ocr")
 
 import city_development_task as cd  # noqa: E402
 import city_expansion_task as ce  # noqa: E402
+from screen_text import ScreenText, Word  # noqa: E402
 from tests.desktop.test_city_expansion_task import FakeGame, frame  # noqa: E402
 
 S, K = ce.Screen, cd.TargetKind
@@ -287,3 +290,127 @@ def test_city_without_icons_reports_none():
     game, task, result = play({"clean": ("dev_repaired", [(30, 179, 12, "team")], None), "team": ("team_busy", [], "clean")}, "clean")
     assert result == ce.CityExpansionResult.COMPLETED and task.last_result().payload["icons"] == 0, game.log
     assert task.last_result().payload["views"] >= 1
+
+
+# -- Xuong cong nghe: farm khong can (nguoi dung chon 2027-01-01) ----------------
+def only_plot(picture, tap, panel):
+    """Mot bieu tuong con mai tren ban do; bam vao thi hien bang, chi ESC moi thoat duoc."""
+    return play({"plot": (picture, [(*tap, 12, "panel"), (30, 179, 12, "team")], None),
+                 "panel": (panel, [], "plot"), "team": ("team_busy", [], "plot")}, "plot")
+
+
+@pytest.mark.parametrize("picture,tap,panel", [
+    ("dev_repair", (238, 302), "dev_workshop_repair"), ("dev_clear", (206, 309), "dev_workshop_clear")])
+def test_tech_workshop_is_neither_attacked_nor_repaired(picture, tap, panel):
+    game, task, result = only_plot(picture, tap, panel)
+    assert result == ce.CityExpansionResult.COMPLETED, (task.last_result(), game.log)
+    assert moves(game) == ["plot>panel", "panel>ESC>plot", "plot>team", "team>ESC>plot"]
+    payload = task.last_result().payload
+    assert payload["icons"] == 0 and not payload["cleared"] and not payload["repaired"]      # tac vu van xong duoc
+
+
+def test_other_building_that_cannot_be_repaired_yet_is_left_at_once(monkeypatch):
+    monkeypatch.setattr(cd, "is_skipped_building", lambda *_: False)
+    game, task, result = only_plot("dev_repair", (238, 302), "dev_workshop_repair")
+    assert moves(game) == ["plot>panel", "panel>ESC>plot", "plot>team", "team>ESC>plot"], game.log
+    assert task.last_result().payload["icons"] == 1                                          # van con viec
+
+
+def test_only_the_tech_workshop_is_skipped():
+    def skipped(name, region):
+        return cd.is_skipped_building(frame(name), ce.recognise(frame(name))[0], region)
+
+    assert skipped("dev_workshop_repair", cd._REPAIR_TITLE) and skipped("dev_workshop_clear", cd._CLEAR_NAME)
+    assert not skipped("dev_square_clear", cd._CLEAR_NAME) and not skipped("dev_clear_panel", cd._CLEAR_NAME)
+
+
+@pytest.mark.parametrize("name,skipped", [
+    ("Xtrdng cong nghe", True), ("Xuong cong nghe", True), ("Xtrdng co gioi", False), ("Xuong co gioi", False),
+    ("Xtrdng luyen dau", False), ("Xuong luyen thep", False), ("Trung tam khoa hoc", False)])
+def test_lookalike_names(name, skipped):
+    words = [Word(w, (150 + 30 * i, 45, 175 + 30 * i, 60)) for i, w in enumerate(name.split())]
+    assert cd._names_skipped(ScreenText([words], 400, 861), cd._REPAIR_TITLE) is skipped
+
+
+# -- cham bong bong tai nguyen trong luc keo ban do ---------------------------
+ZONE = "building_zones/zone05.jpg"                   # bong bong luong thuc va dau
+
+
+def bubble_picture(path):
+    return cv2.imread(os.path.join(os.path.dirname(__file__), "fixtures", *path.split("/")))
+
+
+class Harvest:
+    """Thanh pho that co bong bong; ``after``: anh sau khi cham mot bong bong."""
+
+    def __init__(self, before, after=None):
+        self.before = self.city = bubble_picture(before)
+        self.after = self.before if after is None else bubble_picture(after)
+        self.team, self.taps, self.swipes = False, [], 0
+
+    def capture(self):
+        return frame("team_busy") if self.team else self.city
+
+    def click(self, x, y):
+        if x < 50:
+            self.team = True
+        else:
+            self.taps.append((x, y))
+            self.city = self.after
+
+    def swipe(self, *args):
+        self.swipes += 1
+
+    def android_keyevent(self, code):
+        self.team = False
+
+
+def harvest(game, **cfg):
+    task = cd.CityDevelopmentTask(game, cd.CityDevelopmentConfig(**cfg), sleep_fn=lambda s: None)
+    task._targets = lambda img, reachable=True: []
+    result = task.run()
+    assert result == ce.CityExpansionResult.COMPLETED and game.swipes, task.last_result()      # van quet tiep nhu cu
+    return task.last_result().payload.get("harvested")
+
+
+def test_one_bubble_collects_its_type():
+    game = Harvest("city_harvest/mineral_ready.png", "city_harvest/mineral_taken.png")
+    assert harvest(game) is True
+    assert len(game.taps) == 1 and any(np.hypot(game.taps[0][0] - x, game.taps[0][1] - y) < 5 for x, y in ((289, 349), (253, 379)))
+
+
+def test_every_type_is_tapped_once_even_when_the_bubbles_stay():
+    game = Harvest(ZONE)
+    assert not harvest(game)                                             # khong bien mat: khong tinh la da thu
+    assert len(game.taps) == 2 and len(set(game.taps)) == 2
+
+
+def test_harvest_can_be_switched_off():
+    game = Harvest(ZONE)
+    assert not harvest(game, harvest_bubbles=False) and game.taps == []
+
+
+def test_a_broken_detector_does_not_stop_the_building(monkeypatch):
+    def broken(*args):
+        raise RuntimeError("hong")
+    monkeypatch.setattr(cd.BubbleDetector, "detect", broken)
+    game = Harvest(ZONE)
+    assert not harvest(game) and game.taps == []
+
+
+@pytest.mark.parametrize("path", ["gold_popup/buy_with_gold_1.png", "revival_plan/plan_recruit.jpg"])
+def test_resource_icons_of_panels_are_no_bubbles(path):
+    task = cd.CityDevelopmentTask(FakeCity({}, ""), sleep_fn=lambda s: None)
+    task._reset_flow()
+    assert not task._harvest(bubble_picture(path))
+
+
+def test_a_target_goes_before_the_bubbles():
+    task = cd.CityDevelopmentTask(FakeCity({}, ""), sleep_fn=lambda s: None)
+    task._reset_flow()
+    done = []
+    task._targets = lambda img, reachable=True: [cd.Target(K.REPAIR, 200, 400, .9)] if reachable else []
+    task._harvest = lambda img: done.append("harvest")
+    task._work_on_target = lambda img: done.append("work") or True
+    task._on_city(bubble_picture(ZONE), None)
+    assert done == ["work"]

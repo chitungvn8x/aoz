@@ -379,6 +379,14 @@
             <div style="margin-bottom: 14px;">
               <h3 style="font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px;" id="studio-script-title">Kịch bản: Chưa chọn</h3>
               <p style="font-size: 12px; color: var(--text-muted); margin: 0; line-height: 1.4;">Các tác vụ chạy lần lượt từ trên xuống. Kéo ⋮⋮ để đổi thứ tự, bấm vào tác vụ để chỉnh tham số.</p>
+              <div class="script-rules" id="studio-script-rules" hidden>
+                <span title="Thành phố ngoài khoảng này không chạy kịch bản. Để trống là không giới hạn">Thành phố từ cấp
+                  <input type="number" min="0" max="40" placeholder="—" id="studio-level-from" aria-label="Từ cấp thành phố" onchange="AOZApp.onScriptRulesChange()">
+                  đến cấp
+                  <input type="number" min="0" max="40" placeholder="—" id="studio-level-to" aria-label="Đến cấp thành phố" onchange="AOZApp.onScriptRulesChange()"></span>
+                <label title="Tắt thì Diệt quái chạy đúng chỗ trong danh sách. Thu thập vẫn chạy cuối"><input type="checkbox" checked id="studio-monster-first" onchange="AOZApp.onScriptRulesChange()">Quái chạy trước tiên</label>
+                <b id="studio-level-warning" hidden>Từ cấp đang lớn hơn đến cấp: không thành phố nào chạy</b>
+              </div>
             </div>
 
             <!-- Task Sequence (DELTA 8: Numbering, Drag, and Inline Expansion) -->
@@ -1243,6 +1251,7 @@
                     <div style="display: flex; flex-direction: column; gap: 4px;">
                       <label for="col3-army-level" style="font-size: 12px; font-weight: 500;">Cấp độ quân huấn luyện:</label>
                       <select class="input-field select-field" id="col3-army-level">
+                        <option value="0">Cao nhất đang mở</option>
                         <option value="1" selected>1</option>
                         <option value="2">2</option>
                         <option value="3">3</option>

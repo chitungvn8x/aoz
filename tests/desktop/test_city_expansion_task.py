@@ -580,10 +580,12 @@ def press_target(monkeypatch, level=12, **states):
                  "panel": ("up_paid", [(301, 807, 25, "busy_city")], "c"), **states}, "c")
 
 
-def test_target_pressed_and_out_of_speedups_is_finished(monkeypatch):
+def test_target_still_being_built_is_not_finished(monkeypatch):
+    """Chu thanh len Lv.13 la de mo khu dat cuoi: con phai quay lai chiem no."""
     game, task, result = press_target(monkeypatch)
     done = task.last_result()
-    assert result == R.TARGET_LEVEL_REACHED and "panel>busy_city" in game.log, (done, game.log)
+    assert "khu dat cuoi" in done.summary and not done.payload["target_reached"] and done.payload["target_pressed"]
+    assert result == R.OUT_OF_SPEEDUPS and "panel>busy_city" in game.log, (done, game.log)
     assert task.stats["speedups_used"] == 2 and done.payload["hall_building"] and done.next_wake_at
 
 
@@ -593,12 +595,35 @@ def test_a_lower_level_is_not_the_target(monkeypatch):
         assert result == R.OUT_OF_SPEEDUPS and not task.last_result().payload["target_pressed"], (level, game.log)
 
 
-def test_free_finish_after_speedups_is_finished(monkeypatch):
+# Sau khi Chu thanh len Lv.13: di chiem khu dat cuoi, roi khong con o nao nua.
+LAST_PLOT = {
+    "end": ("covered_plot", [(30, 179, 12, "BAD"), (30, 503, 14, "last_plan")], None),
+    "last_plan": ("covered_plan", [(200, 646, 30, "last_plot")], None),
+    "last_plot": ("plot_open", [(188, 447, 60, "last_fight")], None),
+    "last_fight": ("formation", [(202, 810, 20, "last_lost")], None),
+    "last_lost": ("lost_skip", [(114, 748, 25, "away")], None),
+    "away": ("after_away", [(30, 799, 12, "world")], None),
+    "world": ("after_world", [(30, 799, 12, "away")], None),
+}
+
+
+def test_the_last_plot_is_taken_right_after_the_hall_is_finished(monkeypatch):
+    monkeypatch.setattr(ce.CityExpansionTask, "_peek_hall_level", lambda self: 13)
     game, task, result = press_target(
         monkeypatch, team=("team_busy", [(317, 360, 20, "free")], "busy_city"),
-        free=("speed_free", [(326, 377, 15, "team_idle")], None), team_idle=("team_idle", [], "end"),
-        end=("city", [], None))
-    assert result == R.TARGET_LEVEL_REACHED and task.last_result().payload["hall_upgraded"] == 1, game.log
+        free=("speed_free", [(326, 377, 15, "team_idle")], None), team_idle=("team_idle", [], "end"), **LAST_PLOT)
+    done = task.last_result()
+    assert result == R.TARGET_LEVEL_REACHED and done.payload["hall_upgraded"] == 1, (done, game.log)
+    assert done.payload["battles_skipped"] == 1 and done.payload["hall_level"] == 13
+    assert game.log.index("last_fight>last_lost") > game.log.index("free>team_idle")
+    assert done.payload["target_reached"] and not done.payload["hall_building"]
+
+
+def test_a_run_after_the_long_build_takes_the_last_plot(monkeypatch):
+    monkeypatch.setattr(ce.CityExpansionTask, "_peek_hall_level", lambda self: 13)
+    monkeypatch.setattr(ce, "build_team_is_idle", lambda img, icon: True)
+    game, task, result = play(LAST_PLOT, "end", target_pressed=True)
+    assert result == R.TARGET_LEVEL_REACHED and task.stats["battles_skipped"] == 1, game.log
 
 
 def test_missed_tap_on_upgrade_is_not_a_finish(monkeypatch):
@@ -613,9 +638,9 @@ def test_missed_tap_on_upgrade_is_not_a_finish(monkeypatch):
 
 def test_press_is_remembered_by_the_next_run():
     game, task, result = play(SPEEDUP_STATES, "busy_city", target_pressed=True)      # app tat giua chung
-    assert result == R.TARGET_LEVEL_REACHED, game.log
+    assert result == R.OUT_OF_SPEEDUPS and "khu dat cuoi" in task.last_result().summary, game.log
     game, task, result = play(SPEEDUP_STATES, "busy_city", target_hall_level=5)      # bang doi xay ghi Lv. 5
-    assert result == R.TARGET_LEVEL_REACHED, game.log
+    assert result == R.OUT_OF_SPEEDUPS and "khu dat cuoi" in task.last_result().summary, game.log
 
 
 HALL, RECON, OIL, DEPOT = "building_main_hall", "building_recon_center", "building_oil_refinery", "building_depot"
