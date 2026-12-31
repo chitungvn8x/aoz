@@ -5730,11 +5730,8 @@ window.AOZApp = {
 
     if (state === 'running') {
       const recStart = (this.runStartTimestamps && this.runStartTimestamps[p.id || p.profile_id]);
-      const startMs = recStart || ((p.start && p.start > 0) ? p.start : null);
-      if (!recStart && p.start) {
-        this.runStartTimestamps = this.runStartTimestamps || {};
-        this.runStartTimestamps[p.id || p.profile_id] = p.start;
-      }
+      // The bot's own start of this turn; the click on "Chạy ngay" only counts until the bot reports it.
+      const startMs = (p.start && p.start > 0) ? p.start : recStart;
       const elapsed = startMs ? Math.max(0, Date.now() - startMs) : 0;
       return {
         label: 'THỜI GIAN ĐÃ CHẠY',

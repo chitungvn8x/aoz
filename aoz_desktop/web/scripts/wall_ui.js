@@ -194,7 +194,7 @@
 
     // ---- Accounts ------------------------------------------------------------------------------
     // Choosing an account shows its numbers and is what "Chạy ngay" starts; it does not log the phone in.
-    _viewKey: function (p) { return this.statusGroup(p) === 'running' ? `running:${p.account?.id || p.active_account_id}` : 'rest'; },
+    _viewKey: function (p) { return this.statusGroup(p) === 'running' ? `running:${this.runningId(p)}` : 'rest'; },
 
     currentAccount: function (p) {
       const accounts = p.accounts || [];
@@ -224,12 +224,39 @@
     accountNote: function (p, a) {
       const id = idOf(a);
       const group = this.statusGroup(p);
-      if (group === 'running' && id === String(p.account?.id || p.active_account_id)) return 'Đang chạy';
+      if (group === 'running' && id === this.runningId(p)) return 'Đang chạy';
       if (a.is_active === false) return 'Đang tắt';
+      if (a.aside) return `Đang lỗi · thử lại ${hhmm(a.aside.at * 1000)}`;
       const next = a.next_run_at ? a.next_run_at * 1000 : 0;
-      const when = next > Date.now() ? `Lượt ${hhmm(next)}` : next ? 'Đến lượt' : '';
-      if (id === String(p.last_known_account_id)) return when ? `Đang đăng nhập · ${when}` : 'Đang đăng nhập';
+      const first = id === String(p.next_account_id) && ['running', 'waiting'].includes(group);
+      const when = next > Date.now() ? `${first ? 'Tiếp theo' : 'Lượt'} ${hhmm(next)}`
+        : next ? (first || !a.turn ? 'Tiếp theo' : `Chờ lượt thứ ${a.turn}`) : '';
+      if (group !== 'running' && id === String(p.last_known_account_id)) return when ? `Đang mở trong game · ${when}` : 'Đang mở trong game';
       return when || 'Chưa có lịch';
+    },
+
+    runningId: function (p) { return String(p.running_account_id || p.account?.id || p.active_account_id); },
+
+    // Who runs now and who comes next, whatever account the user is looking at: [running, next, when]
+    turnsOf: function (p) {
+      const group = this.statusGroup(p);
+      const nameOf = (id) => { const a = (p.accounts || []).find(x => idOf(x) === String(id)); return a ? accName(a) : ''; };
+      const now = group === 'running' ? nameOf(this.runningId(p)) : '';
+      const next = ['running', 'waiting'].includes(group) && p.next_account_id ? nameOf(p.next_account_id) : '';
+      const at = p.next || (p.next_run_at ? p.next_run_at * 1000 : 0);
+      return [now, next, next && (at > Date.now() ? `lúc ${hhmm(at)}` : now ? 'ngay sau lượt này' : 'đang đến lượt')];
+    },
+
+    // Leaves out what the card says already: the account in the picker, and its note in the wide layout.
+    turnsHtml: function (p, noted = false) {
+      const shown = this.currentAccount(p);
+      if ((p.accounts || []).length < 2 || !shown) return '';
+      let [now, next, when] = this.turnsOf(p);
+      if (idOf(shown) === this.runningId(p)) now = '';
+      if (noted && idOf(shown) === String(p.next_account_id)) next = '';
+      const parts = [now && `<div class="wcut wnow">Đang chạy: <b>${e(now)}</b></div>`,
+        next && `<div class="wmut wcut">Tiếp theo: <b>${e(next)}</b> ${when}</div>`];
+      return parts.filter(Boolean).join('');
     },
 
     accountRow: function (p, a, chosen) {
@@ -286,6 +313,7 @@
       const group = this.statusGroup(p);
       if (group === 'waiting') {
         const value = this.getV6TimerData(p).value;
+        if (value === '00:00:00') return 'đang đến lượt';
         return /^\d+:/.test(value) ? `dậy sau ${value}` : value.toLowerCase();
       }
       if (group === 'running') {
@@ -309,6 +337,7 @@
       const digits = /^(\d+):(\d\d):(\d\d)$/.exec(timer.value)?.slice(1);
       if (group === 'running' && digits) return ['Đã chạy được', digits, `Bắt đầu lúc ${hhmm(Date.now() - (digits[0] * 3600 + digits[1] * 60 + Number(digits[2])) * 1000)}`];
       if (group === 'running') return ['Lịch chạy', null, 'Đang dừng an toàn'];
+      if (group === 'waiting' && timer.value === '00:00:00') return ['Lịch chạy', null, `${this.turnsOf(p)[1]} đang đến lượt`.trim()];
       if (group === 'waiting' && digits) {
         const a = (p.accounts || []).find(x => idOf(x) === String(p.next_account_id));
         const next = p.next || (p.next_run_at ? p.next_run_at * 1000 : 0);
@@ -356,7 +385,7 @@
       const busy = { locked: 'Máy đang khóa', blocked: 'Máy đang cần xử lý', offline: 'Thiết bị đang offline' }[group];
       if (busy) return busy;
       if (String(p.state).toLowerCase() === 'stopping') return 'Máy đang dừng';
-      if (group === 'running' && idOf(a) === String(p.account?.id || p.active_account_id)) return 'Đang chạy';
+      if (group === 'running' && idOf(a) === this.runningId(p)) return 'Đang chạy';
       if (a.is_active === false) return 'Tài khoản đang tắt';
       return a.has_script === false ? 'Chưa gán kịch bản' : '';
     },
@@ -438,7 +467,7 @@
         <div class="wrow wlh"><span class="wnm" title="${e(p.profile_name || '')}">${e(this.shortName(p))}</span><span class="wmut">${e(this.modelName(p))}</span>${this.statusPill(p, false)}
           <span class="wrow wend">${this.mainButton(p)}<button type="button" class="btn btn-secondary" data-act="view" data-id="${id}" ${online ? '' : 'disabled'}>${ic('phone')}Xem màn hình</button>${this.iconButton('more', 'dots', 'Thêm thao tác', p, false, 'q')}</span></div>
         <div class="wcells">
-          <section><h4>Tài khoản</h4>${this.accountPick(p)}<div class="wmut wcut">${a ? e(this.accountNote(p, a)) : ''}${count > 1 ? ` · ${count} tài khoản` : ''}</div>${this.coordsHtml(p, a)}</section>
+          <section><h4>Tài khoản</h4>${this.accountPick(p)}<div class="wmut wcut">${a ? e(this.accountNote(p, a)) : ''}${count > 1 ? ` · ${count} tài khoản` : ''}</div>${this.turnsHtml(p, true)}${this.coordsHtml(p, a)}</section>
           <section><h4>${bad ? 'Lý do dừng' : 'Kịch bản và tác vụ'}</h4>${bad ? `<div class="wwhy werr" data-tip="${e(title)}">${e(title)}</div><button type="button" class="wtxt" data-act="journal-of" data-id="${id}">${ic('image')}Xem nhật ký và ảnh lỗi</button>`
             : `<b class="wjob wcut" title="${e(title)}">${e(title)}</b><div class="wsub wcut" title="${e(detail)}">${e(detail)}</div>${this.statusGroup(p) === 'running' && step ? `<div class="wmut">Bước ${e(step[0])}</div>` : ''}`}</section>
           <section class="wsk">${this.clockHtml(p)}</section>
@@ -451,7 +480,7 @@
       const open = this.openDetailId === idOf(p);
       return `<article class="wc wmini s-${this.statusGroup(p)} ${open ? 'open' : ''}" data-card="${e(idOf(p))}" tabindex="0" aria-expanded="${open}">${this.deviceHtml(p, this.isLd(p) ? 40 : 54)}<div class="wb">
         <div class="wrow"><span class="wnm wcut" title="${e(p.profile_name || '')}">${e(this.shortName(p))}</span><span class="wrow wend wtight">${this.mainIcon(p)}${this.viewButton(p)}</span></div>
-        <div class="wrow">${this.statusPill(p)}</div>${this.accountPick(p)}${this.coordsHtml(p, this.currentAccount(p))}
+        <div class="wrow">${this.statusPill(p)}</div>${this.accountPick(p)}${this.turnsHtml(p)}${this.coordsHtml(p, this.currentAccount(p))}
         <div class="wcut wsub ${bad ? 'werr' : ''}" data-tip="${e([title, detail].filter(Boolean).join(' · '))}">${e(title)}</div></div>
         ${this.resourceStrip(p)}</article>`;
     },
@@ -794,7 +823,7 @@
 
     liveAccountName: function (ids) {
       const p = this.rowOf(this.selectedProfileId);
-      const live = p && this.statusGroup(p) === 'running' && String(p.account?.id || p.active_account_id);
+      const live = p && this.statusGroup(p) === 'running' && this.runningId(p);
       return ids.includes(live) ? accName((p.accounts || []).find(a => idOf(a) === live)) : '';
     },
 

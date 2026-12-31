@@ -245,6 +245,25 @@ def rename_is_free(img: np.ndarray) -> Optional[bool]:
     return True if card else None
 
 
+def has_bottom_menu(img: np.ndarray, text: ScreenText) -> bool:
+    """Thanh menu duoi (Nhiem vu ... Lien minh) chi co khi da choi xong phan mo dau."""
+    return bool(text.find("lien minh", (.6, .95, .9, 1), .7) or
+                read_text(img, (.1, .95, .9, 1), 3).find("lien minh", threshold=.7))
+
+
+def is_tutorial_city(img: np.ndarray, text: ScreenText) -> bool:
+    """Thanh pho choi do phan mo dau (farm 30/12, Longan): da co thanh pho nhung chua co thanh menu duoi.
+
+    Thieu menu thoi chua du, thanh pho da choi cung co luc bi che: phai thay them Ke hoach Titan hoac
+    dong muc tieu 'Thang cap Chu thanh len Lv.x'.
+    """
+    if has_bottom_menu(img, text):
+        return False
+    if ce.find_titan_icon(img) or text.find("ke hoach titan", (.2, .03, .8, .12), .85):
+        return True
+    return any(read_text(img, (.08, .74, .65, .90), s).find("chu thanh len lv", threshold=.7) for s in (3, 2, 4))
+
+
 OPENING_SCREENS = {NewScreen.OPENING_MAP, NewScreen.OFFICER, NewScreen.TITAN_WAKE, NewScreen.TITAN_WAKING,
                    Screen.BATTLE_WON, Screen.BATTLE_LOST}
 
@@ -257,6 +276,8 @@ def is_opening(img: np.ndarray, dialog_counts: bool = False) -> bool:
         text, screen = ce.recognise(img)
     if screen == Screen.BATTLE_WON:            # hop thuong "Hoan thanh nhom nhiem vu" trong thanh cung doc ra man nay
         return text.find("xac nhan", (.3, .74, .7, .84), .7) is None
+    if screen in (Screen.CITY, Screen.RESCUE_PLAN):
+        return is_tutorial_city(img, text)
     if screen != Screen.UNKNOWN:
         return screen in OPENING_SCREENS or (dialog_counts and screen == Screen.DIALOG)
     top = read_text(img, (0, .04, 1, .13), 3)
@@ -402,8 +423,7 @@ class AccountCreationTask(CityExpansionTask):
     def _open_player_info(self, img, text) -> bool:
         """Thanh menu duoi chi co khi thanh pho da mo kha day du."""
         h, w = img.shape[:2]
-        if not (text.find("lien minh", (.6, .95, .9, 1), .7) or
-                read_text(img, (.1, .95, .9, 1), 3).find("lien minh", threshold=.7)):
+        if not has_bottom_menu(img, text):
             return False
         self._tap((.925 * w, .955 * h), "Thong tin nhan vat")
         return True

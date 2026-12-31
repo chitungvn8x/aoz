@@ -45,7 +45,7 @@ def schedule(e, account, script=None, delta=300, priority=0, source='USER', due=
 
 def aligned(e):
     row = build_dashboard_data(e.ps,e.ss,e.engine)['rows'][0]
-    head = e.scheduler.peek_next_script(e.p.id)
+    head = e.scheduler.peek_next_account(e.p.id)
     assert row['state'] == 'waiting'
     assert row['selected_account_id'] == row['account']['id'] == row['next_account_id'] == head.account_id
     assert row['account']['name'] == row['active_account_name'] == row['next_account_name']
@@ -112,4 +112,5 @@ def test_10_real_scheduler_equal_time_tie(env,first_priority,second_priority):
     due=time.time()+300
     schedule(env,env.a,due=due,priority=first_priority)
     schedule(env,env.b,due=due,priority=second_priority)
-    aligned(env)
+    shown = aligned(env)['next_account_id']
+    assert env.scheduler.pop_due_script(env.p.id, due + 1).account_id == shown

@@ -96,6 +96,7 @@ class ProfileRunner(QObject):
     task_finished = pyqtSignal(str, str, str, bool)  # profile_id, account_id, task_key, success
     profile_blocked = pyqtSignal(str, str)           # profile_id, reason
     resources_updated = pyqtSignal(str, str)         # profile_id, account_id
+    activity_changed = pyqtSignal(str)               # profile_id: another account, script or step is running now
 
     def __init__(
         self,
@@ -145,6 +146,8 @@ class ProfileRunner(QObject):
         self._gather_memory: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self._game_reopens: List[float] = []         # when the game was reopened in the last hour
         self._switch_retry: Dict[str, Dict[str, float]] = {}  # account -> failed rounds, time of the next one
+        self._set_aside: Dict[str, Dict[str, Any]] = {}  # account that cannot be used now -> reason, next try
+        self._failed_in_row: set = set()             # accounts given up on since the last good login
         self._resource_control_lock = threading.RLock()
         self._resource_requests_lock = threading.Lock()
         self._resource_refresh_pending = set()
@@ -197,6 +200,22 @@ class ProfileRunner(QObject):
                     {"status": "OFFLINE", "message": "Thiết bị chưa sẵn sàng"})
         finally:
             self._resource_control_lock.release()
+
+    # What the phone works on from the moment a turn starts, logging in and the opening included.
+    _run_account_id: Optional[str] = None
+    _run_script_id: Optional[str] = None
+
+    def _begin_run(self, account_id: str, script_id: Optional[str]) -> None:
+        self._run_account_id, self._run_script_id = account_id, script_id
+        self._started_ts = time.time()
+        self._current_task_key = self._current_task_name = self._current_step_text = self._last_task_error = None
+        self._task_progress_pct = 0
+        self._task_status = "RUNNING"
+        self._emit("activity_changed", self.profile_id)
+
+    def _end_run(self) -> None:
+        self._run_account_id = self._run_script_id = self._started_ts = None
+        self._emit("activity_changed", self.profile_id)
 
     def _city_name_confirmed(self, account_id) -> bool:
         """The city name on screen was read and belongs to this account: only then are the numbers its own."""
@@ -450,7 +469,7 @@ class ProfileRunner(QObject):
             if self.engine and hasattr(self.engine, "is_armed") and not self.engine.is_armed(self.profile_id):
                 # When DISARMED: do not pop or dispatch tasks automatically
                 self._ahead_confirmed = self._ahead_seen = self._ahead_tried = None   # the user may change account
-                self._verified_account_id = self._name_read = None
+                self._verified_account_id = self._name_read = self._screen_owner = None
                 self._wait_for_work(timeout=1.0)
                 continue
 
@@ -476,6 +495,7 @@ class ProfileRunner(QObject):
                 script=due_item.script_id, source=due_item.source,
             )
             # Execute the scheduled script
+            self._begin_run(due_item.account_id, due_item.script_id)
             profile.status = "RUNNING"
             self.profile_service.update_profile(profile)
             self._emit("status_changed", self.profile_id, "RUNNING")
@@ -497,6 +517,7 @@ class ProfileRunner(QObject):
                     self.scheduler.schedule_script(self.profile_id, due_item.account_id, due_item.script_id,
                                                    due_item.priority_index, due_item.due_timestamp, due_item.source)
                 self.scheduler.finish(self.profile_id)
+                self._end_run()
 
         self._emit("log_emitted", "INFO", "RUNNER", f"Profile '{profile.name}' worker stopped safely.")
         if profile.status != "BLOCKED":
@@ -662,6 +683,7 @@ class ProfileRunner(QObject):
         _switch_retryable then tells whether trying again can help.
         """
         self._switch_retryable = False
+        self._login_not_sent = self._landed_in_opening = False
         self._login_problem = ""
         self._name_read = None
         current_active = getattr(self, "_current_account_id", None) or profile.last_known_account_id
@@ -680,6 +702,7 @@ class ProfileRunner(QObject):
         )
         identity_result = self._verify_in_game_account_identity(profile, target_account_id)
         if identity_result == IDENTITY_MATCH:
+            self._screen_owner = target_account_id
             self._login_unsure = False
             self._clear_verified_account_block(profile)
             self._verified_account_id = self._name_read = target_account_id
@@ -752,7 +775,12 @@ class ProfileRunner(QObject):
             self._current_task_key = None
         self._emit("task_finished", self.profile_id, target_account_id, "switch_account", res.success)
 
+        # Only after the login form was sent does the character on screen belong to this account.
+        self._login_not_sent = not res.success and getattr(res, "result_type", "") != "LOGIN_FAILED"
+        if not self._login_not_sent:
+            self._screen_owner = target_account_id
         if not res.success:
+            self._landed_in_opening = getattr(sw_task, "landed_in_opening", False) is True
             self._switch_retryable = getattr(res, "result_type", "") != "CREDENTIAL_ERROR"
             self._emit(
                 "log_emitted",
@@ -965,6 +993,21 @@ class ProfileRunner(QObject):
             self._device_adapter, serial=getattr(self._device_adapter, "serial", None))
         self._startup_orchestrator.wait_for_game_screen_ready(self._device_adapter)
 
+    _screen_owner = None                     # account whose login was sent last on this phone
+    _login_not_sent = False                  # the last switch gave up before the login form
+    _landed_in_opening = False               # the last login was accepted and ended in the opening
+
+    def _opening_is_of(self, account_id: str) -> bool:
+        """May an opening on screen be played as this account? Phone 2, 2026-12-30: the opening of 'Longan' was
+        played as 'Mangosteen', because the game had never left 'Longan'."""
+        if self._screen_owner:
+            return self._screen_owner == account_id
+        accounts = self.profile_service.list_accounts_for_profile(self.profile_id) if self.profile_service else []
+        return not any(a.id != account_id and (
+            getattr(a, "creation_state", "") == "OPENING"
+            or (getattr(a, "creation_state", "") != "PENDING" and not getattr(a, "resource_snapshot", None)))
+            for a in accounts)
+
     def _log_in_and_play_opening(self, profile: Profile, account_id: str, script_id: str,
                                  priority_index: int, first_try: bool = False) -> Optional[bool]:
         """Log in. A character registered elsewhere and never played lands in the opening battles, where no menu
@@ -972,14 +1015,16 @@ class ProfileRunner(QObject):
         storage = getattr(self.profile_service, "storage", None)
         acc = storage.get_account(account_id) if storage else None
         never_ran = bool(acc) and not getattr(acc, "resource_snapshot", None)
-        if not (never_ran and self._opening_shown(dialog_counts=False)):
+        if not (never_ran and self._opening_is_of(account_id) and self._opening_shown(dialog_counts=False)):
             if self._switch_to_account_if_needed(profile, account_id):
                 return True
             if not acc or not self._switch_retryable:
                 return False
+            if self._login_not_sent:             # still the character of another account
+                return False
             if first_try and not never_ran:      # it has a city: more likely a stuck screen than the opening
                 return False
-            if not self._opening_shown(dialog_counts=True, tries=4):
+            if not (never_ran and self._landed_in_opening) and not self._opening_shown(dialog_counts=True, tries=4):
                 return False
         self._emit("log_emitted", "INFO", "CREATE",
                    f"'{acc.account_name}' chưa chơi phần mở đầu. Bot chơi phần này trước rồi mới chạy kịch bản.")
@@ -1004,6 +1049,8 @@ class ProfileRunner(QObject):
                 if (confirmed and not reopened and not self._game_problem and profile.status != "BLOCKED"
                         and not self._stop_event.is_set()):
                     self._switch_retry.pop(account_id, None)
+                    self._set_aside.pop(account_id, None)
+                    self._failed_in_row.clear()
                     self._emit("log_emitted", "INFO", "ACCOUNT",
                                "Đã xác nhận đúng tài khoản trước khi ngủ, không kiểm tra lại tên thành phố.")
                     return True
@@ -1028,6 +1075,8 @@ class ProfileRunner(QObject):
             return False
         if ok:
             self._switch_retry.pop(account_id, None)
+            self._set_aside.pop(account_id, None)
+            self._failed_in_row.clear()
             return True
 
         reason = f"Account switch failed for account: {account_id}"
@@ -1047,10 +1096,44 @@ class ProfileRunner(QObject):
             reason += f" ({rounds} lần liền)"
         if self._login_problem:
             reason += f". {self._login_problem}"
+        if self._put_aside(profile, account_id, script_id, priority_index,
+                           self._login_problem or "Bot đăng nhập nhiều lần mà không vào được thành phố."):
+            return False
         self._emit("log_emitted", "ERROR", "SCRIPT",
                    f"Profile '{profile.name}' stopped execution for account '{account_id}' due to account switch failure.")
         self._mark_profile_blocked(profile, reason, error_code="ERR_ACCOUNT_SWITCH_FAILED")
         return False
+
+    ASIDE_RETRY_S = 3 * 3600.0               # an account given up on is tried again after this pause
+    ASIDE_LIMIT = 3                          # that many accounts in a row: the phone is the problem
+
+    def _put_aside(self, profile: Profile, account_id: str, script_id: str, priority_index: int, reason: str) -> bool:
+        """Leave out an account that cannot be used and go on with the others (user decision 2026-12-31).
+
+        False: the phone itself looks broken, or no other account is left. The caller blocks the phone.
+        """
+        if self._game_problem or profile.status == "BLOCKED" or self._stop_event.is_set():
+            return False
+        self._failed_in_row.add(account_id)
+        others = {it.account_id for it in self.scheduler.queued_items(self.profile_id)
+                  if it.account_id != account_id and it.account_id not in self._set_aside
+                  and self.script_service.is_script_assigned_enabled(self.profile_id, it.account_id, it.script_id)}
+        if not others or len(self._failed_in_row) >= self.ASIDE_LIMIT:
+            return False
+        at = time.time() + self.ASIDE_RETRY_S
+        again = account_id in self._set_aside
+        self._set_aside[account_id] = {"reason": reason, "at": at}
+        self._switch_retry[account_id] = {"rounds": self.SWITCH_ROUNDS - 1, "at": at}
+        self._postpone_script(account_id, script_id, priority_index, at)
+        name = self._account_name(account_id)
+        text = (f"{reason} Máy vẫn chạy các tài khoản khác, thử lại '{name}' lúc "
+                f"{time.strftime('%H:%M', time.localtime(at))}.")
+        self._save_blocked_frame("ERR_ACCOUNT_SWITCH_FAILED")
+        if again:                            # the user already knows
+            self._emit("log_emitted", "WARNING", "ACCOUNT", f"Vẫn chưa dùng được tài khoản '{name}'. {text}")
+        else:
+            self._tell_user(f"{profile.name}: tạm bỏ qua tài khoản '{name}'", text)
+        return True
 
     _ahead_seen = None                       # head of the queue at the last look
     _ahead_tried = None                      # account of the last early login; tried once per wait
@@ -1102,6 +1185,8 @@ class ProfileRunner(QObject):
         self._is_starting_up = True          # the dashboard shows the phone as busy
         self._current_task_name, self._task_status = "Đăng nhập sẵn tài khoản kế tiếp", "RUNNING"
         ok, self._ahead_confirmed = False, None
+        self._begin_run(account_id, item.script_id)
+        self._current_task_name = "Đăng nhập sẵn tài khoản kế tiếp"
         try:
             with self._resource_control_lock:
                 self._reopen_game_if_closed(profile, account_id, switch=False)
@@ -1115,6 +1200,7 @@ class ProfileRunner(QObject):
             for name, value in saved.items():
                 setattr(self, name, value)
             self._game_problem = ""
+            self._end_run()
         if self._stop_event.is_set():
             return
         if ok:
@@ -1153,6 +1239,17 @@ class ProfileRunner(QObject):
                 self._defer_cycle(account_id, script_id, priority_index, retry_at)
                 return False
         try:
+            if state == "OPENING" and not self._opening_is_of(account_id) and self._opening_shown(dialog_counts=True):
+                self._emit("log_emitted", "WARNING", "CREATE",
+                           f"Game đang mở phần mở đầu của tài khoản khác. Mở lại game để đăng nhập '{acc.account_name}'.")
+                try:
+                    self._restart_game_for_login()
+                except InterruptedError:     # stopped by the user
+                    return False
+                except Exception as exc:
+                    logger.warning("Game restart before the opening failed: %s", exc)
+                    self._defer_cycle(account_id, script_id, priority_index, time.time() + self.SWITCH_RETRY_S)
+                    return False
             return self._create_account(profile, acc, state, script_id, priority_index, guard)
         finally:
             if guard is not None:
@@ -1256,6 +1353,9 @@ class ProfileRunner(QObject):
             self._current_task_key = None
         res = task.last_result()
         self._emit("task_finished", self.profile_id, account_id, "account_creation", res.success)
+        saved = storage.get_account(account_id)
+        self._screen_owner = account_id if (res.success or "OPENING" in (
+            state, getattr(saved, "creation_state", ""))) else None
         self._current_account_id = None          # the game changed character: force a fresh identity check
         self._verified_account_id = None
 
@@ -1269,9 +1369,9 @@ class ProfileRunner(QObject):
             return False
         if res.result_type != "CANCELLED":
             # Only once registered: before that a restart could open yet another guest character.
-            saved = storage.get_account(account_id)
+            opening = OPENING in (state, getattr(saved, "creation_state", ""))
             if (res.result_type == "STUCK" and not restarted and not self._stop_event.is_set()
-                    and OPENING in (state, getattr(saved, "creation_state", ""))):
+                    and opening):
                 self._emit("log_emitted", "WARNING", "GAME",
                            f"Phần mở đầu của '{acc.account_name}' bị kẹt ({res.summary}). Khởi động lại game 1 lần rồi làm tiếp.")
                 try:
@@ -1283,6 +1383,9 @@ class ProfileRunner(QObject):
                 if self._stop_event.is_set():
                     return False
                 return self._create_account(profile, acc, OPENING, script_id, priority_index, guard, restarted=True)
+            if opening and res.result_type in ("STUCK", "LOGIN_FAILED") and self._put_aside(
+                    profile, account_id, script_id, priority_index, f"Phần mở đầu bị kẹt: {res.summary}."):
+                return False
             self._mark_profile_blocked(
                 profile, f"Tạo tài khoản '{acc.account_name}' dừng: {res.summary}", error_code=res.error_code)
         return False
@@ -2593,6 +2696,7 @@ class ExecutionEngine(QObject):
 
     engine_log = pyqtSignal(str, str, str)  # level, tag, msg
     resources_updated = pyqtSignal(str, str)
+    activity_changed = pyqtSignal(str)
     profile_status_updated = pyqtSignal(str, str)
     profile_blocked_alert = pyqtSignal(str, str)
 
@@ -2798,6 +2902,11 @@ class ExecutionEngine(QObject):
             assigned_scripts = self.script_service.list_scripts()
         return [s for s in assigned_scripts if s]
 
+    def _follow_activity(self, runner: Any) -> None:
+        """The dashboard is redrawn at once when a phone changes account or step."""
+        runner.activity_changed.connect(self.activity_changed)
+        runner.task_started.connect(lambda profile_id, *_: self.activity_changed.emit(profile_id))
+
     def _launch_runner(self, profile_id: str) -> bool:
         """Start the worker of an armed profile; the scheduler already holds its work."""
         runner = ProfileRunner(
@@ -2816,6 +2925,7 @@ class ExecutionEngine(QObject):
         runner.resources_updated.connect(self.resources_updated)
         runner.status_changed.connect(self.profile_status_updated)
         runner.profile_blocked.connect(self.profile_blocked_alert)
+        self._follow_activity(runner)
 
         self._runners[profile_id] = runner
         runner._is_starting_up = True
@@ -3074,6 +3184,7 @@ class ExecutionEngine(QObject):
             runner.resources_updated.connect(self.resources_updated)
             runner.status_changed.connect(self.profile_status_updated)
             runner.profile_blocked.connect(self.profile_blocked_alert)
+            self._follow_activity(runner)
             self._runners[profile_id] = runner
             runner._is_starting_up = True
             runner.start()

@@ -908,6 +908,7 @@ class CityExpansionTask:
         self._spot_tried: Set[Tuple[str, str]] = set()
         self._menu_tapped = False
         self._forwards = 0
+        self._free_looks = 0                       # so lan nhin lai bang sau khi bam Mien phi
         self._bad_reads = 0
         self._formation_tries = 0
         self._no_plan = 0
@@ -1906,7 +1907,12 @@ class CityExpansionTask:
             self._goal_done = level == goal - 1
             self._goal_pressed |= self._goal_done
             self._expect = "PLAN"
+            self._free_looks = 4
             self._tap(view.free, "Mien phi (nang cap ngay)")
+            return
+        if not view.upgrade and self._free_looks:
+            self._free_looks -= 1                  # vua bam Mien phi: bang dang dong, nut da tat (farm 30/12, Longan)
+            self._wait(self.config.poll_s)
             return
         self._note_need(img)
         if view.upgrade:

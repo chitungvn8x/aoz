@@ -414,6 +414,29 @@ class PriorityScheduler:
             return None
         return min(items, key=lambda x: (x.due_timestamp, x.priority_index))
 
+    def queued_items(self, profile_id: str) -> List[ScheduledItem]:
+        with self._lock:
+            return [it for it in self._queue if it.profile_id == profile_id]
+
+    def run_order(self, items: List[ScheduledItem], now: Optional[float] = None) -> List[ScheduledItem]:
+        """*items* of one profile in the order pop_due_script will take them: what is due first (Run Now, then the
+        rest of the account in work, then account by account), then the rest by time. For the dashboard."""
+        now = time.time() if now is None else now
+        first_due: Dict[str, float] = {}
+        for it in items:
+            first_due[it.account_id] = min(it.due_timestamp, first_due.get(it.account_id, it.due_timestamp))
+
+        def rank(it):
+            active = it.account_id != self._active_accounts.get(it.profile_id)
+            order = self._account_order.get((it.profile_id, it.account_id), 0)
+            if it.due_timestamp > now:
+                return (3, it.due_timestamp, it.priority_index >= 0, active, order, it.priority_index, it.script_id)
+            if it.priority_index < 0:
+                return (0, it.priority_index, it.due_timestamp, 0, 0, 0, it.script_id)
+            return (1 + active, first_due[it.account_id], order, it.account_id, it.priority_index,
+                    it.due_timestamp, it.script_id)
+        return sorted(items, key=rank)
+
     def peek_next_account(self, profile_id: str, is_enabled=None) -> Optional[ScheduledItem]:
         """The item whose account pop_due_script will pick at the next due time (same rule for equal times).
 

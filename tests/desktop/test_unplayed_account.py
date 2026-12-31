@@ -65,6 +65,11 @@ def opening(farm, monkeypatch):  # noqa: F811
         return seen.result
 
     farm.runner._create_account = play
+    # The other account of the phone has a city: an opening on screen can only be the one of farm.one.
+    storage = farm.runner.profile_service.storage
+    other = storage.get_account(farm.two.id)
+    other.resource_snapshot = {"food": 1}
+    storage.save_account(other)
     monkeypatch.setattr(farm.runner.profile_service, "advance_account_creation",
                         lambda account_id, state: seen.states.append(state), raising=False)
     return seen

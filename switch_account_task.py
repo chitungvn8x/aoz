@@ -713,6 +713,8 @@ class SwitchAccountTask:
         logger.warning("Timed out waiting for landmark '%s' (%s)", landmark.name, desc)
         return None
 
+    landed_in_opening = False                # the login worked, but the character was never played
+
     def _verify_logged_in_state(self, timeout_s: float = DEFAULT_POST_LOGIN_VERIFY_TIMEOUT_S) -> bool:
         """Verify that game transitions to Main City / World Map after login, dismissing any popups."""
         deadline = time.time() + timeout_s
@@ -749,6 +751,7 @@ class SwitchAccountTask:
                 try:
                     from account_creation_task import opening_on_screen
                     if opening_on_screen(self.adapter, wait=self._sleep):
+                        self.landed_in_opening = True
                         logger.info("Login landed in the opening battles of a new character.")
                         return False
                 except Exception as e:

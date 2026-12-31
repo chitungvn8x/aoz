@@ -49,6 +49,7 @@ except ImportError:
 from aoz_desktop.core.models import Profile, FarmAccount, SavedScript, ScriptTaskItem
 from aoz_desktop.services.profile_service import ProfileService
 from aoz_desktop.services.script_service import ScriptService
+from aoz_desktop.runtime.scheduler import PriorityScheduler
 from aoz_desktop.core.task_registry import TaskRegistry
 import wifi_devices
 from aoz_desktop.services.device_discovery_service import DeviceDiscoveryService
@@ -195,6 +196,7 @@ TASK_TITLE_MAP: Dict[str, str] = {
     "read_email_task": "Đọc thư & Nhận quà",
     "read_email": "Đọc thư & Nhận quà",
     "switch_account": "Chuyển đổi tài khoản",
+    "account_creation": "Chơi phần mở đầu của tài khoản mới",
     "switch_account_task": "Chuyển đổi tài khoản",
     "main_city_scan": "Quét thành phố",
     "building_upgrade_task": "Nâng cấp công trình",
@@ -387,7 +389,7 @@ def _build_dashboard_data(
                 return float(item.get("due_timestamp", item.get("scheduled_timestamp", 0.0)))
             return 0.0
 
-        # Match PriorityScheduler.peek_next_script, including equal-time priority.
+        # By time for the queue list; what runs next comes from PriorityScheduler.run_order below.
         prof_queue.sort(key=lambda it: (
             get_due_ts(it),
             getattr(it, "priority_index", 0) if not isinstance(it, dict) else it.get("priority_index", 0),
@@ -407,15 +409,26 @@ def _build_dashboard_data(
                     is_auto = eff.get("auto_schedule_enabled", True)
                 except Exception:
                     is_auto = True
-            if is_auto:
+            # "Chạy ngay" runs once even where the schedule is off.
+            if is_auto or getattr(it, "source", None) == "MANUAL":
                 auto_sched_prof_queue.append(it)
+        if isinstance(getattr(engine, "scheduler", None), PriorityScheduler):
+            auto_sched_prof_queue = engine.scheduler.run_order(auto_sched_prof_queue, now_ts)
+        turn_of: Dict[str, int] = {}             # account -> 1 = runs next, 2 = after that...
+        for it in auto_sched_prof_queue:
+            turn_of.setdefault(getattr(it, "account_id", None) or (it.get("account_id") if isinstance(it, dict) else ""),
+                               len(turn_of) + 1)
 
         has_schedule = len(prof_queue) > 0
 
         runner = runners.get(p.id)
+        # Set for the whole turn: logging in and the opening of a new character come before the script itself.
+        run_account_id = getattr(runner, "_run_account_id", None)
+        run_account_id = run_account_id if isinstance(run_account_id, str) else None
         is_runner_active = False
         if runner:
             is_runner_active = bool(
+                run_account_id or
                 getattr(runner, "_is_executing_script", False) is True
                 or getattr(runner, "_is_starting_up", False) is True
             )
@@ -424,13 +437,15 @@ def _build_dashboard_data(
         current_script_name = "—"
         current_task_name = "—"
         active_account_name = "—"
-        runner_account_id = getattr(runner, "_current_account_id", None) if runner else None
+        runner_account_id = run_account_id or (getattr(runner, "_current_account_id", None) if runner else None)
 
         if is_runner_active or (p.status == "RUNNING" and not runner):
             bot_status = "RUNNING"
             running_devices += 1
             if runner:
                 r_script_id = getattr(runner, "_current_script_id", None) or getattr(runner, "current_script", None)
+                if run_account_id and not isinstance(r_script_id, str):
+                    r_script_id = getattr(runner, "_run_script_id", None)
                 if r_script_id and script_service:
                     s_obj = script_service.get_script(r_script_id)
                     current_script_name = s_obj.name if s_obj else r_script_id
@@ -450,6 +465,8 @@ def _build_dashboard_data(
                     current_task_name = f"{task_display} (Lỗi: {err_display})"
                 elif r_task_name:
                     current_task_name = r_task_name
+                elif run_account_id and not r_task_key and getattr(runner, "_is_executing_script", False) is not True:
+                    current_task_name = "Đang vào tài khoản"
                 elif r_task_key:
                     current_task_name = TASK_TITLE_MAP.get(r_task_key, r_task_key)
                 else:
@@ -691,6 +708,8 @@ def _build_dashboard_data(
             active_account_name = "—"
 
         accounts_data = []
+        aside = getattr(runner, "_set_aside", None)              # accounts the bot gave up on for now
+        aside = dict(aside) if isinstance(aside, dict) else {}
         for acc in accounts:
             total_farms += 1
             if acc.resource_snapshot:
@@ -734,6 +753,8 @@ def _build_dashboard_data(
                 "resources": extract_account_resources(acc.resource_snapshot),
                 "resource_snapshot": acc.resource_snapshot,
                 "next_run_at": acc_next_run,
+                "turn": turn_of.get(acc.id),
+                "aside": aside.get(acc.id),
             })
 
         target_eff = _resolve_for_account(target_acc)
@@ -897,6 +918,7 @@ def _build_dashboard_data(
             "account": v6_account_obj,
             "selected_account_id": target_acc.id if target_acc else None,
             "last_known_account_id": getattr(p, "last_known_account_id", None),
+            "running_account_id": active_account_id if v6_state == "running" else None,
             "active_account_id": active_account_id,
             "active_account_name": active_account_name,
             "current_script": current_script_name if current_script_name != "—" else display_script,
@@ -4008,6 +4030,8 @@ class DashboardBridge(QObject):
             engine.resources_updated.connect(lambda *_: self.dashboardUpdated.emit())
         if engine and hasattr(engine, "profile_status_updated"):
             engine.profile_status_updated.connect(lambda *_: self.dashboardUpdated.emit())
+        if engine and hasattr(engine, "activity_changed"):
+            engine.activity_changed.connect(lambda *_: self.dashboardUpdated.emit())
 
     @Slot(result=str)
     def getDashboardData(self) -> str:

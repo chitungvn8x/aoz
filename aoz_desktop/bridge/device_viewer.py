@@ -220,7 +220,7 @@ class DeviceViewer:
             runner = self._get_runner(session.profile.id)
             if runner is None or not runner.isRunning():
                 return None, False, False
-            busy = bool(getattr(runner, "_is_executing_script", False) or getattr(runner, "_is_starting_up", False))
+            busy = bool(getattr(runner, "_run_account_id", None) or getattr(runner, "_is_executing_script", False) or getattr(runner, "_is_starting_up", False))
             try:
                 frame = getattr(getattr(runner, "_device_adapter", None), "_last_raw_screenshot", None)
             except Exception:                     # adapter wrapper refuses while the bot is stopping
