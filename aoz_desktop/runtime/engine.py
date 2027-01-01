@@ -1996,6 +1996,13 @@ class ProfileRunner(QObject, RunFlow):
                 and not getattr(self._condition_skip(account_id, sid, t.task_key), "over", False)
                 for t in (script.tasks if script else []))
 
+        def chosen(task_key) -> Dict[str, Any]:
+            """The buildings ticked in the settings of that task; nothing when they were never set."""
+            from side_upgrade import wanted_groups
+            cfg = self.script_service.get_effective_task_config(
+                account_id=account_id, script_id=script_id, task_key=task_key, profile_id=profile.id) or {}
+            return {"filler_buildings": list(wanted_groups(cfg.get("filler_buildings")))}
+
         if now < float(progress.get("side_wait_until") or 0):
             return None
         need: Dict[str, int] = {}
@@ -2008,12 +2015,13 @@ class ProfileRunner(QObject, RunFlow):
             seen = item.get("telemetry") or {}
             if not seen.get("main_short"):
                 return None                          # panel not read for certain: nothing may be spent
-            lacking = True
+            lacking = item.get("task_key")
             for kind, amount in seen["main_need"].items():
                 need[kind] = max(need.get(kind, 0), amount)
             short += [kind for kind in seen["main_short"] if kind not in short]
         if lacking:
-            return {"need": need, "short": short}
+            picked = chosen(lacking)
+            return {"need": need, "short": short, **picked} if picked["filler_buildings"] else None
         if not self.profile_service.expansion_over(progress) or now < float(progress.get("hall_done_at") or 0) \
                 or not enabled(script_id, self.LIFECYCLE_TASKS):
             return None
@@ -2021,7 +2029,8 @@ class ProfileRunner(QObject, RunFlow):
             if self.script_service.is_script_assigned_enabled(profile.id, account_id, script.id) \
                     and enabled(script.id, ("building_upgrade_task",)) and not self._is_put_off(account_id, script.id):
                 return None                          # that script decides what is built
-        return {"need": {}, "short": []}
+        picked = chosen("city_expansion_task")
+        return {"need": {}, "short": [], **picked} if picked["filler_buildings"] else None
 
     def _run_filler_build(self, profile, account_id, script_id, priority_index, tasks, history_start) -> None:
         """Last step of a script: do not leave the build team idle (one building, see side_upgrade)."""
@@ -2341,6 +2350,7 @@ class ProfileRunner(QObject, RunFlow):
                 cfg_copy["save_frames"] = True
                 if filler is not None:
                     cfg_copy.update(side_only=filler, max_runtime_s=900.0)
+                    cfg_copy["filler_buildings"] = filler.get("filler_buildings", cfg_copy.get("filler_buildings"))
             if city_key == "building_upgrade_task":
                 cfg_copy["copy_floors"] = self.profile_service.city_progress(account_id).get("copy_floors")
             adapter_wrapper = UnifiedTaskAdapter(

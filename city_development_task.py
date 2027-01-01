@@ -386,6 +386,8 @@ class CityDevelopmentTask(CityExpansionTask):
 
     # -- tung man hinh --------------------------------------------------------
     def _on_unknown(self, img, text) -> None:
+        if self._left_wrong_page(img, text):
+            return
         skip = _peaks(img[:int(.45 * img.shape[0])], "icon_battle_skip", .75)
         if skip and self._target is not None and self._target.kind == TargetKind.CLEAR:
             self._tap(skip[0][:2], "Bo qua tran danh")
@@ -693,10 +695,10 @@ class CityDevelopmentTask(CityExpansionTask):
                 self._target = moved_target(t, old[0] - self._pos[0], old[1] - self._pos[1], h, w)
                 self._tries = 0
                 return True
-        menu = self._upgrade_menu(img)
+        menu = self._settled_menu(img)
         if menu:
             self._tries = 0
-            self._tap(menu, "Nang cap (menu cong trinh)")
+            self._tap_up(menu)
             return True
         if self._tries and building_menu_open(img):  # bam tiep se trung nut khac trong menu
             self._finish_target("cong trinh khong co nut nang cap")

@@ -153,9 +153,9 @@ def lacking(result="INSUFFICIENT_RESOURCES", need={"oil": 1460}, short=("oil",))
 
 
 def test_shortage_of_the_scripts_own_upgrade_allows_filler_work(env):
-    assert reason(env, [lacking()]) == {"need": {"oil": 1460}, "short": ["oil"]}
+    assert reason(env, [lacking()]) == {"need": {"oil": 1460}, "short": ["oil"], "filler_buildings": ["mines", "troops"]}
     both = reason(env, [lacking(), lacking("GOLD_CONFIRMATION_BLOCKED", {"oil": 900, "food": 5}, ("food",))])
-    assert both == {"need": {"oil": 1460, "food": 5}, "short": ["oil", "food"]}
+    assert both == {"need": {"oil": 1460, "food": 5}, "short": ["oil", "food"], "filler_buildings": ["mines", "troops"]}
     assert reason(env, [lacking("QUEUE_BUSY")]) is None and reason(env) is None
     assert reason(env, [lacking(), lacking(need={}, short=())]) is None           # bang khong doc ro: khong duoc tieu gi
 
@@ -166,10 +166,10 @@ def test_finished_expansion_keeps_building_only_without_another_building_script(
     expanded(env, wake=clock.now + HOUR)
     assert reason(env) is None                                       # Chu thanh Lv.13 con dang xay
     clock.now += 2 * HOUR
-    assert reason(env) == {"need": {}, "short": []}
+    assert reason(env) == {"need": {}, "short": [], "filler_buildings": ["mines", "troops"]}
     other = env[2].create_script("Farm hang ngay")
     env[2].append_task_to_script(other.id, BUILD)
-    assert reason(env) == {"need": {}, "short": []}                      # chua gan cho tai khoan nay
+    assert reason(env) == {"need": {}, "short": [], "filler_buildings": ["mines", "troops"]}     # chua gan cho tai khoan nay
     env[1].set_profile_script_toggle(env[3].id, other.id, True, 1)
     assert reason(env) is None
 
@@ -218,7 +218,7 @@ def test_filler_runs_through_the_real_engine_although_the_expansion_is_over(env,
         env[2].append_task_to_script(sid, BUILD)
     runner = runner_for(env)
     runner._device_adapter = Phone(picture("city_expansion/city.jpg"))
-    runner._filler_now = {"need": {"oil": 9}, "short": ["oil"]}
+    runner._filler_now = {"need": {"oil": 9}, "short": ["oil"], "filler_buildings": ["mines", "troops"]}
 
     def job(*a, memory=None, **k):
         asked.append((a[4], a[5]))

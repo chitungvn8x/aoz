@@ -640,7 +640,7 @@ class RevivalPlanTask(TechResearchSteps, CityExpansionTask):
         self._waits = 0
         self._city_steps += 1
         if ring is None:
-            menu = self._upgrade_menu(img) if "thangcap" in self._quest.label else None
+            menu = self._settled_menu(img) if "thangcap" in self._quest.label else None
             ring = menu or (w // 2, round(.475 * h))
         self._tap(ring, "Theo vong sang huong dan")
         return True

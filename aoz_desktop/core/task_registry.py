@@ -826,12 +826,28 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
         "fleet_count",
         "use_preset",
     ],
-    "building_upgrade_task": ["target_building", "use_resources", "main_hall_max_level", "workshop_max_level", "camp_max_level"],
-    "building_upgrade": ["target_building", "use_resources", "main_hall_max_level", "workshop_max_level", "camp_max_level"],
-    "city_expansion_task": [],
+    "building_upgrade_task": ["target_building", "use_resources", "main_hall_max_level", "workshop_max_level", "camp_max_level",
+                              "filler_buildings"],
+    "building_upgrade": ["target_building", "use_resources", "main_hall_max_level", "workshop_max_level", "camp_max_level",
+                         "filler_buildings"],
+    "city_expansion_task": ["filler_buildings"],
     "city_development_task": ["harvest_bubbles"],
     "revival_plan_task": [],
     "seven_day_plan_task": [],
+}
+
+
+# What the idle build team may upgrade while the main upgrade waits for resources (side_upgrade.GROUPS, same order).
+FILLER_BUILDINGS: Dict[str, Any] = {
+    "widget": "checklist",
+    "title": "Thiếu tài nguyên thì nâng thay",
+    "type": "array",
+    "default": ["mines", "troops"],
+    "enum": ["mines", "troops", "garage", "houses"],
+    "enum_titles": {"mines": "Mỏ tài nguyên", "troops": "Doanh trại / Xưởng cơ giới", "garage": "Xưởng xe",
+                    "houses": "Khu dân cư"},
+    "description": "Ưu tiên từ mỏ tài nguyên đến khu dân cư, nâng bản cấp thấp nhất, xây tối đa 2 giờ, chừa đủ tài nguyên "
+                   "cho công trình chính. Bỏ hết thì đội xây chờ.",
 }
 
 
@@ -1723,7 +1739,9 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "description": "Mức độ chi tiết khi quét thông tin thành phố (BASIC, FULL)",
         }
     },
+    "city_expansion_task": {"filler_buildings": dict(FILLER_BUILDINGS)},
     "building_upgrade_task": {
+        "filler_buildings": dict(FILLER_BUILDINGS),
         "target_building": {
             "type": "string",
             "title": "Công trình mục tiêu",

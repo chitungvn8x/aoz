@@ -119,6 +119,7 @@ class Game:
 
     def drag(self, direction, start, end, w, h):
         assert self.now == "hall"
+        assert np.abs(np.subtract(end, start)).max() >= 100, "the game takes a short drag for a tap"
         self.did.append(direction)
         self.left -= np.subtract(end, start)
         if np.abs(self.left).max() < 20:
@@ -130,7 +131,7 @@ def test_young_city_is_brought_back_to_the_main_hall():
     task = make_task()
     game = Game(task)
     assert task.reset_to_main_zone() is True
-    assert game.did == ["toggle", "toggle", "label", "LEFT", "UP"] and game.now == "home"
+    assert game.did == ["toggle", "toggle", "label", "LEFT", "RIGHT", "UP", "DOWN"] and game.now == "home"
     assert task._last_screen is game.pictures["home"]
 
 
@@ -143,6 +144,26 @@ def test_reset_gives_up_when_the_hall_cannot_be_reached(monkeypatch):
     game = Game(task, label_works=False)
     assert task.reset_to_main_zone() is False
     assert task._result == BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED and game.did.count("label") <= 6
+
+
+@pytest.mark.parametrize("dx, dy", [(-22, -37), (22, 37), (-22, -8), (-150, 60), (5, 240)])
+def test_hall_is_moved_exactly_and_never_with_a_short_drag(monkeypatch, dx, dy):
+    """Farm 2027-01-01: 22 px drags on the hall were taps; they opened "Thong tin thanh pho" 217 times."""
+    task, screen = make_task(), np.zeros((822, 400, 3), np.uint8)
+    home = task._home_spot(screen)
+    monkeypatch.setattr(task, "_hall_spot", lambda img: (home[0] - dx, home[1] - dy))
+    moved = np.zeros(2, int)
+
+    def drag(direction, start, end, w, h):
+        d = np.subtract(end, start)
+        assert np.abs(d).max() >= 100 and min(start + end) > 40 and max(start[0], end[0]) < 360
+        assert direction == (("RIGHT" if d[0] > 0 else "LEFT") if d[0] else ("DOWN" if d[1] > 0 else "UP"))
+        moved[:] += d
+        return True
+
+    monkeypatch.setattr(task.navigator, "_swipe_with_icon_dodge", drag)
+    assert task._bring_hall_home(screen)
+    assert tuple(moved) == tuple(d if abs(d) >= 15 else 0 for d in (dx, dy))
 
 
 # -- 3. mines near the bottom of the screen --------------------------------------------------------------------------

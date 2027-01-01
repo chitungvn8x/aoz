@@ -1,6 +1,7 @@
 """side_upgrade.py - Viec phu cho doi xay khi cong trinh chinh (thuong la Chu thanh) thieu tai nguyen.
 
-Thu tu: cac mo (tu Lv.5 tro len, toi khi game doi nang Chu thanh) -> Doanh trai, Xuong co gioi (toi Lv.10).
+Nhom nao duoc nang la do nguoi dung chon (filler_buildings), theo thu tu: cac mo (tu Lv.5 tro len, toi khi game doi nang
+Chu thanh) -> Doanh trai, Xuong co gioi (toi Lv.10) -> Xuong xe -> Khu dan cu.
 Trong mot loai luon nang ban cap THAP nhat; moi lan chay chi mot cong trinh; khong dung ruong, tang toc hay vang.
 Dieu kien nguoi dung duyet 2026-12-26:
   * loai tai nguyen cong trinh chinh dang DU  -> tru xong van phai du cho cong trinh chinh;
@@ -128,6 +129,9 @@ def read_rows(img: np.ndarray) -> List[Row]:
 MINES = {"building_farm": "food", "building_oil_refinery": "oil", "building_steel_mill": "iron", "building_mineral_mine": "rare"}
 MILITARY = ("building_camp", "building_workshop")
 MILITARY_TARGET = 10                 # len Lv.10 la mo linh cap 4
+# Nhom cong trinh nguoi dung chon trong cai dat (filler_buildings), theo thu tu uu tien.
+GROUPS = {"mines": tuple(MINES), "troops": MILITARY, "garage": ("building_garage",), "houses": ("building_house",)}
+DEFAULT_GROUPS = ("mines", "troops")
 MINE_FLOOR = 5                       # mo da duoc nang mien phi toi Lv.5: khong the con ban nao thap hon
 MAX_BUILD_S = 2 * 3600
 MISSING_SHARE = .10
@@ -218,9 +222,17 @@ def title_is(title: str, kind: str) -> bool:
     return like[kind] >= .62 and like[kind] - max(v for k, v in like.items() if k != kind) >= .12
 
 
-def kinds_for(short: List[str]) -> List[str]:
-    """Mo ra loai dang thieu truoc, roi cac mo khac, roi trai linh va xuong co gioi."""
-    return sorted(MINES, key=lambda k: MINES[k] not in short) + list(MILITARY)
+def wanted_groups(value: Any) -> Tuple[str, ...]:
+    """Cac nhom duoc chon, theo thu tu uu tien. None (chua tung cai dat) = mac dinh; danh sach rong = khong nang thay gi."""
+    if not isinstance(value, (list, tuple)):
+        return DEFAULT_GROUPS
+    return tuple(g for g in GROUPS if g in value)
+
+
+def kinds_for(short: List[str], groups: Any = DEFAULT_GROUPS) -> List[str]:
+    """Mo ra loai dang thieu truoc, roi cac mo khac, trai linh va xuong co gioi, Xuong xe, Khu dan cu."""
+    kinds = [kind for group in GROUPS if group in groups for kind in GROUPS[group]]
+    return sorted(kinds, key=lambda k: MINES.get(k) not in short)
 
 
 @dataclass
@@ -324,7 +336,7 @@ def _task_class():
 def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sleep_fn: Callable[[float], None],
                  need: Dict[str, int], short: List[str], note: Callable[[str], None],
                  budget_s: float = BUDGET_S, stopped: Callable[[], None] = lambda: None,
-                 memory: Optional[Dict[str, Dict[str, float]]] = None) -> SideResult:
+                 memory: Optional[Dict[str, Dict[str, float]]] = None, groups: Any = DEFAULT_GROUPS) -> SideResult:
     """Tim va nang MOT cong trinh phu. ``stopped`` duoc goi giua cac buoc, nem loi khi nguoi dung bam dung.
 
     ``memory`` (rieng tung tai khoan, ham nay tu cap nhat) de lan sau khoi mo lai tung nha:
@@ -345,12 +357,13 @@ def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sl
         config.max_scan_passes = 0                       # tai khoan chua co loai do thi thoi, khong keo ban do di tim
         task = SideTask(adapter, config, entry_recovery=recovery, sleep_fn=sleep_fn)
         task.need, task.pick, task.deadline, task.note = need, pick, deadline, note
-        task.floor = max(MINE_FLOOR, int(floors.get(kind) or 0))
+        lowest = 1 if kind in GROUPS["garage"] + GROUPS["houses"] else MINE_FLOOR      # hai loai nay khong duoc nang mien phi
+        task.floor = max(lowest, int(floors.get(kind) or 0))
         result = task.prepare().run()
         stopped()
         return task, result
 
-    for kind in kinds_for(short):
+    for kind in kinds_for(short, groups):
         if time.time() > deadline:
             return SideResult()
         if time.time() < float(skip.get(kind) or 0):

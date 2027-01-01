@@ -2828,6 +2828,11 @@ class BuildingUpgradeTask:
         h, w = screen.shape[:2]
         return (x, y) if -.25 * w < x < 1.25 * w and 0 < y < h else None
 
+    # The game takes a drag of ~22 px for a tap. On the hall it opened the ring, and the next one hit "Thong tin
+    # thanh pho" (farm 2027-01-01: 217 times in a day, the hall never moved sideways). So a short way is made of
+    # two long drags: too far, then back.
+    SHORT_DRAG = 100
+
     def _bring_hall_home(self, screen: np.ndarray) -> bool:
         """One step towards MAIN_ZONE. A young city opens on the next locked plot instead of the Main Hall:
         its line "Cap chu thanh dat Lv.X" takes the camera to the hall, a drag does the rest."""
@@ -2848,10 +2853,19 @@ class BuildingUpgradeTask:
         dx, dy = (int(max(-240, min(240, home[i] - spot[i]))) for i in (0, 1))
         logger.info("[ZONE00_RESET] Main Hall at (%d, %d), dragging it by (%d, %d)", *spot, dx, dy)
         cx, cy = w // 2, h // 2
-        if abs(dx) >= 15:
-            self.navigator._swipe_with_icon_dodge("RIGHT" if dx > 0 else "LEFT", (cx - dx // 2, cy), (cx + dx - dx // 2, cy), w, h)
-        if abs(dy) >= 15:
-            self.navigator._swipe_with_icon_dodge("DOWN" if dy > 0 else "UP", (cx, cy - dy // 2), (cx, cy + dy - dy // 2), w, h)
+        for name, by in (("RIGHT" if dx > 0 else "LEFT", dx), ("DOWN" if dy > 0 else "UP", dy)):
+            if abs(by) < 15:
+                continue
+            legs = [(name, by)]
+            if abs(by) < self.SHORT_DRAG:
+                extra = self.SHORT_DRAG if by > 0 else -self.SHORT_DRAG
+                legs = [(name, by + extra), ({"RIGHT": "LEFT", "LEFT": "RIGHT", "DOWN": "UP", "UP": "DOWN"}[name], -extra)]
+            for way, d in legs:
+                start, end = (cx - d // 2, cy), (cx + d - d // 2, cy)
+                if name in ("UP", "DOWN"):
+                    start, end = (cx, cy - d // 2), (cx, cy + d - d // 2)
+                if not self.navigator._swipe_with_icon_dodge(way, start, end, w, h):
+                    break
         return True
 
     def check_and_send_alliance_help(
@@ -3879,6 +3893,36 @@ class BuildingUpgradeTask:
         BuildingType.STEEL_MILL.value, BuildingType.MINERAL_MINE.value, BuildingType.EMBASSY.value,
     })
 
+    def _settled_up(self, before, now, cand=None) -> Tuple[float, float]:
+        """Where UP stands once the ring of buttons stopped spreading: the same place on two frames in a row.
+
+        UP moves with the number of buttons; a tap aimed while the ring still spreads can land on its neighbour.
+        """
+        if not self._phone_checks:
+            return now[0], now[1]
+        for _ in range(4):
+            if before is not None and abs(before[0] - now[0]) <= .01 and abs(before[1] - now[1]) <= .005:
+                break
+            self.sleep_fn(.3)
+            shot = self._capture_screen()
+            again = self._match_up_menu(shot, cand=cand) if shot is not None else None
+            if again is None:
+                break
+            before, now = now, again
+        return now[0], now[1]
+
+    @staticmethod
+    def _is_info_page(screen) -> bool:
+        from screen_text import read_text
+        if screen is None or screen.size == 0:
+            return False
+        text = read_text(screen, (.2, 0, .8, .10), 3)
+        return any(text.find(title, (.2, 0, .8, .10), .8) for title in ("thong tin", "chi tiet"))
+
+    def _save_debug(self, screen, tag: str) -> None:
+        from aoz_desktop.core.debug_frames import save_debug_frame
+        save_debug_frame(screen, "", "building_upgrade_task", tag)
+
     def _evaluate_candidate(
         self,
         cand: CandidateBuilding,
@@ -3976,7 +4020,7 @@ class BuildingUpgradeTask:
         if screen_action is not None:
             up_match_act = self._match_up_menu(screen_action, cand=cand)
             if up_match_act is not None:
-                up_nx, up_ny = up_match_act[0], up_match_act[1]
+                up_nx, up_ny = self._settled_up((up_nx, up_ny), up_match_act, cand=cand)
         self._click_norm(up_nx, up_ny)
         self.sleep_fn(1.0)
 
@@ -3985,6 +4029,14 @@ class BuildingUpgradeTask:
         screen_panel = self._capture_screen()
         panel_ref = self.store.get_ref_box("building_upgrade_panel")
         panel_match = self._match_landmark(screen_panel, "building_upgrade_panel", roi_norm=panel_ref) or self._match_landmark(screen_panel, "building_upgrade_panel")
+        if panel_match is None and self._phone_checks and not getattr(cand, "info_page_seen", False) \
+                and self._is_info_page(screen_panel):
+            cand.info_page_seen = True                  # once per building
+            self._report_progress("CITY_SCANNING", "The tap on UP opened an information page. Closing it and trying again.")
+            self._save_debug(screen_panel, "up_opened_info")
+            self._close_to_city()
+            self._capture_screen()
+            return self._evaluate_candidate(cand, zone_id=zone_id, cancel_token=cancel_token)
         if panel_match is None:
             cand.rejection_reason = CandidateRejectionReason.PANEL_OPEN_FAILED.value
             self._press_esc()
@@ -4552,6 +4604,7 @@ class BuildingUpgradeTask:
             return fail("Dependency radial UP menu not confirmed after two attempts")
         if self._check_cancellation(cancel_token):
             return BuildingUpgradeResult.CANCELLED
+        up = (*self._settled_up(None, up), *up[2:])
         self._dependency_navigation["up"] = up
         if not self._click_norm(up[0], up[1]):
             return fail("Dependency radial UP click failed")

@@ -685,6 +685,7 @@ def test_filler_build_ignores_a_second_template_that_still_waits(farm):
     account.city_progress = {"expansion_done": True, "last_plot": True, "hall_done_at": 0.0}
     farm.storage.save_account(account)
     tasks = farm.scripts.get_script(EARLY).tasks
-    assert farm.runner._filler_reason(farm.profile, farm.a.id, EARLY, tasks, []) == {"need": {}, "short": []}
+    assert farm.runner._filler_reason(farm.profile, farm.a.id, EARLY, tasks, []) == {
+        "need": {}, "short": [], "filler_buildings": ["mines", "troops"]}
     farm.level(13)
     assert farm.runner._filler_reason(farm.profile, farm.a.id, EARLY, tasks, []) is None
