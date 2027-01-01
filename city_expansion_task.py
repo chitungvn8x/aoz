@@ -67,6 +67,7 @@ class Screen(str, Enum):
     FEATURE = "FEATURE"      # "Da mo tinh nang moi", nut Tiep tuc
     BANNER = "BANNER"        # quang cao su kien toan man hinh (nen video), nut "Tim hieu"; ESC la dong
     PROTECTION = "PROTECTION"  # "Thanh pho thang toi Lv.9 se mat di bao ve"
+    DRAWER = "DRAWER"        # ngan "Chieu mo binh si" ben trai con mo, che nut Doi ngu xay dung
     ISLAND = "ISLAND"        # "Hai dao cua toi": huong dan bat buoc, ESC khong thoat duoc
     UNKNOWN = "UNKNOWN"
 
@@ -256,6 +257,9 @@ def classify(img: np.ndarray, text: ScreenText) -> Screen:
     f = text.find
     if f("thoat game ngay bay gio chu", (0, .25, 1, .75), .7):
         return Screen.EXIT_GAME
+    if sum(f(phrase, (0, y, .55, y + .14), .7) is not None for phrase, y in
+           (("chieu mo binh si", .13), ("quan ly noi chinh", .38), ("doi ngu hanh quan", .62))) >= 2:
+        return Screen.DRAWER
     if f("ngai se su dung vang de mua", (0, .25, 1, .65), .82):
         return Screen.GOLD_BUY
     if f("lap tuc hoan thanh", (.1, .25, .9, .45), .78) and f("ngai muon dung mot it vang de", (0, .35, 1, .60), .8):
@@ -1138,7 +1142,7 @@ class CityExpansionTask:
             Screen.OFFER: self._on_offer, Screen.CONQUER: self._on_conquer,
             Screen.BANNER: lambda i, t: self._close_banner(i),
             Screen.PROTECTION: self._on_protection, Screen.FEATURE: self._on_feature,
-            Screen.ISLAND: self._on_island,
+            Screen.ISLAND: self._on_island, Screen.DRAWER: self._on_drawer,
         }
 
     def _signature(self, screen: Screen) -> Tuple:
@@ -1219,6 +1223,16 @@ class CityExpansionTask:
             self._esc("popup la, dung yen qua lau")
             return
         self._wait(self.config.poll_s)
+
+    def _on_drawer(self, img, text) -> None:
+        """Ngan ben trai: bam hon dao goc duoi trai thi thu vao (ESC lai mo hop thoai thoat game). Ngan da thu ma bam
+        thi ra ban do, nen chup lai mot lan cho chac."""
+        self._wait(.6)
+        again = self._next_frame()
+        if again is None or getattr(again, "size", 0) == 0 or self._recognise(again)[1] != Screen.DRAWER:
+            return
+        self._tap((.10 * text.width, .955 * text.height), "Hon dao (thu ngan Chieu mo binh si)")
+        self._wait(1.8)
 
     def _on_island(self, img, text) -> None:
         """Hai dao cua toi: lam theo huong dan (xem trang suc) neu dang bi khoa, roi bam mui ten ve thanh pho."""

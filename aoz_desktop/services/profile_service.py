@@ -15,6 +15,7 @@ class ProfileService:
     def __init__(self, storage: EncryptedLocalStorage):
         self.storage = storage
         self._level_doubts: Dict[str, Dict[str, Any]] = {}   # account -> odd city level waiting to be seen again
+        self._place_doubts: Dict[tuple, Any] = {}            # (account, what) -> new coordinates or alliance, same rule
         self._stages = None
 
     def list_profiles(self) -> List[Profile]:
@@ -296,6 +297,11 @@ class ProfileService:
         if username is not None and self._login_key(username) != self._login_key(acc.username):
             self._refuse_used_login(username, account_id)
             acc.city_level, acc.city_level_at = None, 0.0        # another login is another city
+            if (coord_x, coord_y) in ((None, None), (acc.coord_x or "", acc.coord_y or "")):
+                coord_x = coord_y = ""
+            acc.alliance, acc.alliance_at = None, 0.0
+            self._place_doubts.pop((account_id, "coords"), None)
+            self._place_doubts.pop((account_id, "alliance"), None)
             acc.troop_check = None
             acc.city_stage = acc.city_progress = None
             self._level_doubts.pop(account_id, None)
@@ -313,6 +319,9 @@ class ProfileService:
             acc.encrypted_password = self.storage.encrypt_password(new_password_plain)
         if server is not None:
             acc.server = server.strip() if isinstance(server, str) else server
+        typed = [new.strip() for new in (coord_x, coord_y) if isinstance(new, str)]
+        if any(new != (old or "") for new, old in zip(typed, (acc.coord_x, acc.coord_y))):
+            acc.coords_at = 0.0
         if coord_x is not None:
             acc.coord_x = coord_x.strip() if isinstance(coord_x, str) else coord_x
         if coord_y is not None:
@@ -369,6 +378,44 @@ class ProfileService:
         acc.city_level, acc.city_level_at = level, now
         self.storage.save_account(acc)
         return True
+
+    def record_city_place(self, account_id: str, coords: Optional[tuple] = None, alliance: Optional[str] = None,
+                          now: Optional[float] = None) -> bool:
+        """Save where the city stands and its alliance, read in game. True when the saved value is this one now.
+
+        The first reading is taken at once. A reading that differs from the saved value (typed in by the user or
+        read before) replaces it when the next reading says the same.
+        """
+        from own_city import same_alliance
+        acc = self.storage.get_account(account_id)
+        if not acc:
+            return False
+        now = time.time() if now is None else now
+
+        def accepted(what, new, old, same) -> bool:
+            key = (account_id, what)
+            if old is None or same or self._place_doubts.get(key) == new:
+                self._place_doubts.pop(key, None)
+                return True
+            self._place_doubts[key] = new
+            return False
+
+        done = True
+        if coords is not None:
+            new = (str(coords[0]), str(coords[1]))
+            old = (acc.coord_x, acc.coord_y) if acc.coord_x and acc.coord_y else None
+            if accepted("coords", new, old, new == old):
+                (acc.coord_x, acc.coord_y), acc.coords_at = new, now
+            else:
+                done = False
+        if alliance is not None:
+            same = acc.alliance is not None and same_alliance(alliance, acc.alliance)
+            if accepted("alliance", alliance, acc.alliance, same):
+                acc.alliance, acc.alliance_at = acc.alliance if same else alliance, now
+            else:
+                done = False
+        self.storage.save_account(acc)
+        return done
 
     # -- two script templates, one for the first levels and one for later (services/stages.py) ----------------
 

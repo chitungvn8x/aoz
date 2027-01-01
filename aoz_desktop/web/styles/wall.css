@@ -235,19 +235,21 @@ span.wpick { cursor: default; box-shadow: none; }
 .wpa.on { background: var(--w-accbg); color: var(--w-acct); }
 .wpa .wmut { flex: 0 1 auto; }
 .wtall { max-height: min(430px, 60vh) !important; }
-.wfarm { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 40px 96px repeat(4, minmax(0, 1fr)) 142px 112px; gap: 10px; }
+.wfarm { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 40px 74px 96px repeat(4, minmax(0, 1fr)) 142px 112px; gap: 10px; }
 .wfarm .wn { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .wfarm .wn.by { color: var(--w-acct); font-weight: 800; }
 .wfarm .btn { padding: 0 6px; }
 .wfh { padding: 0 9px 7px; border-bottom: 1px solid var(--w-line); margin: 0 6px 4px 0; align-items: center; }
 .wfh button { display: flex; align-items: center; gap: 4px; --z: 17px; border: 0; background: none; padding: 4px 0; color: var(--w-mute); font: 620 12px var(--font-sans); white-space: nowrap; cursor: pointer; min-width: 0; }
-.wfh button:nth-child(n+5):nth-child(-n+8) { justify-content: flex-end; }
+.wfh button:nth-child(n+6):nth-child(-n+9) { justify-content: flex-end; }
 .wfh button:hover, .wfh button.by { color: var(--w-acct); }
 .wfh i { font-style: normal; font-size: 9px; }
 .wxy { display: inline-flex; align-items: center; gap: 5px; justify-self: start; max-width: 100%; border: 0; background: none; padding: 0; color: var(--w-sub); font: 620 12.5px var(--font-sans); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
 .wxy .wic { font-size: 13px; color: var(--w-acct); }
 .wxy.none { color: var(--w-mute); font-weight: 500; } .wxy.none .wic { color: inherit; }
 .wxy:hover { color: var(--w-acct); text-decoration: underline; }
+.wally { flex: none; justify-self: start; padding: 0 6px; border: 1px solid var(--w-line2); border-radius: 6px; color: var(--w-text); font: 700 11.5px/18px var(--font-sans); white-space: nowrap; }
+.wally.none { border: 0; padding: 0; color: var(--w-mute); font-weight: 500; }
 .wxyf { display: grid; gap: 9px; padding: 4px; }
 .wxyf label { display: flex; align-items: center; gap: 6px; font-weight: 650; }
 .wxyf input { width: 62px; height: 30px; padding: 0 8px; border: 1px solid var(--w-line2); border-radius: 8px; background: var(--w-fld); color: var(--w-text); font: 600 13px var(--font-sans); }

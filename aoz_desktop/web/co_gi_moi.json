@@ -2,6 +2,10 @@
   {
     "date": "01/01/2027",
     "items": [
+      "Ô lưới hiện tên tác vụ đang chạy thay cho số bước.",
+      "Bot tự đọc tọa độ và liên minh của từng thành phố trong game rồi hiện lên thẻ và bảng thành phố, không cần nhập tay.",
+      "Lễ vật liên minh: nhận ra tòa nhà liên minh cả khi thành phố đang phóng to.",
+      "Ngăn Chiêu mộ binh sĩ còn mở thì bot tự thu lại, không còn bấm hụt nút Đội ngũ xây dựng.",
       "Hai mẫu kịch bản mới: Mẫu đầu (cấp 1 đến 12) và Mẫu sau (từ cấp 13). Gán cả hai cho một tài khoản, bot tự chọn theo cấp thành phố.",
       "Mỗi tác vụ có điều kiện chạy riêng: từ cấp, đến cấp, số lượt mỗi ngày, cách nhau mấy giờ, hỏng 3 lần thì nghỉ mấy giờ.",
       "Đánh quái: bật Tự nâng cấp quái để bot tự chọn cấp mà mọi xe đều thắng.",

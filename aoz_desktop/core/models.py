@@ -171,6 +171,9 @@ class FarmAccount(SerializableBaseModel):
     server: Optional[str] = Field(default=None, description="Game server identifier (e.g. 'S-102')")
     coord_x: Optional[str] = Field(default=None, description="World map coordinate X (e.g. '328')")
     coord_y: Optional[str] = Field(default=None, description="World map coordinate Y (e.g. '741')")
+    coords_at: float = Field(default=0.0, description="Unix time the bot last read these coordinates in game; 0 = typed in by the user")
+    alliance: Optional[str] = Field(default=None, description="Alliance tag read on the player page, '' = in no alliance, None = not read yet")
+    alliance_at: float = Field(default=0.0, description="Unix time of the last reading of alliance")
     assigned_script_id: Optional[str] = Field(default=None, description="Optional account-specific script override ID")
     creation_state: Literal["", "PENDING", "OPENING", "CREATED"] = Field(
         default="",

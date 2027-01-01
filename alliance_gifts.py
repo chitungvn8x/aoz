@@ -29,6 +29,7 @@ NAMES = {TASKS: "nhiệm vụ liên minh", GIFTS: "lễ vật liên minh", RANKS
 MAX_EMPTY = 3                    # hai phan lien minh ma chua co gi thi xem lai toi da may lan moi ngay...
 EMPTY_AGAIN_S = 4 * 3600         # ...va cach nhau bao lau (ruong nhiem vu mo dan trong ngay)
 MAX_GIFT_TAPS = 40
+ZOOMS, ZOOMED_SCORE = (1.08, 1.16, 1.25, 1.34), .68
 BUBBLE_DX, BUBBLE_DY = 0, -31    # tam bong bong so voi tam mau toa nha
 STATION_DX, STATION_DY = -26, -83                    # tam hop qua so voi tam mau tram thong ke
 BACK_ARROW = (25, 17)
@@ -111,35 +112,53 @@ def classify(text: ScreenText) -> Page:
 _TEMPLATES: Dict[str, np.ndarray] = {}
 
 
-def _best(area: np.ndarray, name: str) -> Tuple[float, Point]:
-    """(diem khop, tam) cua mau trong vung."""
+def _best(area: np.ndarray, name: str, zoom: float = 1.0) -> Tuple[float, Point]:
+    """(diem khop, tam) cua mau trong vung; zoom: thanh pho dang duoc phong to bao nhieu lan."""
     if name not in _TEMPLATES:
         tpl = cv2.imread(os.path.join(_HERE, "patterns", "AllianceGifts", name + ".png"))
         if tpl is None:
             raise FileNotFoundError(f"patterns/AllianceGifts/{name}.png")
         _TEMPLATES[name] = tpl
     tpl = _TEMPLATES[name]
+    if zoom != 1.0:
+        tpl = cv2.resize(tpl, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_LINEAR)
     if area.shape[0] < tpl.shape[0] or area.shape[1] < tpl.shape[1]:
         return 0.0, (0, 0)
     _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(area, tpl, cv2.TM_CCOEFF_NORMED))
     return float(score), (x + tpl.shape[1] // 2, y + tpl.shape[0] // 2)
 
 
-def find_building(img: np.ndarray, threshold: float = .62) -> Optional[Point]:
-    """Toa nha lien minh; hinh khong doi theo cap thanh pho."""
+def locate_building(img: np.ndarray, threshold: float = .62) -> Tuple[Optional[Point], float]:
+    """(toa nha lien minh, muc phong to); hinh khong doi theo cap thanh pho.
+
+    Camera khong phai luc nao cung o muc phong chuan: Mulberry 1/1/2027 lon hon 1,25 lan nen mau co goc chi khop .51.
+    Do tren 578 anh: co khac thi toa nha that >= .70, thu khac <= .65.
+    """
     top, bottom = int(.25 * img.shape[0]), int(.80 * img.shape[0])
     score, (x, y) = _best(img[top:bottom], "building")
-    return (x, y + top) if score >= threshold else None
+    if score >= .8:
+        return (x, y + top), 1.0
+    zoomed, (zx, zy), zoom = max((*_best(img[top:bottom], "building", z), z) for z in ZOOMS)
+    if zoomed >= ZOOMED_SCORE and zoomed > score:
+        return (zx, zy + top), zoom
+    return ((x, y + top), 1.0) if score >= threshold else (None, 1.0)
 
 
-def find_bubble(img: np.ndarray, building: Point) -> Tuple[Optional[str], Optional[Point]]:
+def find_building(img: np.ndarray) -> Optional[Point]:
+    return locate_building(img)[0]
+
+
+def find_bubble(img: np.ndarray, building: Point, zoom: float = 1.0) -> Tuple[Optional[str], Optional[Point]]:
     """(TASKS | GIFTS, tam) cua bong bong ngay tren toa nha. Hop qua do cua toa nha phia sau giong het nhung cao hon ~75 px."""
-    x, y = building[0] + BUBBLE_DX, building[1] + BUBBLE_DY
-    x0, y0 = max(0, x - 24), max(0, y - 24)
-    area = img[y0:y + 25, x0:x + 25]
-    found = [(*_best(area, name), part) for name, part in (("bubble_tasks", TASKS), ("bubble_gifts", GIFTS))]
+    x, y = round(building[0] + BUBBLE_DX * zoom), round(building[1] + BUBBLE_DY * zoom)
+    half = round(24 * zoom)
+    x0, y0 = max(0, x - half), max(0, y - half)
+    area = img[y0:y + half + 1, x0:x + half + 1]
+    found = [(*_best(area, name, size), part) for name, part in (("bubble_tasks", TASKS), ("bubble_gifts", GIFTS))
+             for size in sorted({1.0, (1 + zoom) / 2, zoom})]
     score, (cx, cy), part = max(found)
-    return (part, (x0 + cx, y0 + cy)) if score >= .7 else (None, None)
+    # bong bong chi nhay len xuong: lech ngang la hop qua cua toa nha ben canh
+    return (part, (x0 + cx, y0 + cy)) if score >= .7 and abs(x0 + cx - x) <= 10 else (None, None)
 
 
 def find_station(img: np.ndarray, threshold: float = .55) -> Optional[Point]:
@@ -341,7 +360,7 @@ class AllianceGifts(DailyJob):
             if page != Page.HOME:
                 self._home()
                 continue
-            building = find_building(img)
+            building, zoom = locate_building(img)
             if building is None:
                 missing += 1
                 if missing >= 4:
@@ -353,7 +372,7 @@ class AllianceGifts(DailyJob):
                     return
                 self._wait(1.0)
                 continue
-            part, spot = find_bubble(img, building)
+            part, spot = find_bubble(img, building, zoom)
             if part is None or part in self.parts:       # bong bong nhay len xuong va doi hinh: nhin ba lan
                 quiet += 1
                 if quiet >= 3:

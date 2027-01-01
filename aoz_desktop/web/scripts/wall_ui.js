@@ -327,9 +327,7 @@
         return /^\d+:/.test(value) ? `dậy sau ${value}` : value.toLowerCase();
       }
       if (group === 'running') {
-        if (p.state === 'stopping') return 'đang dừng';
-        const step = /\d+\s*\/\s*\d+/.exec(String(p.step || ''));
-        return step ? `bước ${step[0]}` : '';
+        return p.state === 'stopping' ? 'đang dừng' : '';
       }
       if (group === 'blocked') return this.isRowOnline(p) ? '' : 'mất kết nối';
       return group === 'idle' ? 'chờ kích hoạt' : '';
@@ -412,9 +410,18 @@
     coordsHtml: function (p, a) {
       if (!a) return '';
       const at = coordsOf(a);
-      const tip = !at ? 'Bấm để nhập tọa độ' : a.coord_seen_at ? `Tọa độ lấy từ bản đồ đã quét ${readAt(a.coord_seen_at)}. Bấm để sửa` : 'Tọa độ thành phố. Bấm để sửa';
+      const tip = !at ? 'Bot tự đọc khi ra bản đồ. Bấm để nhập tay' : a.coords_at ? `Bot đọc trong game ${readAt(a.coords_at)}. Bấm để sửa`
+        : a.coord_seen_at ? `Tọa độ lấy từ bản đồ đã quét ${readAt(a.coord_seen_at)}. Bấm để sửa` : 'Tọa độ nhập tay. Bấm để sửa';
       return `<button type="button" class="wxy ${at ? '' : 'none'}" data-act="coords" data-id="${e(idOf(p))}" data-acc="${e(idOf(a))}" data-tip="${e(tip)}">${ic('pin')}${at || 'Chưa có tọa độ'}</button>`;
     },
+
+    // Alliance read on the player page: null = not read yet, '' = in no alliance.
+    allianceHtml: function (a, none = '') {
+      if (!a || a.alliance == null) return none;
+      const tip = `${a.alliance ? `Liên minh ${a.alliance}` : 'Chưa vào liên minh'}${a.alliance_at ? ` · đọc ${readAt(a.alliance_at)}` : ''}`;
+      return `<span class="wally ${a.alliance ? '' : 'none'}" data-tip="${e(tip)}">${a.alliance ? e(a.alliance) : 'Không liên minh'}</span>`;
+    },
+    placeHtml: function (p, a) { return a ? `<div class="wrow wplace">${this.allianceHtml(a)}${this.coordsHtml(p, a)}</div>` : ''; },
 
     // What the phone does: [title, detail, is an error]
     jobText: function (p) {
@@ -428,6 +435,12 @@
       }
       const a = this.currentAccount(p);
       return [real(a?.script) || real(p.script) || 'Chưa gán kịch bản', group === 'offline' ? 'Mất kết nối với máy' : task(a?.task || p.task), false];
+    },
+
+    // One line of the small cards: the task first while the phone runs.
+    shortJob: function (p) {
+      const [title, detail] = this.jobText(p);
+      return this.statusGroup(p) === 'running' ? `<b>${e(detail)}</b> · ${e(title)}` : e(title);
     },
 
     resourceHtml: function (a, cls = 'wr1') {
@@ -477,7 +490,7 @@
         <div class="wrow wlh"><span class="wnm" title="${e(p.profile_name || '')}">${e(this.shortName(p))}</span><span class="wmut">${e(this.modelName(p))}</span>${this.statusPill(p, false)}
           <span class="wrow wend">${this.mainButton(p)}<button type="button" class="btn btn-secondary" data-act="view" data-id="${id}" ${online ? '' : 'disabled'}>${ic('phone')}Xem màn hình</button>${this.iconButton('more', 'dots', 'Thêm thao tác', p, false, 'q')}</span></div>
         <div class="wcells">
-          <section><h4>Tài khoản</h4>${this.accountPick(p)}<div class="wmut wcut">${a ? e(this.accountNote(p, a)) : ''}${count > 1 ? ` · ${count} tài khoản` : ''}</div>${a?.stage ? `<div class="wmut wcut" data-tip="${e(a.stage)}">${e(a.stage)}</div>` : ''}${this.turnsHtml(p, true)}${this.coordsHtml(p, a)}</section>
+          <section><h4>Tài khoản</h4>${this.accountPick(p)}<div class="wmut wcut">${a ? e(this.accountNote(p, a)) : ''}${count > 1 ? ` · ${count} tài khoản` : ''}</div>${a?.stage ? `<div class="wmut wcut" data-tip="${e(a.stage)}">${e(a.stage)}</div>` : ''}${this.turnsHtml(p, true)}${this.placeHtml(p, a)}</section>
           <section><h4>${bad ? 'Lý do dừng' : 'Kịch bản và tác vụ'}</h4>${bad ? `<div class="wwhy werr" data-tip="${e(title)}">${e(title)}</div><button type="button" class="wtxt" data-act="journal-of" data-id="${id}">${ic('image')}Xem nhật ký và ảnh lỗi</button>`
             : `<b class="wjob wcut" title="${e(title)}">${e(title)}</b><div class="wsub wcut" title="${e(detail)}">${e(detail)}</div>${this.statusGroup(p) === 'running' && step ? `<div class="wmut">Bước ${e(step[0])}</div>` : ''}${this.heldHtml(a)}`}</section>
           <section class="wsk">${this.clockHtml(p)}</section>
@@ -490,8 +503,8 @@
       const open = this.openDetailId === idOf(p);
       return `<article class="wc wmini s-${this.statusGroup(p)} ${open ? 'open' : ''}" data-card="${e(idOf(p))}" tabindex="0" aria-expanded="${open}">${this.deviceHtml(p, this.isLd(p) ? 40 : 54)}<div class="wb">
         <div class="wrow"><span class="wnm wcut" title="${e(p.profile_name || '')}">${e(this.shortName(p))}</span><span class="wrow wend wtight">${this.mainIcon(p)}${this.viewButton(p)}</span></div>
-        <div class="wrow">${this.statusPill(p)}</div>${this.accountPick(p)}${this.turnsHtml(p)}${this.coordsHtml(p, this.currentAccount(p))}
-        <div class="wcut wsub ${bad ? 'werr' : ''}" data-tip="${e([title, detail].filter(Boolean).join(' · '))}">${e(title)}</div></div>
+        <div class="wrow">${this.statusPill(p)}</div>${this.accountPick(p)}${this.turnsHtml(p)}${this.placeHtml(p, this.currentAccount(p))}
+        <div class="wcut wsub ${bad ? 'werr' : ''}" data-tip="${e([title, detail].filter(Boolean).join(' · '))}">${this.shortJob(p)}</div></div>
         ${this.resourceStrip(p)}</article>`;
     },
 
@@ -500,7 +513,7 @@
       const open = this.openDetailId === idOf(p);
       return `<article class="wc wline s-${this.statusGroup(p)} ${open ? 'open' : ''}" data-card="${e(idOf(p))}" tabindex="0" aria-expanded="${open}">${this.isLd(p) ? ic('pc') : this.deviceHtml(p, 18)}
         <b class="wcut" title="${e(p.profile_name || '')}">${e(this.shortName(p))}</b>${this.accountPick(p)}${this.coordsHtml(p, this.currentAccount(p)) || '<span></span>'}<span class="wrow">${this.statusPill(p)}</span>
-        <span class="wcut ${bad ? 'werr' : ''}" data-tip="${e([title, detail].filter(Boolean).join(' · '))}">${e(title)}</span>${this.resourceStrip(p)}
+        <span class="wcut ${bad ? 'werr' : ''}" data-tip="${e([title, detail].filter(Boolean).join(' · '))}">${this.shortJob(p)}</span>${this.resourceStrip(p)}
         <span class="wrow wtight">${this.mainIcon(p)}${this.viewButton(p)}</span></article>`;
     },
 
@@ -989,14 +1002,14 @@
     },
 
     // Every city of the farm, sorted by the column the user pressed. Opened from the two totals of the statistics.
-    FARM_COLUMNS: [['name', 'Thành phố'], ['phone', 'Máy'], ['level', 'Cấp'], ['coords', 'Tọa độ'], ...RESOURCES, ['at', 'Lúc đọc']],
+    FARM_COLUMNS: [['name', 'Thành phố'], ['phone', 'Máy'], ['level', 'Cấp'], ['alliance', 'Liên minh'], ['coords', 'Tọa độ'], ...RESOURCES, ['at', 'Lúc đọc']],
 
     sortedFarms: function () {
       const { by, down } = this._farmSort;
       const compare = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' }).compare;
       const total = (a) => { const all = RESOURCES.map(([key]) => amount(a, key)).filter(n => n !== null); return all.length ? all.reduce((x, y) => x + y, 0) : null; };
       const value = { name: (p, a) => accName(a), phone: (p) => this.shortName(p), level: (p, a) => (level(a) === '–' ? null : level(a)), total: (p, a) => total(a),
-        coords: (p, a) => coordsOf(a) || null, at: (p, a) => { const age = ageMs(scannedAt(a)); return age === null ? null : -age; } }[by] || ((p, a) => amount(a, by));
+        coords: (p, a) => coordsOf(a) || null, alliance: (p, a) => a?.alliance || null, at: (p, a) => { const age = ageMs(scannedAt(a)); return age === null ? null : -age; } }[by] || ((p, a) => amount(a, by));
       return this.sortedForCards(this.dashboardData?.rows || [], 'goc').flatMap(p => (p.accounts || []).map(a => [p, a, value(p, a)]))
         .sort(([, , x], [, , y]) => {
           if (x === null || y === null) return (x === null) - (y === null);       // nothing known: last, both ways round
@@ -1016,7 +1029,7 @@
       const cell = ([key, name]) => { const n = amount(a, key); return `<span class="wn ${key === by ? 'by' : ''}" data-tip="${name}${n === null ? '' : `: ${n.toLocaleString('vi-VN')}`}">${n === null ? '—' : e(this.resourceFieldText(snapshotOf(a), key))}</span>`; };
       const ids = `data-id="${e(idOf(p))}" data-acc="${e(idOf(a))}"`;
       return `<div class="wpa wfarm" role="button" tabindex="0" data-act="farm" ${ids}><b class="wcut">${e(accName(a))}</b><span class="wmut wcut">${e(this.shortName(p))}</span><span class="wlv">${level(a)}</span>
-        ${this.coordsHtml(p, a).replace('Chưa có tọa độ', '—')}${RESOURCES.map(cell).join('')}${this.farmAge(p, a)}
+        ${this.allianceHtml(a, '<span class="wmut">—</span>').replace('Không liên minh', 'Không có')}${this.coordsHtml(p, a).replace('Chưa có tọa độ', '—')}${RESOURCES.map(cell).join('')}${this.farmAge(p, a)}
         <button type="button" class="btn btn-secondary btn-sm" disabled data-tip="Sắp có: bot chuyển sang farm này trước và cho toàn bộ quân ra khỏi thành để thu hoạch">Di tản binh sĩ</button></div>`;
     },
 
@@ -1045,7 +1058,7 @@
 
     sortFarms: function (by) {
       const now = this._farmSort;
-      this._farmSort = { by, down: by === now.by ? !now.down : !['name', 'phone', 'coords'].includes(by) };
+      this._farmSort = { by, down: by === now.by ? !now.down : !['name', 'phone', 'alliance', 'coords'].includes(by) };
       this.drawFarmList();
       $('wpop').querySelector(`[data-act="farm-sort"][data-by="${by}"]`)?.focus();
     },
@@ -1055,7 +1068,7 @@
       const a = (this.rowOf(profileId)?.accounts || []).find(x => idOf(x) === accountId);
       if (!a) return;
       const pop = $('wpop');
-      pop.innerHTML = `<form class="wxyf"><b>Tọa độ ${e(accName(a))}</b><div class="wrow"><label>X<input inputmode="numeric" maxlength="4" value="${e(a.coord_x || '')}"></label><label>Y<input inputmode="numeric" maxlength="4" value="${e(a.coord_y || '')}"></label><button class="btn btn-primary btn-sm">Lưu</button></div><span class="wmut">Xóa trống cả hai ô để bỏ tọa độ đã nhập.</span></form>`;
+      pop.innerHTML = `<form class="wxyf"><b>Tọa độ ${e(accName(a))}</b><div class="wrow"><label>X<input inputmode="numeric" maxlength="4" value="${e(a.coord_x || '')}"></label><label>Y<input inputmode="numeric" maxlength="4" value="${e(a.coord_y || '')}"></label><button class="btn btn-primary btn-sm">Lưu</button></div><span class="wmut">Bot tự đọc mỗi khi ra bản đồ, chỉ cần nhập khi muốn có ngay.</span></form>`;
       this.placePop(rect, 270);
       const [x, y] = pop.querySelectorAll('input');
       x.focus();

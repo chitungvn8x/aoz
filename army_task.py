@@ -1461,7 +1461,7 @@ class ArmyTask:
         time.sleep(1.8)  # panel retract fully per user note (island alias)
         ss = self._capture()
         st, _ = recovery.detect_state(ss)
-        if st == EntryState.MAIN_CITY:
+        if st == EntryState.MAIN_CITY and not self._drawer_open(ss):
             self._entry_substate = "MAIN_CITY"
             return True
         # fallback: second click same position (world_map fallback is same alias; world_map uses same island click in practice)
@@ -1471,7 +1471,7 @@ class ArmyTask:
         time.sleep(1.2)
         ss2 = self._capture()
         st2, _ = recovery.detect_state(ss2)
-        if st2 == EntryState.MAIN_CITY:
+        if st2 == EntryState.MAIN_CITY and not self._drawer_open(ss2):
             self._entry_substate = "MAIN_CITY"
             return True
         # still not MAIN_CITY -> one final bounded ensure_entry_state
@@ -1479,7 +1479,17 @@ class ArmyTask:
             EntryState.MAIN_CITY, max_attempts=2
         )
         self._entry_substate = final_state.value
-        return bool(success) and final_state == EntryState.MAIN_CITY
+        closed = bool(success) and final_state == EntryState.MAIN_CITY
+        last = self._capture() if closed else None
+        if last is not None and self._drawer_open(last):       # phone 4, 2027-01-01: left open, covered the next task's button
+            self.adapter.click(x2, y2)
+            time.sleep(1.8)
+        return closed
+
+    def _drawer_open(self, screenshot) -> bool:
+        """EntryRecovery calls the city with the open drawer MAIN_CITY too."""
+        header = self.frames.get("frame_recruit_panel_header")
+        return bool(header is not None and header.detect(screenshot)[0]) or self._panel_content_present(screenshot)
 
     # -- high level flows --------------------------------------------------
 

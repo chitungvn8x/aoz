@@ -304,6 +304,43 @@ class ProfileRunner(QObject, RunFlow):
         except Exception as exc:
             logger.warning("CITY_LEVEL_READ_FAILED account_id=%s error=%s", account_id, exc)
 
+    _place_seen_at = None                    # account -> when its coordinates were last read on the map
+
+    def _read_city_position_on_map(self, account_id, capture) -> None:
+        """Same moment as the city level: the coordinate bar shows the tile in the middle of the screen, which is the
+        own city while its label stands there. No taps; a failure only means that the old value stays."""
+        try:
+            now, seen = time.monotonic(), self._place_seen_at or {}
+            if not self._city_name_confirmed(account_id) or now - seen.get(account_id, float("-inf")) < self.LEVEL_EVERY_S:
+                return
+            import own_city
+            img = capture()
+            raw = getattr(self._device_adapter, "_last_raw_screenshot", None)
+            if not own_city.over_own_city(img):
+                return
+            coords = own_city.read_coords(img if raw is None else raw)
+            if coords is not None and self.profile_service.record_city_place(account_id, coords=coords):
+                self._place_seen_at = {**seen, account_id: now}
+                self._emit("log_emitted", "INFO", "RESOURCES", f"City position {account_id}: {coords[0]}:{coords[1]}")
+                self._emit("resources_updated", self.profile_id, account_id)
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            logger.warning("CITY_POSITION_READ_FAILED account_id=%s error=%s", account_id, exc)
+
+    def _note_alliance(self, account_id, info_screen, rows, name) -> None:
+        """The player page is open for the name check and writes the alliance before the name."""
+        try:
+            import own_city
+            raw = getattr(self._device_adapter, "_last_raw_screenshot", None)
+            tag = own_city.read_alliance(info_screen if raw is None else raw, rows, name)
+            if tag is not None and self.profile_service.record_city_place(account_id, alliance=tag):
+                self._emit("resources_updated", self.profile_id, account_id)
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            logger.warning("ALLIANCE_READ_FAILED account_id=%s error=%s", account_id, exc)
+
     def _resource_safe_point(self, account_id, automatic=False):
         if not self._city_name_confirmed(account_id):
             return None                          # a queued refresh waits for the name check
@@ -1565,6 +1602,8 @@ class ProfileRunner(QObject, RunFlow):
                             else:
                                 self._unnamed_city = any(
                                     re.search(r"commander\d{6,}$", name) for name in confident_candidates)
+                        if identity_result == IDENTITY_MATCH:
+                            self._note_alliance(expected_account_id, info_screen, results, acc.account_name)
             finally:
                 # This method opened Player Info, so it owns closing it. Always
                 # send BACK, then prove MAIN_CITY or invoke bounded recovery.
@@ -2458,6 +2497,7 @@ class ProfileRunner(QObject, RunFlow):
 
             if target_entry == EntryState.WORLD_MAP_READY:
                 self._read_city_level_on_map(account_id, recovery.capture_screenshot)
+                self._read_city_position_on_map(account_id, recovery.capture_screenshot)
             timing.record("entry_boundary", time.perf_counter() - _t_entry)
 
             # Attempt 1
