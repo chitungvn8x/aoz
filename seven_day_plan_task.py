@@ -97,16 +97,30 @@ def find_points_gift(img: np.ndarray) -> Optional[Point]:
     return (321, y + 24) if red_pixels(img, 336, y - 10, 358, y + 11) >= 60 else None
 
 
+def _ring_share(mask: np.ndarray, cx: int, cy: int, radii: Tuple[int, ...], shifts: Tuple[int, ...]) -> float:
+    """Phan lon nhat cua mot vong tron (72 diem) nam tren mask, thu vai ban kinh va vai tam lech nhau it diem anh."""
+    turn = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+    best = 0.0
+    for r in radii:
+        for dx in shifts:
+            for dy in shifts:
+                ys, xs = (cy + dy + r * np.sin(turn)).round().astype(int), (cx + dx + r * np.cos(turn)).round().astype(int)
+                best = max(best, float(mask[ys, xs].mean()))
+    return best
+
+
 def find_challenge_icon(img: np.ndarray) -> Tuple[Optional[Point], bool]:
     """(vong tron do "Nhiem vu khieu chien", co hop qua do hay khong)."""
     x, y = CHALLENGE_ICON
-    h, s, v = _hsv(img[y - 34:y + 35, x - 34:x + 35])
+    h, s, v = _hsv(img[y - 38:y + 39, x - 38:x + 39])
     red = ((h < 14) | (h > 168)) & (s > 130) & (v > 110)
-    turn = np.linspace(0, 2 * np.pi, 72, endpoint=False)
-    best = max(float(red[(34 + dy + r * np.sin(turn)).round().astype(int), (34 + dx + r * np.cos(turn)).round().astype(int)].mean())
-               for r in (26, 27, 28) for dx in (-2, 0, 2) for dy in (-2, 0, 2))
-    if best < .6:                                     # do that: vong tron >= .74
-        return None, False
+    share = _ring_share(red, 38, 38, (26, 27, 28), (-2, 0, 2))
+    if share < .6:                                    # do that: vong tron >= .74
+        # Tu 2027-01-01 game phu vong sang xanh va ban tay huong dan len bieu tuong, vong do chi con lo mot phan.
+        # Do that: 46 anh may farm co xanh >= .65 va do >= .19; 1.051 anh khac khong anh nao co ca hai.
+        blue = (h >= 92) & (h <= 128) & (s > 50) & (v > 150)
+        if share < .12 or _ring_share(blue, 38, 38, (31, 32, 33, 34), (-3, -2, -1, 0, 1, 2, 3)) < .55:
+            return None, False
     return (x, y), red_pixels(img, 59, 158, 77, 177) >= 60
 
 

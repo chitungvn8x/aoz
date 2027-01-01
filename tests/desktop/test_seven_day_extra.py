@@ -147,6 +147,13 @@ def play(monkeypatch):
     return go
 
 
+def test_challenge_icon_under_the_guide_hand():
+    """Farm 2027-01-01: a blue glow and a pointing hand cover the red ring; the icon was missed on every visit."""
+    assert sd.find_challenge_icon(framed("event_hand")) == ((38, 192), False)
+    for name in ("map", "challenge_go", "challenge_claim"):
+        assert sd.find_challenge_icon(framed(name))[0] is None, name
+
+
 def test_glowing_cells_are_the_only_ones_taken():
     assert len(sd.find_glowing_cells(framed("points3"))) == 4        # 3 o thuong + VIP 2 da mo
     assert len(sd.find_glowing_cells(framed("points1"))) == 2
@@ -179,6 +186,14 @@ def test_fights_until_the_first_loss_then_not_again_that_day(play):
     assert game.fights == 3
     game.now += 86400
     assert book.is_due()
+
+
+def test_fights_when_the_guide_hand_covers_the_icon(play, monkeypatch):
+    plain = Game.name
+    monkeypatch.setattr(Game, "name", lambda self: "event_hand" if plain(self) == "event" else plain(self))
+    game = Game(wins=1)
+    task, result, book = play(game)
+    assert game.fights == 2 and "thang 1 tran, thua tran sau" in result.summary, (result.summary, game.taps[-5:])
 
 
 def test_strong_army_gets_no_reminder(play, monkeypatch):

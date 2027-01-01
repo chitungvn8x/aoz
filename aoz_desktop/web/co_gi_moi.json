@@ -2,6 +2,8 @@
   {
     "date": "01/01/2027",
     "items": [
+      "Khai phá: không thấy đường đi tiếp thì bot dò lại một lần, vẫn không thấy thì lưu ảnh và quay lại sau 30 phút. Trước đây đội xây có thể nằm không nhiều giờ.",
+      "Kế hoạch 7 ngày: nhận ra Nhiệm vụ khiêu chiến cả khi game phủ vòng sáng và bàn tay hướng dẫn lên biểu tượng.",
       "Đội xây đang bận hoặc thiếu tài nguyên được ghi là tạm bỏ qua kèm lý do, không còn tính là lỗi.",
       "Mẫu đầu có lượt ghé ngắn: trong 4 giờ sau một lượt đầy đủ, bot chỉ xây và thu thập. Lượt này nâng thay công trình đầu tiên xây dưới 2 giờ và không cần mở rương.",
       "Nâng cấp bằng rương: nút vàng có sẵn ở góc dưới bảng không còn làm bot tưởng game đòi vàng.",

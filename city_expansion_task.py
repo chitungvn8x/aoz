@@ -826,6 +826,7 @@ def read_speedup(img: np.ndarray, text: ScreenText) -> SpeedupView:
 
 
 FREE_FINISH_S = 5 * 60      # con duoi moc nay thi game cho hoan thanh mien phi
+NO_WAY_RETRY_S = 30 * 60    # khong tim duoc duong khai pha di tiep: ghe lai sau chung nay, doi xay dang nghi
 
 
 def wake_time(remaining_s: int) -> float:
@@ -943,6 +944,7 @@ class CityExpansionTask:
         self._view_resets = 0                # so lan dua camera ve moc / bam dong khoa ma chua tien trien
         self._label_taps = 0
         self._after_progress: Tuple = ()
+        self._path_rechecked = False         # da do lai duong di mot lan sau khi doc cap Chu thanh
         self._finish: Optional[_Stop] = None
         self._battle_since: Optional[float] = None
         self._used_at: Optional[int] = None       # thoi gian con lai ngay truoc lan dung gan nhat
@@ -1149,7 +1151,7 @@ class CityExpansionTask:
     def _signature(self, screen: Screen) -> Tuple:
         """Lap lai cung chu ky nghia la bam ma khong co tien trien."""
         return (screen, self._expect, self._target_try, tuple(self.stats.values()), len(self._skipped),
-                self._build_turns, self._plot_taps)
+                self._build_turns, self._plot_taps, self._path_rechecked)
 
     def _recognise(self, img):
         return recognise(img)
@@ -1674,12 +1676,21 @@ class CityExpansionTask:
             return
         if label:
             raise _Stop(CityExpansionResult.STUCK, "Bam o dat bi khoa nhung khong mo duoc bang nang Chu thanh")
+        self._save_frame(img, "no_way_on")
         # Thanh pho da mo het dat (nguoi choi tu nang tu truoc) cung vao day: doc cap Chu thanh roi moi ket luan.
         level = self._peek_hall_level()
         self._see_hall_level(level)
         if level is not None and level >= self.config.target_hall_level:
             self._goal_pressed = True
             raise self._goal_stop(f"Chu thanh dang Lv.{level}, khong con o dat nao de khai pha")
+        if level is not None and not self._path_rechecked:
+            # Chua toi cap dich thi con dat bi khoa: dong "Cap chu thanh dat" chi bi che hoac camera dung lech.
+            # Log farm 2027-01-01: luot ghe sau (1,5-4 gio) thay lai duong di, doi xay nghi suot luc do.
+            self._path_rechecked = True
+            self._view_resets = self._label_taps = self._no_plan = self._beacon_tries = 0
+            self._log("PLAN", f"Chu thanh moi Lv.{level}: do lai duong di mot lan")
+            return
+        self._wake_at = time.time() + NO_WAY_RETRY_S
         raise _Stop(CityExpansionResult.NO_RESCUE_PLAN,
                     "Het Ke hoach giai cuu va khong con o dat nao doi nang Chu thanh"
                     + (f" (Chu thanh Lv.{level})" if level is not None else ""))

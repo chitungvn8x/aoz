@@ -373,6 +373,28 @@ def test_fully_opened_city_is_judged_by_its_hall_level(monkeypatch, level, expec
     done = task.last_result()
     assert result == expected and done.payload["target_reached"] == (level >= 13) and f"Lv.{level}" in done.summary
     assert done.payload["hall_level"] == level
+    # Below the goal there must be a locked plot: look once more, then come back soon, the build team is idle.
+    assert len(game.log) == (4 if level >= 13 else 8)
+    assert (done.next_wake_at is None) == (level >= 13)
+
+
+def test_a_path_found_on_the_second_look_is_followed(monkeypatch):
+    """Farm 2027-01-01 (Kumquat): the locked-plot line was hidden once, the next visit found it hours later."""
+    monkeypatch.setattr(ce.CityExpansionTask, "_peek_hall_level", lambda self: 11)
+    toggle = (30, 799, 12)
+    states = dict(SPEEDUP_STATES)
+    for n in (1, 2, 3):
+        states[f"away{n}"] = ("after_away", [(*toggle, f"world{n}")], None)
+        states[f"world{n}"] = ("after_world", [(*toggle, f"away{n + 1}" if n < 3 else "base")], None)
+    states.update({
+        "base": ("after_base", [(209, 406, 25, "hall")], None),
+        "hall": ("after_away", [(200, 405, 25, "hall_menu")], None),
+        "hall_menu": ("menu", [(199, 497, 15, "panel")], None),
+        "panel": ("up_paid", [(301, 807, 25, "busy_city")], None),
+    })
+    game, task, result = play(states, "away1")
+    assert result == R.OUT_OF_SPEEDUPS, (task.last_result(), game.log)
+    assert "base>hall" in game.log and "panel>busy_city" in game.log
 
 
 def test_peeking_at_the_hall_reads_the_level_and_never_upgrades(monkeypatch):
