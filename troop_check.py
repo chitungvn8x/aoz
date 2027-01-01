@@ -116,7 +116,7 @@ def find_garage(img: np.ndarray) -> Optional[Point]:
     top = int(.12 * h)
     area, best, spot = img[top:int(.88 * h)], .5, None
     for template in _GARAGE:
-        for scale in (.85, .92, 1.0):
+        for scale in (.85, .92, 1.0, 1.2, 1.3):      # thanh pho duoi Lv.13: game ve xuong xe to hon (1/1, .61-.83)
             t = cv2.resize(template, None, fx=scale, fy=scale)
             _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED))
             if score >= best:
@@ -124,7 +124,7 @@ def find_garage(img: np.ndarray) -> Optional[Point]:
     if spot is None:
         gate = find_gate(img)
         spot = gate and (gate[0] + GARAGE_FROM_GATE[0], gate[1] + GARAGE_FROM_GATE[1])
-    return spot if spot and .08 * w < spot[0] < .9 * w and .25 * h < spot[1] < .75 * h else None
+    return spot if spot and .08 * w < spot[0] < .9 * w and .25 * h < spot[1] < .77 * h else None
 
 
 def _agreed(img: np.ndarray, box, pattern: str) -> Optional[Tuple[str, ...]]:

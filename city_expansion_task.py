@@ -906,6 +906,7 @@ class CityExpansionTask:
         self._build_seen: List[str] = []           # cac loai da thay khi luot dai chon cua bang xay moi
         self._build_turns = self._build_stuck = 0
         self._hop: Optional[Tuple[str, str]] = None        # (dang o bang nao, can loai nao) cua lan Chuyen tiep vua bam
+        self._plot_taps = 0                  # > 0: dang danh o dat ma cong trinh doi (Chuyen tiep dan toi)
         self._chain: List[Tuple[str, Optional[Tuple[str, str]]]] = []      # cac bang da mo tu lan tien trien gan nhat
         self._chain_progress: Tuple = ()
         self._bad_taps: Dict[Tuple[str, str], int] = {}    # so diem bam da biet la mo nham, theo tung buoc
@@ -1086,8 +1087,7 @@ class CityExpansionTask:
             Screen.EXIT_GAME: self._on_exit_game, Screen.PRIVACY: self._on_privacy,
             Screen.LEVEL_UP: lambda i, t: self._esc("dong bang thang cap"),
             Screen.EVENT: self._on_event,
-            Screen.CLEAR_PANEL: lambda i, t: self._esc("khong chiem dat o task nay"),
-            Screen.CLEAR_CONFIRM: lambda i, t: self._esc("khong chiem dat o task nay"),
+            Screen.CLEAR_PANEL: self._on_clear_panel, Screen.CLEAR_CONFIRM: self._on_clear_confirm,
             Screen.SKIP_CONFIRM: self._on_skip_confirm, Screen.CLEAR_WON: self._on_clear_won,
             Screen.CLEAR_LOST: self._on_clear_lost,
             Screen.BUILD_NEW: self._on_build_new,
@@ -1102,7 +1102,8 @@ class CityExpansionTask:
 
     def _signature(self, screen: Screen) -> Tuple:
         """Lap lai cung chu ky nghia la bam ma khong co tien trien."""
-        return screen, self._expect, self._target_try, tuple(self.stats.values()), len(self._skipped), self._build_turns
+        return (screen, self._expect, self._target_try, tuple(self.stats.values()), len(self._skipped),
+                self._build_turns, self._plot_taps)
 
     def _recognise(self, img):
         return recognise(img)
@@ -1151,6 +1152,13 @@ class CityExpansionTask:
         refuse = find_rating_refuse(img)
         if refuse:                          # thanh pho dat Lv.10: ESC khong dong duoc bang moi danh gia game
             self._tap(refuse, "Tu choi danh gia game")
+            return
+        skip = []
+        if self._plot_taps:
+            from city_development_task import _peaks
+            skip = _peaks(img[:int(.45 * img.shape[0])], "icon_battle_skip", .75)
+        if skip:
+            self._tap(skip[0][:2], "Bo qua tran danh o dat")
             return
         now = time.time()
         if self._battle_since is None:
@@ -1247,11 +1255,44 @@ class CityExpansionTask:
         go = text.find("tiep tuc", (.3, .65, .7, .76), .7)
         self._tap(go.center if go else (.5 * text.width, .703 * text.height), "Tiep tuc (da mo tinh nang moi)")
 
+    def _on_clear_panel(self, img, text) -> None:
+        """Bang "Giai phong quang truong". Chi danh o ma nut Chuyen tiep cua cong trinh dan toi.
+
+        2027-01-01: Chu thanh Lv.8 cua Longan doi mot o dat; task phat trien chi chiem dat sau khi Chu thanh
+        len cap, nen hai task cho nhau mai. Cac o khac van de task phat trien lo.
+        """
+        from city_development_task import _CLEAR_NAME, is_skipped_building      # module do import module nay
+        needed = self._plot_taps or (self._expect == "MENU" and self._hop is not None)
+        if not needed or self._finish is not None or is_skipped_building(img, text, _CLEAR_NAME):
+            self._esc("khong chiem dat o task nay")
+            return
+        if self._plot_taps >= 4:
+            self._plot_taps = 0
+            self._finish = _Stop(CityExpansionResult.STUCK, "Khong mo duoc tran danh o dat ma cong trinh dang doi")
+            self._esc("dong bang giai phong")
+            return
+        self._plot_taps += 1
+        go = text.find("cong", (.3, .90, .7, 1), .7)
+        self._tap(go.center if go else (.5 * text.width, .955 * text.height), "Cong (o dat cong trinh dang doi)")
+
+    def _on_clear_confirm(self, img, text) -> None:
+        """Quan yeu hon dich: van danh, nhu task phat trien (nguoi dung chon 2026-12-29)."""
+        if not self._plot_taps:
+            self._esc("khong chiem dat o task nay")
+            return
+        go = text.find("cong", (.5, .50, .9, .62), .7)
+        self._tap(go.center if go else (.685 * text.width, .547 * text.height), "Cong (quan yeu hon dich, van danh)")
+
     def _on_clear_lost(self, img, text) -> None:
+        if self._plot_taps and self._finish is None:
+            self._finish = _Stop(CityExpansionResult.INSUFFICIENT_RESOURCES,
+                                 "Cong trinh doi mot o dat nhung danh thua: can them linh")
         ok = text.find("duoc", (.25, .54, .75, .80), .7)
         self._tap(ok.center if ok else (.5 * text.width, .605 * text.height), "Duoc (giai phong that bai)")
 
     def _on_clear_won(self, img, text) -> None:
+        if self._plot_taps:
+            self._plot_taps, self._expect, self._hop = 0, None, None        # xem lai tu ke hoach giai cuu
         ok = text.find("duoc", (.25, .60, .75, .80), .7)
         self._tap(ok.center if ok else (.485 * text.width, .69 * text.height), "Duoc (giai phong thanh cong)")
 

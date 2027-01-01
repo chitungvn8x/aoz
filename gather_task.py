@@ -302,6 +302,7 @@ class GatherTask:
         self._tab_refused = False
         self.rng = random  # tests put a random.Random(seed) here
         self._locked_resources: set = set()  # the game said: city level too low
+        self.locked_choice: Optional[str] = None       # the configured type, when it was still locked
         self._tried_resources: List[str] = []  # types drawn for the march being prepared
 
         # Start the expensive PyTorch/EasyOCR cold load while the task is still
@@ -846,6 +847,16 @@ class GatherTask:
         level = self.config.city_level
         return resource_type in self._locked_resources or (
             level is not None and level < RESOURCE_CITY_LEVEL.get(resource_type, 0))
+
+    def _leave_locked_type(self) -> None:
+        """The chosen mine type needs a higher city level: gather the open types instead, like the random mode."""
+        if self.config.random_resource:
+            return
+        self.locked_choice = self.config.resource_type
+        self.config.random_resource = True
+        self._tried_resources = [self.config.resource_type]
+        print(f"[RESOURCE] {RESOURCE_NAMES_VI.get(self.locked_choice, self.locked_choice)} chưa mở khóa ở cấp thành phố này; "
+              "thu gom các loại đã mở")
 
     def _start_march_resource(self) -> None:
         """Random mode: a new draw for the next march."""
@@ -2036,8 +2047,7 @@ class GatherTask:
         if not success:
             on_map, _ = self._ensure_world_map()
             if self.config.resource_type in self._locked_resources and on_map:
-                if not self.config.random_resource:
-                    return False, GatherResult.RESOURCE_LOCKED
+                self._leave_locked_type()
                 self._tab_refused = True        # run() draws another type for this march
                 return False, None
             return False, GatherResult.TRANSITION_FAILED
@@ -2121,6 +2131,9 @@ class GatherTask:
             print(f"[GatherTask] Valid types: {', '.join(VALID_GATHER_RESOURCES)}")
             self.last_world_state = None
             return GatherResult.INVALID_RESOURCE_TYPE
+        if not self.config.random_resource and self._is_locked(self.config.resource_type):
+            self._leave_locked_type()
+
 
         # Ensure we're on World Map Ready
         success, state = self._ensure_world_map()

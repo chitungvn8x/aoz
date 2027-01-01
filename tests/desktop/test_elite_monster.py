@@ -284,3 +284,8 @@ def test_advert_over_the_city_is_closed(adverts, done):
 
     result = play(game, to_map=to_map)
     assert result.done is done and len(cleared) == min(adverts, 2)
+
+
+@pytest.mark.parametrize("name", sorted(f[:-4] for f in os.listdir(FIX) if f.endswith(".png")))
+def test_member_pages_are_not_taken_for_an_account_without_alliance(name):
+    assert not em.without_alliance(em.read_text(frame(name)))

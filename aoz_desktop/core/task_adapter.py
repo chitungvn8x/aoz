@@ -804,19 +804,22 @@ class UnifiedTaskAdapter:
 
         res_str = raw_res.value if hasattr(raw_res, "value") else str(raw_res)
         sent_note = ""
+        locked_choice = getattr(self._task_instance, "locked_choice", None)
+        if isinstance(locked_choice, str):       # chosen type still locked: the open types were gathered instead
+            from gather_task import RESOURCE_CITY_LEVEL, RESOURCE_NAMES_VI
+            random_resource = True
+            sent_note = (f"; {RESOURCE_NAMES_VI.get(locked_choice, locked_choice)} chưa mở khóa (thành phố cần cấp "
+                         f"{RESOURCE_CITY_LEVEL.get(locked_choice, '?')}), thu gom loại đã mở")
         if random_resource:
             from gather_task import RESOURCE_NAMES_VI
             sent = [f["resource_type"] for f in dispatched_fleets if f.get("resource_type")]
             mapped_res_type = sent[-1] if sent else "random"
             if sent:
-                sent_note = "; ngẫu nhiên đã gửi: " + ", ".join(RESOURCE_NAMES_VI.get(t, t) for t in sent)
+                sent_note += "; ngẫu nhiên đã gửi: " + ", ".join(RESOURCE_NAMES_VI.get(t, t) for t in sent)
             else:
-                sent_note = "; tài nguyên ngẫu nhiên, chưa gửi được đội nào"
+                sent_note += "; tài nguyên ngẫu nhiên, chưa gửi được đội nào"
 
-        elif raw_res == GatherResult.RESOURCE_LOCKED:
-            from gather_task import RESOURCE_CITY_LEVEL, RESOURCE_NAMES_VI
-            sent_note = (f"; {RESOURCE_NAMES_VI.get(mapped_res_type, mapped_res_type)} chưa mở khóa, thành phố cần đạt cấp "
-                         f"{RESOURCE_CITY_LEVEL.get(mapped_res_type, '?')}")
+
 
         return TaskExecutionResult(
             task_key=self.canonical_key,

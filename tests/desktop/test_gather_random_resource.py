@@ -215,9 +215,19 @@ def test_everything_refused_ends_on_the_map_without_an_extra_esc():
     assert rig.task.run() is G.RESOURCE_NOT_FOUND and rig.escapes == 0
 
 
-def test_a_fixed_locked_type_says_so():
-    rig = refusing_rig({"oil_field"})
-    assert rig.task.run() is G.RESOURCE_LOCKED and rig.sent == []
+def test_a_fixed_locked_type_gives_way_to_the_open_ones():
+    """Farm_Phone_04 2027-01-01: iron ore needs Lv.15, the Lv.13 city sent no fleet at all."""
+    rig = refusing_rig({"oil_field", "mineral_mine"}, marches=3)
+    assert rig.task.run() is G.TEST_LIMIT_REACHED
+    assert len(rig.sent) == 3 and set(rig.sent) <= {"farmstead", "steel_mill"}
+    assert rig.task.locked_choice == "oil_field"
+
+
+def test_a_fixed_type_above_the_known_city_level_is_not_even_tried():
+    rig = Rig(gt.RESOURCE_NAMES_VI, marches=2, city_level=13)
+    rig.task.config.resource_type = "steel_mill"
+    assert rig.task.run() is G.TEST_LIMIT_REACHED
+    assert len(rig.sent) == 2 and set(rig.sent) <= {"farmstead", "oil_field"}
 
 
 @pytest.mark.parametrize("name, locked", [("mineral_20", True), ("steel_15", True), ("no_banner", False)])

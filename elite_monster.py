@@ -79,6 +79,18 @@ def classify(text: ScreenText) -> Page:
     return Page.UNKNOWN
 
 
+NO_ALLIANCE = "Tài khoản chưa có liên minh"
+
+
+def without_alliance(text: ScreenText) -> bool:
+    """Trang danh sach lien minh de xin vao (co the bi bang gioi thieu "Lan dau gia nhap" che).
+
+    Khong nhan theo nut "Tao lien minh": trang lien minh that co "Thanh vien / Quan ly lien minh" doc gan giong.
+    """
+    return bool(text.find("gia nhap nhanh", (.5, .90, 1, 1), .8)
+                or text.find("lan dau gia nhap lien minh co the", (.2, .3, 1, .5), .75))
+
+
 def on_home(text: ScreenText) -> bool:
     """Thanh pho hoac ban do: thanh menu duoi con hien 'Lien minh'."""
     return text.find("lien minh", (.6, .95, .95, 1), .7) is not None
@@ -194,6 +206,8 @@ class EliteMonster:
             img, text = self._look()
             page = classify(text) if text else Page.UNKNOWN
             if page == Page.UNKNOWN:
+                if text and without_alliance(text):
+                    return False, NO_ALLIANCE
                 unknown += 1
                 if self._map_seen and before is None and img is not None and self._menu_lit(img):
                     # May farm doc sot chu "Lien minh" (28/12): bam theo vi tri, trang sau van phai doc duoc.
@@ -221,6 +235,8 @@ class EliteMonster:
             if page == Page.MAP:
                 self._tap(text.find("lien minh", (.6, .95, .95, 1), .7).center, "Lien minh")
             elif page == Page.ALLIANCE:
+                if without_alliance(text):
+                    return False, NO_ALLIANCE
                 row = text.find("khieu chien zombie sieu cap", (0, .2, .9, .95), .75)
                 if row is None:
                     self.sleep_fn(1.0)

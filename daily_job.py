@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 from elite_monster import EliteMonster, Point, game_day, on_home
-from screen_text import Hit, ScreenText, read_text
+from screen_text import Hit, ScreenText, fold, read_text
 
 
 MAX_FAILS = 2                    # that bai chung nay lan trong ngay thi nghi toi ngay moi cua game
@@ -83,6 +83,16 @@ def find_card(img: np.ndarray, title: str) -> Optional[Hit]:
     return None
 
 
+def card_finished(img: np.ndarray) -> bool:
+    """Bang cua the ghi "Da hoan thanh: n/n"."""
+    for scale in (3, 4):
+        for line, _ in read_text(img, (.06, .52, .5, .585), scale).line_texts():
+            count = re.search(r"(\d+)\s*/\s*(\d+)\s*$", line)
+            if count and "hoanthanh" in fold(line):
+                return int(count[2]) > 0 and int(count[1]) >= int(count[2])
+    return False
+
+
 def is_alliance_war(img: np.ndarray) -> bool:
     """Bang "Lien minh doi chien sap bat dau" game tu bat len khi ve thanh pho (28/12: che mat cang)."""
     return any(read_text(img, (0, .33, 1, .43), scale).find("lien minh doi chien sap bat dau", threshold=.7)
@@ -119,6 +129,7 @@ class DailyJob(EliteMonster):
 
     TAG = "DailyJob"
     LOG_FOLDER = "daily_job"
+    card_done = False                # the nhiem vu ghi du so lan cua hom nay ("Da hoan thanh: 1/1")
 
     def _menu_unread(self, text) -> bool:
         return not on_home(text)
@@ -159,6 +170,10 @@ class DailyJob(EliteMonster):
                 if go is None:
                     go = read_text(img, (.3, .58, .7, .67), 4).find("tiep tuc", threshold=.65)
                 if go is None:
+                    if card_finished(img):
+                        self.card_done = True
+                        self._log(f"The {title}: hom nay da xong")
+                        return CardOutcome.NO_BUTTON
                     if opened_card:          # da xem lai lan hai van khong co nut
                         self._save(img, "card_no_button")
                         return CardOutcome.NO_BUTTON

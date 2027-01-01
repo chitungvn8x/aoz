@@ -456,6 +456,14 @@ class _FleetsOut(Exception):
     """Het dao quan xuat chinh: xe thu thap dang o ngoai ma ky nang trieu hoi con hoi."""
 
 
+def find_go_anyway(text: ScreenText) -> Optional[Point]:
+    """Nut "Kien quyet xuat phat" cua bang "Nhac nho chien luc" (quan dich qua manh)."""
+    if not text.find("quan dich qua manh e rang kho co the chien thang", (.1, .15, .9, .32), .7):
+        return None
+    hit = text.find("kien quyet xuat phat", (.25, .65, .75, .80), .7)
+    return hit.center if hit else None
+
+
 def fleets_out(img: np.ndarray) -> bool:
     """Hop thoai "Tat ca dao quan xuat chinh da dat gioi han" sau khi bam Xuat phat."""
     return any(read_text(img, (0, .42, 1, .52), scale).find("dao quan xuat chinh da dat gioi han", threshold=.7)
@@ -523,6 +531,15 @@ class RuinsExploration(DailyJob):
         page = classify(text) if text else Page.UNKNOWN
         return Page.UNKNOWN if page == Page.MAP and not self._menu_lit(img) else page
 
+    def _look(self):
+        """Nhan "Thanh pho hoang tan" hay bi sot khi doc ca anh (nut Tham do dang nhap nhay): doc rieng dai do."""
+        img, text = super()._look()
+        if img is not None and text is not None and classify(text) in (Page.UNKNOWN, Page.MAP):
+            label = read_text(img, (.25, .46, .75, .60), 3.5)
+            if find_ring(label):
+                text.lines.extend(label.lines)
+        return img, text
+
     def _see(self):
         """Mot lan nhin; bang Cap phon vinh thi ESC tung cai (co the xep chong) roi nhin lai."""
         full = 0
@@ -589,7 +606,8 @@ class RuinsExploration(DailyJob):
 
     def _tap_explore(self) -> bool:
         for _ in range(2):
-            img, text, page = self._see()
+            # Co khung hinh khong doc duoc nhan du vong nut van mo (Farm_Phone_05 2027-01-01): nhin them vai lan.
+            img, text, page = self._await({Page.RING, Page.ZONES}, 4)
             if page == Page.ZONES:
                 return True
             if page != Page.RING:
@@ -830,7 +848,7 @@ class RuinsExploration(DailyJob):
 
     def _send(self, army: Formation) -> Tuple[float, bool]:
         """(luc xuat phat, co thay thanh Cong hay khong)."""
-        started, unknown, taps = self.clock(), 0, 0
+        started, unknown, taps, warned = self.clock(), 0, 0, 0
         for _ in range(20):
             img, text, page = self._see()
             if page == Page.FORMATION:
@@ -854,6 +872,13 @@ class RuinsExploration(DailyJob):
                 if fleets_out(img):
                     self._esc("dong bang het dao quan")      # hai nut dan toi VIP va Xuong xe: khong bam
                     raise _FleetsOut()
+                go = find_go_anyway(text) if text else None
+                if go and warned < 3:
+                    # Tang nay da qua choose() (dich khong manh hon ti le cho phep) nen van di.
+                    warned += 1
+                    started = self.clock()
+                    self._tap(go, "Kien quyet xuat phat (dich manh hon, trong ti le cho phep)")
+                    continue
                 unknown += 1
                 if unknown >= 4:
                     self._leave_unknown()

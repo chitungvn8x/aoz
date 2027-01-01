@@ -210,7 +210,8 @@ def test_building_not_found_still_opens_the_ranking():
     img[420:520, 60:175] = 40
     game.capture_game_area = lambda: img if game.at == "c3" else frame(game.states[game.at][0])
     result = ag.AllianceGifts(game, sleep_fn=lambda s: None, clock=lambda: 0.0).run()
-    assert result.parts == {TASKS: "FAILED", GIFTS: "FAILED", RANKS: "CLAIMED"}
+    assert result.parts == {TASKS: "NONE", GIFTS: "NONE", RANKS: "CLAIMED"}        # seen again after four hours
+    assert "không thấy tòa nhà" in result.summary
 
 
 def test_quick_claim_with_a_price_is_never_pressed(monkeypatch):

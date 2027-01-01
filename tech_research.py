@@ -295,6 +295,8 @@ class TechResearch(DailyJob):
                 if self._enter():
                     return
             self._log(f"Khong vao duoc bang duong {route}")
+        if self.card_done:
+            raise _End("NONE", "hôm nay đã nghiên cứu, chưa thấy Trung tâm khoa học trên bản đồ thành phố")
         self._fail("not_reached", "không vào được Trung tâm khoa học")
 
     def _close_quest(self) -> None:

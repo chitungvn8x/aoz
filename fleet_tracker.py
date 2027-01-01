@@ -24,6 +24,7 @@ import numpy as np
 
 
 MAX_MARCH_ROWS = 10
+FIRST_ROW_MAX_TOP = 170       # the march list starts above this line
 # "X Nhiều hơn ▼" is searched this far below the 2nd bar. After the list was opened and
 # folded again the game leaves the label where the last bar had been, 35 px per hidden
 # march (live 2026-12-25, Note10+).
@@ -382,6 +383,9 @@ class FleetTracker:
             else:
                 merged.append(r)
         buttons = [(a + y_lo, b + y_lo) for a, b in merged if 18 <= b - a <= 40]
+        # The list hangs under the top bar (first row at 108-158 on every frame seen); a green
+        # patch further down is grass (Farm_Phone_05 2027-01-01: waited 10 min for a march at 336).
+        buttons = buttons if buttons and buttons[0][0] <= FIRST_ROW_MAX_TOP else []
         if not buttons:
             return []
         rows = [buttons[0]]
@@ -698,6 +702,7 @@ class FleetTracker:
         convert_bgr: bool = False,
         cancel_check: Optional[Callable[[], bool]] = None,
         world_map_check: Optional[Callable[[np.ndarray], bool]] = None,
+        on_covered: Optional[Callable[[np.ndarray, float], None]] = None,
     ) -> Tuple[bool, int]:
         """Wait for at least one active fleet to return (count < initial_count).
 
@@ -711,6 +716,8 @@ class FleetTracker:
             cancel_check: Optional callable returning True if cooperative cancellation requested
             world_map_check: Optional screenshot validator. A false result is
                 UNKNOWN and resets return confirmation.
+            on_covered: Called with the screenshot and the seconds the map has
+                been missing, each time world_map_check is false, to bring it back.
 
         Returns:
             (True, current_count) if a fleet returned before timeout.
@@ -720,6 +727,7 @@ class FleetTracker:
         current_count = initial_count
         consecutive_returned = 0
         closed = False  # broadcast just closed: look again soon
+        covered_since = None
         while True:
             if cancel_check is not None and cancel_check():
                 print("[FleetTracker] Cancellation requested during wait_for_fleet_return. Aborting wait.")
@@ -746,6 +754,11 @@ class FleetTracker:
 
                 if sc is not None:
                     world_map_ready = world_map_check(sc) if world_map_check is not None else True
+                    if world_map_ready:
+                        covered_since = None
+                    elif on_covered is not None:
+                        covered_since = time.time() if covered_since is None else covered_since
+                        on_covered(sc, time.time() - covered_since)
                     seen = self.count_active_fleets(sc) if world_map_ready else None
                     if seen is None:
                         consecutive_returned = 0

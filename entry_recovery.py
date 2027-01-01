@@ -30,6 +30,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from alliance_guide import AllianceGuide, find_faded_skip, find_move_cancel, find_step, is_shown as guide_shown
 from rating_popup import find_rating_refuse
 from recruit_screens import find_recruit_confirm
 
@@ -531,6 +532,8 @@ class EntryRecovery:
             # accepting target_state (in case a modal overlays MAIN_CITY/WORLD_MAP).
             # An exit confirmation is never dismissed with another ESC.
             if self.handle_exit_game_modal(screen):
+                continue
+            if self.handle_alliance_guide(screen):
                 continue
             if self.handle_rating_popup(screen):
                 continue
@@ -1064,6 +1067,10 @@ class EntryRecovery:
         if self.is_event_takeover_banner_present(screenshot):
             return True, "EVENT_TAKEOVER_BANNER"
 
+        # 0b2. Guide after joining an alliance: the page looks normal but ignores every other tap
+        if guide_shown(screenshot):
+            return True, "ALLIANCE_GUIDE"
+
         # 0c. Account Registration modal (check title only to prevent recursion)
         title_pat = self.registration_modal_patterns.get("title_dang_ky_tai_khoan.png")
         if title_pat is not None:
@@ -1544,13 +1551,22 @@ class EntryRecovery:
 
     def handle_character_dialog(self, screenshot: Optional[np.ndarray]) -> bool:
         """Skip a character dialog; the page behind it is left to the caller."""
-        button = self.find_dialog_skip(screenshot)
+        button = self.find_dialog_skip(screenshot) or find_faded_skip(screenshot)
         if button is None:
             return False
         print(f"[EntryRecovery] Character dialog detected -> tapping 'Bo qua' at {button}")
         self.click(*button)
         self.sleep_fn(1.5)
+        self.handle_alliance_guide(self.capture_screenshot())
         return True
+
+    def handle_alliance_guide(self, screenshot: Optional[np.ndarray]) -> bool:
+        """Play the guide that follows joining an alliance; the game ignores all other buttons until then."""
+        step = find_step(screenshot)
+        if (step is None or step[0] == "confirm") and find_move_cancel(screenshot) is None:
+            return False
+        print("[EntryRecovery] Guide after joining an alliance detected -> playing it to its end")
+        return AllianceGuide(self.capture_screenshot, self.click, self.press_esc, self.sleep_fn).play()
 
     def toggle_entry_state(
         self,
@@ -1651,6 +1667,9 @@ class EntryRecovery:
                 self.sleep_fn(0.5)
                 continue
 
+            if self.handle_alliance_guide(screenshot):
+                continue
+
             # Step 1: Detect entry state first.
             state, _ = self.detect_state(screenshot)
 
@@ -1677,7 +1696,8 @@ class EntryRecovery:
                 self.sleep_fn(1.2)
                 continue
 
-            if self.handle_rating_popup(screenshot) or self.handle_paid_offer(screenshot):
+            if (self.handle_rating_popup(screenshot) or self.handle_paid_offer(screenshot)
+                    or self.handle_character_dialog(screenshot)):
                 self._reset_occurrence()
                 unknown_overlay_consecutive_count = 0
                 continue
@@ -1876,6 +1896,9 @@ class EntryRecovery:
                 self.sleep_fn(0.5)
                 continue
 
+            if self.handle_alliance_guide(screenshot):
+                continue
+
             # Priority 1: Check if already at clean entry state (no ads obstructing)
             state, _ = self.detect_state(screenshot)
             if state in (EntryState.MAIN_CITY, EntryState.WORLD_MAP_READY):
@@ -1887,7 +1910,8 @@ class EntryRecovery:
                 self.sleep_fn(1.2)
                 continue
 
-            if self.handle_rating_popup(screenshot) or self.handle_paid_offer(screenshot):
+            if (self.handle_rating_popup(screenshot) or self.handle_paid_offer(screenshot)
+                    or self.handle_character_dialog(screenshot)):
                 continue
 
             # Priority 1c: Check for full-screen Event Takeover Banner

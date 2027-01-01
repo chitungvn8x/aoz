@@ -345,7 +345,12 @@ class AllianceGifts(DailyJob):
             if building is None:
                 missing += 1
                 if missing >= 4:
-                    self._fail("no_building", "không thấy tòa nhà liên minh")
+                    # Keo ban do lech: 4 tieng sau thu lai (EMPTY_AGAIN_S), khong coi la loi cua ca viec nay.
+                    self._save(img, "no_building")
+                    for part in parts:
+                        if part not in self.parts:
+                            self.parts[part], self._notes[part] = "NONE", "không thấy tòa nhà liên minh, lát nữa xem lại"
+                    return
                 self._wait(1.0)
                 continue
             part, spot = find_bubble(img, building)

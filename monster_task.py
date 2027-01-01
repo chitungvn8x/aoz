@@ -45,6 +45,7 @@ from monster_claims import (
 
 # Shared Entry State recovery and ads dismissal module
 from entry_recovery import EntryRecovery, EntryState
+from rating_popup import find_rating_refuse
 from roi_adapter import adapt_box_pixel, get_anchor_for_frame
 
 import monster_screens as screens
@@ -69,6 +70,8 @@ class MonsterResult(Enum):
 # Longest total wait for a fleet to come home while its countdown is readable,
 # and when it is not.
 FLEET_WAIT_CEILING_S = 900.0
+MAX_LEVEL_DROP = 3
+COVERED_MAP_S = 10.0        # map out of sight this long while waiting: a window lies over it
 FLEET_WAIT_CEILING_UNREADABLE_S = 300.0
 # Other tasks run while every fleet is out, unless one is home sooner than this
 # (leaving the World Map and coming back costs about 16 s).
@@ -146,6 +149,7 @@ class MonsterTask:
     auto: Optional[AutoLevel] = None         # decides the level when auto_level is on
     _level_cap: Optional[int] = None         # highest open level, once a card showed "Tìm nhanh"
     _next_level: Optional[int] = None        # search again at this level instead of the current one
+    _level_drop = 0                          # levels below _level_cap, when none of that level is nearby
     _card_power: Optional[int] = None
 
     def __init__(self, adapter, config: MonsterConfig):
@@ -645,6 +649,9 @@ class MonsterTask:
         )
         # Step 0: Check current state first
         screenshot = self._recent_screenshot()
+        if recovery.handle_alliance_guide(screenshot):
+            self._last_frame = None
+            screenshot = self._capture_screenshot()
         state, score = self._detect_state(screenshot)
 
         if state == MonsterGameState.WORLD_MAP_READY:
@@ -734,6 +741,26 @@ class MonsterTask:
             return True, MonsterGameState.WORLD_MAP_READY
 
         return False, state
+
+    def _uncover_map(self, screenshot: np.ndarray, covered_s: float) -> None:
+        """Bring the World Map back when a window opens over it while waiting for a fleet.
+
+        2027-01-01: the "first kill of a 7 zombie" window asks to rate the game and stayed
+        open for the whole 10 minute wait, six times on Farm_Phone_05.
+        """
+        known = find_rating_refuse(screenshot) is not None
+        if not known and covered_s < COVERED_MAP_S:
+            return
+        print(f"[MonsterLoop] Map covered for {covered_s:.0f}s while waiting for a fleet -> bringing it back.")
+        if not known:
+            try:
+                from aoz_desktop.core.debug_frames import save_debug_frame
+                save_debug_frame(screenshot, "", "monster_task", "map_covered")
+            except ImportError:
+                pass
+        self._last_frame = None
+        if not self._ensure_world_map()[0]:
+            self._press_esc()
 
     def _detect_out_of_mobility(self, screenshot: np.ndarray) -> Tuple[bool, str]:
         """Detect mobility exhaustion from a toast or the formation header counter."""
@@ -2330,7 +2357,15 @@ class MonsterTask:
             return wanted
         # A win opens the next level, so look again before every dispatch.
         self._level_cap = max(self._level_cap, self._read_level_limit() or 0)
-        return min(wanted, self._level_cap)
+        return max(1, min(wanted, self._level_cap) - self._level_drop)
+
+    def _try_lower_level(self) -> bool:
+        """The wanted level is not open yet and none of the highest open level is nearby: one level lower."""
+        if self._level_cap is None or int(self.config.configured_level) <= self._level_cap \
+                or self._level_drop >= MAX_LEVEL_DROP or self._level_cap - self._level_drop <= 1:
+            return False
+        self._level_drop += 1
+        return True
 
     def _read_card_power(self, screenshot, atk_cx: int, atk_cy: int) -> None:
         card = screens.read_card(screenshot, (atk_cx, atk_cy))
@@ -2759,6 +2794,7 @@ class MonsterTask:
         """
         self._in_run_loop = True
         self._session_level_set = None
+        self._level_drop = 0
         self._dispatch_plan_size = None
         self._fair_troops = None
         self.current_dispatch_number = None
@@ -2901,6 +2937,7 @@ class MonsterTask:
                             poll_interval=poll_interval,
                             cancel_check=getattr(self, "check_cancelled", None),
                             world_map_check=lambda screen: self._detect_state(screen)[0] == MonsterGameState.WORLD_MAP_READY,
+                            on_covered=self._uncover_map,
                         )
                         if returned:
                             # Already confirmed by two looks at the map.
@@ -3035,6 +3072,11 @@ class MonsterTask:
 
                 elif result == MonsterResult.MONSTER_NOT_FOUND and self.auto is not None and self.auto.not_found():
                     print("[MonsterLoop] No monster of this level nearby; looking for a lower one for this fleet.")
+                    self._ensure_world_map()
+
+                elif result == MonsterResult.MONSTER_NOT_FOUND and self.auto is None and self._try_lower_level():
+                    print(f"[MonsterLoop] Level {self.config.configured_level} is not open yet and none of the open level "
+                          "is nearby; looking one level lower.")
                     self._ensure_world_map()
 
                 else:

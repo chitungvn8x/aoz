@@ -679,6 +679,7 @@ def test_ensure_world_map_unknown_tries_esc_before_recovery():
     task = MonsterTask(MockAdapter(), MonsterConfig())
     recovery = MagicMock()
     recovery.handle_exit_game_modal.return_value = False
+    recovery.handle_alliance_guide.return_value = False
     screens = [object(), object(), object()]
     with patch("monster_task.EntryRecovery", return_value=recovery), \
          patch.object(task, "_capture_screenshot", side_effect=screens), \
@@ -694,6 +695,7 @@ def test_ensure_world_map_unknown_falls_back_to_popup_dismissal():
     task = MonsterTask(MockAdapter(), MonsterConfig())
     recovery = MagicMock()
     recovery.handle_exit_game_modal.return_value = False
+    recovery.handle_alliance_guide.return_value = False
     screens = [object(), object(), object(), object()]
     with patch("monster_task.EntryRecovery", return_value=recovery), \
          patch.object(task, "_capture_screenshot", side_effect=screens), \

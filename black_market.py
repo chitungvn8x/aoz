@@ -487,6 +487,10 @@ def confirm_button(img: np.ndarray) -> Tuple[Optional[Point], Optional[int]]:
     return None, None
 
 
+class _TradedToday(Exception):
+    """Hom nay da giao dich (the nhiem vu ghi du) va khong thay Cang de vao them."""
+
+
 class _Lost(Exception):
     """Khong di tiep an toan duoc; thong diep la ly do (tieng Viet)."""
 
@@ -525,6 +529,10 @@ class BlackMarket(DailyJob):
                 self.ledger.mark_visit(self.refresh_at)
         except (Stopped, InterruptedError):
             why, stopped = "người dùng dừng task", True
+        except _TradedToday:
+            done, why = True, "hôm nay đã giao dịch"
+            if self.ledger is not None:
+                self.ledger.mark_visit(None)
         except _Lost as exc:
             why = str(exc)
         except Exception as exc:                      # man hinh hong / mat ket noi: khong lam hong ca ke hoach
@@ -539,7 +547,7 @@ class BlackMarket(DailyJob):
             except Exception as exc:
                 self._log(f"Khong ve duoc thanh pho: {type(exc).__name__}")
         counts = f"bán {self.sold}, đổi {self.swapped}, mua {self.bought}"
-        summary = f"Chợ đen: {counts}" if done else f"Chợ đen chưa xong ({why}): {counts}"
+        summary = f"Chợ đen: {why or counts}" if done else f"Chợ đen chưa xong ({why}): {counts}"
         self._log(f"{'XONG' if done else 'CHUA XONG'}: ban {self.sold}, doi {self.swapped}, mua {self.bought}")
         return MarketResult(done, self.sold, self.swapped, self.bought, self.refresh_at, summary)
 
@@ -637,6 +645,8 @@ class BlackMarket(DailyJob):
         for way in ((self._by_card, self._by_port) if first else (self._by_port, self._by_card)):
             if way():
                 return
+        if self.card_done:
+            raise _TradedToday()
         raise self._lost("no_entry", "không mở được chợ đen")
 
     def _by_card(self) -> bool:

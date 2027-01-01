@@ -2481,6 +2481,10 @@ class ProfileRunner(QObject, RunFlow):
                     "GOLD_CONFIRMATION_BLOCKED",
                     "PLAZA_NOT_LIBERATED",
                 }
+            if task_key == "monster_task" and (getattr(res, "telemetry", None) or {}).get("dispatched_fleets"):
+                # The fights are fought and only the last fleet was not seen coming home:
+                # a second run would start the events and the super monster all over.
+                terminal_non_retryable |= {"TIMEOUT"}
             status_str = str(getattr(res, "status", "") or "").upper()
             error_code_str = str(getattr(res, "error_code", "") or "").upper()
             skipped = "SKIPPED" in result_type or status_str == "SKIPPED"
