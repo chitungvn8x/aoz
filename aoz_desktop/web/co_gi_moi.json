@@ -8,6 +8,7 @@
       "Ngăn Chiêu mộ binh sĩ còn mở thì bot tự thu lại, không còn bấm hụt nút Đội ngũ xây dựng.",
       "Hai mẫu kịch bản mới: Mẫu đầu (cấp 1 đến 12) và Mẫu sau (từ cấp 13). Gán cả hai cho một tài khoản, bot tự chọn theo cấp thành phố.",
       "Mỗi tác vụ có điều kiện chạy riêng: từ cấp, đến cấp, số lượt mỗi ngày, cách nhau mấy giờ, hỏng 3 lần thì nghỉ mấy giờ.",
+      "Đánh quái: bot xem số xe thật của thành phố ở menu nhanh trước khi chia quân. Cài 2 xe mà thành phố mới có 1 thì xe đó đi với toàn bộ quân.",
       "Đánh quái: bật Tự nâng cấp quái để bot tự chọn cấp mà mọi xe đều thắng.",
       "Khai phá: Chủ thành lên cấp 13 rồi vẫn chiếm nốt khu đất cuối mới báo xong.",
       "Phát triển thành phố bỏ qua Xưởng công nghệ và thu bong bóng tài nguyên trên đường đi.",

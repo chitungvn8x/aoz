@@ -885,6 +885,26 @@ class UnifiedTaskAdapter:
             logger.exception("[MonsterAdapter] %s failed; continuing with the other monsters", label)
             return f"; {label} lỗi: {exc}"
 
+    def _fleets_of_city(self, wanted: Optional[int]) -> Optional[int]:
+        """Fleets to share the troops among: the number set by the user, but never more than the city has."""
+        if not wanted or wanted < 2:
+            return wanted
+        from vehicle_count import ROW, count_vehicles
+        has = None
+        try:
+            from army_task import ArmyConfig, ArmyTask
+            from entry_recovery import EntryRecovery, EntryState
+            # ArmyTask does not recognise every World Map (S10+, 2027-01-01), and this task starts there.
+            if EntryRecovery(self.device_adapter).ensure_entry_state(EntryState.MAIN_CITY, max_attempts=3)[0]:
+                has = count_vehicles(ArmyTask(self.device_adapter, ArmyConfig()))
+        except Exception:
+            self._monster_stop_check()
+            logger.exception("[MonsterAdapter] The vehicles of the city could not be counted")
+        self._monster_stop_check()
+        logger.info("[MonsterAdapter] Vehicles in the city: %s, configured: %d.",
+                    "not read" if has is None else f"{has} or more" if has >= ROW else has, wanted)
+        return wanted if has is None or has >= ROW else min(wanted, has)
+
     def _run_elite_monster(self, ledger, screenshot_dir) -> str:
         """Super monster fights (2 per game day) before the normal ones.
 
@@ -1030,6 +1050,8 @@ class UnifiedTaskAdapter:
         fist_note = self._run_event_boss(cfg.get("_iron_fist"), screenshot_dir, "Thiết quyền tận thế",
                                          ("iron_fist", "IronFist")) if fist_enabled else ""
         elite_note = self._run_elite_monster(cfg.get("_elite_ledger"), screenshot_dir) if elite_enabled else ""
+        if not m_cfg.search_only:
+            m_cfg.fleet_count = fleet_count = self._fleets_of_city(fleet_count)
         loop_result = None
         if m_cfg.auto_level or (cfg.get("_max_dispatches_explicit", False) and max_dispatches == 0):
             loop_result = self._task_instance.run_loop(max_dispatches=None)
