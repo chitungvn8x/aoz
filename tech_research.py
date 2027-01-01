@@ -480,7 +480,7 @@ class TechResearch(DailyJob):
 
     def _speed_up(self) -> bool:
         """Chi dung tang toc nghien cuu. True: da xong."""
-        unclear = uses = confirms = idle = 0
+        unclear = uses = confirms = idle = no_button = 0
         small = False
         for _ in range(60):
             img, text, page = self._see()
@@ -500,9 +500,15 @@ class TechResearch(DailyJob):
             if page == Page.SCIENCE_BUSY:
                 spot = round(.75 * w), round(.59 * (h + TOP)) - TOP
                 if ce.is_blue_button(img, spot):
+                    no_button = 0
                     self._tap(spot, "Tang toc")
-                else:
-                    self._wait(.7)
+                    continue
+                no_button += 1                     # 2027-01-01: cho nut nay hon hai phut o mot tai khoan
+                if no_button >= 5:
+                    self._log("Bang nghien cuu khong co nut Tang toc: bo qua")
+                    self._save(img, "no_speedup_button")
+                    return False
+                self._wait(.7)
                 continue
             if page == Screen.WASTE_CONFIRM:
                 ok = text.find("xac nhan", (.3, .50, .7, .62), .7)

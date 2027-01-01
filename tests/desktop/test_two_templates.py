@@ -72,6 +72,7 @@ class Farm:
                           scheduler=self.scheduler, startup_orchestrator=MagicMock(), device_adapter_factory=lambda _p: object())
         r._startup_orchestrator.wait_out_maintenance.return_value = False
         r._device_adapter = object()
+        r.FULL_VISIT_S = 0.0                 # every run is the whole script; see test_short_visit_and_waiting
         r._resource_safe_point = lambda *_a, **_k: None
         r._reopen_game_if_closed = lambda *_a, **_k: False
         r._daily_job_due = lambda *_a: False

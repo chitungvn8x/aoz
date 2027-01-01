@@ -372,6 +372,9 @@ class EliteMonster:
             path = os.path.join(folder, f"{time.strftime('%Y%m%d_%H%M%S')}_{name}.png")
             cv2.imwrite(path, img)
             self._log(f"Luu anh {path}")
+            if not self.screenshot_dir:
+                from aoz_desktop.core.debug_frames import prune_job_pictures
+                prune_job_pictures(folder)
         except OSError as exc:
             self._log(f"Khong luu duoc anh: {exc}")
 

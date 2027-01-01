@@ -28,7 +28,7 @@ from aoz_desktop.services.script_service import ScriptService
 from aoz_desktop.runtime.scheduler import PriorityScheduler, synchronized
 from aoz_desktop.runtime import timing
 from aoz_desktop.runtime.run_conditions import without_conditions
-from aoz_desktop.runtime.run_flow import RunFlow
+from aoz_desktop.runtime.run_flow import RunFlow, waiting_note
 from aoz_desktop.services.stages import is_ranged
 from aoz_desktop.core.debug_frames import save_debug_frame
 from device_adapter import GameClosedError
@@ -1829,6 +1829,7 @@ class ProfileRunner(QObject, RunFlow):
                 self._task_status = "CANCELLED"
                 return
 
+            self._note_visit(account_id, script)
             finished_for_good = self._script_finished_for_good(profile, account_id, script_id)
             gave_way = self._stage_after_run(profile, account_id, script)
 
@@ -1908,7 +1909,7 @@ class ProfileRunner(QObject, RunFlow):
                 ("enable_z_coin_shop", "_z_coin_ledger", "z_coin_shop", "ZCoinLedger"),
                 ("enable_officer_training", "_officer_ledger", "officer_training", "OfficerTrainingLedger"),
                 ("enable_tech_research", "_research_ledger", "tech_research", "ResearchLedger")):
-            if not cfg.get(enabled):
+            if not cfg.get(enabled) or (enabled == "enable_alliance_gifts" and self._still_expanding(account_id)):
                 continue
             try:
                 ledgers[name] = getattr(importlib.import_module(module), ledger_class)(self.profile_service.storage, account_id)
@@ -2363,6 +2364,9 @@ class ProfileRunner(QObject, RunFlow):
                     cfg_copy["_run_while_waiting"] = getattr(self, "_run_while_waiting", None)
                     cfg_copy["_wait_home_at_end"] = False
             elif city_key == "quest_task":
+                if cfg_copy.get("enable_alliance_gifts") and self._still_expanding(account_id):
+                    cfg_copy["enable_alliance_gifts"] = False
+                    self._emit("log_emitted", "INFO", "SCRIPT", "Lễ vật liên minh: để sau, thành phố chưa khai phá xong.")
                 cfg_copy.update(self._daily_job_ledgers(account_id, cfg_copy))
                 if "_ruins_ledger" in cfg_copy and self._gathers_later(account_id, script_id):
                     cfg_copy["_on_recall"] = lambda: self._void_gather_times(account_id, script_id, True)
@@ -2387,6 +2391,7 @@ class ProfileRunner(QObject, RunFlow):
                 progress = self.profile_service.city_progress(account_id)
                 cfg_copy.update({k: progress[k] for k in ("target_pressed", "side_job_until", "side_wait_until", "side_memory", "tap_points") if progress.get(k)})
                 cfg_copy["save_frames"] = True
+                cfg_copy["side_quick"] = self._build_visit
                 if filler is not None:
                     cfg_copy.update(side_only=filler, max_runtime_s=900.0)
                     cfg_copy["filler_buildings"] = filler.get("filler_buildings", cfg_copy.get("filler_buildings"))
@@ -2620,14 +2625,18 @@ class ProfileRunner(QObject, RunFlow):
 
             if self._stop_event.is_set():
                 return False
+            waits = "" if skipped else waiting_note(city_key, res)      # no fault: nothing can be built at the moment
+            if waits:
+                self._emit("log_emitted", "INFO", "TASK", f"Task '{task_key}' skipped: {waits}")
             if not res.success and not skipped:
                 # Failure Policy: Safe-Skip via EntryRecovery to neutral Main City
-                self._emit(
-                    "log_emitted",
-                    "ERROR", "RECOVERY",
-                    f"Task '{task_key}' failed ({result_type}; error_code={error_code_str or '-'}; summary={getattr(res, 'summary', '') or '-'}). Executing Safe-Skip to Main City..."
-                )
-                save_debug_frame(recovery.capture_screenshot(), self.profile_id, task_key, f"fail2_{result_type}")
+                if not waits:
+                    self._emit(
+                        "log_emitted",
+                        "ERROR", "RECOVERY",
+                        f"Task '{task_key}' failed ({result_type}; error_code={error_code_str or '-'}; summary={getattr(res, 'summary', '') or '-'}). Executing Safe-Skip to Main City..."
+                    )
+                    save_debug_frame(recovery.capture_screenshot(), self.profile_id, task_key, f"fail2_{result_type}")
                 _t_skip = time.perf_counter()
                 self._reopen_game_if_closed(profile, account_id)
                 safe_ok = self._safe_skip_to_main_city()
@@ -2723,7 +2732,7 @@ class ProfileRunner(QObject, RunFlow):
             # If we reach here:
             # - either res.success is True
             # - OR Attempt 2 failed and safe_ok is True (Safe-Skip succeeded -> continue next enabled task)
-            self._task_status = "SKIPPED" if skipped else ("SUCCESS" if res.success else "FAILED")
+            self._task_status = "SKIPPED" if skipped or waits else ("SUCCESS" if res.success else "FAILED")
             if city_key in ("city_expansion_task", "city_development_task") and not skipped:
                 self._tell_city_milestones(account_id, script_id, self.profile_service.record_city_progress(
                     account_id, city_key, bool(res.success), str(getattr(res, "result_type", "") or ""),
@@ -2738,14 +2747,15 @@ class ProfileRunner(QObject, RunFlow):
             # A task that read the Main Hall panel reports it as "hall_level".
             self._note_city_level(account_id, dict(getattr(res, "telemetry", None) or {}).get("hall_level"))
             if not res.success:
-                self._last_task_error = getattr(res, "summary", "") or getattr(res, "error_code", "") or getattr(res, "result_type", "")
+                self._last_task_error = None if waits else \
+                    getattr(res, "summary", "") or getattr(res, "error_code", "") or getattr(res, "result_type", "")
 
             self.task_history.append({
                 "task_key": task_key,
                 "task_name": self._current_task_name,
-                "status": self._task_status,
+                "status": "WAITING" if waits else self._task_status,      # it ran, so it is not one of the SKIPPED
                 "error": self._last_task_error,
-                "reason": getattr(res, "summary", None) or getattr(res, "error_code", None) or getattr(res, "result_type", None) or "Completed",
+                "reason": waits or getattr(res, "summary", None) or getattr(res, "error_code", None) or getattr(res, "result_type", None) or "Completed",
                 "result_type": getattr(res, "result_type", None),
                 "error_code": getattr(res, "error_code", None),
                 "telemetry": dict(getattr(res, "telemetry", None) or {}),

@@ -22,8 +22,25 @@ logger = logging.getLogger(__name__)
 
 _PATTERNS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "patterns"))
 SHORT_OF_RESOURCES = ("INSUFFICIENT_RESOURCES", "GOLD_CONFIRMATION_BLOCKED")
+BUILD_VISIT_NOTE = "Lượt ghé ngắn: chỉ xây và thu thập"
+BUILD_VISIT_TASKS = ("city_expansion_task", "building_upgrade_task", "gather_task")
 SHORT_RUN_NOTE = "Lượt ngắn: công trình đang xây, chỉ làm việc đến hạn và thu thập"
 SEVEN_DAY = "seven_day_plan_task"
+
+
+def waiting_note(task_key: str, res: Any) -> str:
+    """Nothing went wrong, the city just cannot build now: the reason in words for the user. "" = a real result."""
+    result = str(getattr(res, "result_type", "") or "").upper()
+    if task_key != "building_upgrade_task" or getattr(res, "success", False) is True \
+            or result not in ("QUEUE_BUSY", *SHORT_OF_RESOURCES) \
+            or "ambiguous" in str(getattr(res, "summary", "") or "").lower():       # the team could not be seen
+        return ""
+    at = getattr(res, "next_wake_at", None)
+    left = (at - time.time()) / 60 if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
+    if result == "QUEUE_BUSY" and left >= 1:
+        return f"Đội xây đang bận, còn khoảng {int(left)} phút"
+    from aoz_desktop.services.journal_text import SKIP
+    return SKIP[result]
 
 
 class RunFlow:
@@ -32,10 +49,12 @@ class RunFlow:
     LEVEL_RECHECK_S = 3 * 3600.0             # a script that waits for the city level looks again after this
     SECOND_LOOK_S = 35 * 60.0                # ... after this when one more reading is all that is missing
     LEVEL_RETRY_S = 1800.0                   # an unreadable level is not looked for in every run
+    FULL_VISIT_S = 4 * 3600.0                # a growing city gets the whole script this often, in between only building
     YIELD_S = 600.0                          # a gather-only run lets a build run of another account go first
 
     _run_from = 0.0                          # start of the running script; also names the run for the city level
     _short_run = False                       # only what is due, and gathering: the buildings are not ready yet
+    _build_visit = False                     # building is due, but the whole script ran not long ago
     _cond_skips: List[Optional[float]] = []  # when the tasks left out in this run could run; None = not known
     _main_short: Optional[Dict[str, bool]] = None      # account -> its main building lacked resources last time
     _level_tried: Optional[Dict[str, float]] = None
@@ -48,6 +67,8 @@ class RunFlow:
                 account_id=account_id, script_id=script_id, task_key=task_key, profile_id=self.profile_id)
             want = run_conditions.rules(config)
             key = self.script_service.registry.normalize_key(task_key)
+            if self._build_visit and key not in BUILD_VISIT_TASKS:
+                return Skip(BUILD_VISIT_NOTE, self._full_visit_at(account_id, script_id))
             if want:
                 storage = self.profile_service.storage
                 skip = run_conditions.check(config, getattr(storage.get_account(account_id), "city_level", None),
@@ -63,6 +84,21 @@ class RunFlow:
             logger.exception("Conditions of %s could not be checked; the task runs", task_key)
         return None
 
+    def _still_expanding(self, account_id: str) -> bool:
+        """City Expansion is part of the running script and has plots left. Until then the game opens the city on the
+        next plot, where the alliance building is out of sight (2027-01-01: 61 of 103 visits, none in finished cities)."""
+        try:
+            script_id = self._current_script_id
+            script = self.script_service.get_script(script_id) if script_id else None
+            normalize = self.script_service.registry.normalize_key
+            return any(normalize(t.task_key) == "city_expansion_task" and self.script_service.resolve_effective_task_state(
+                account_id=account_id, script_id=script_id, task_key=t.task_key, profile_id=self.profile_id).get("enabled", True)
+                for t in (script.tasks if script else [])) \
+                and not self.profile_service.expansion_over(self.profile_service.city_progress(account_id))
+        except Exception:
+            logger.exception("Whether the city is still expanding could not be told")
+            return False
+
     def _note_task_run(self, account_id: str, key: str, res: Any) -> None:
         """Enter a finished task in the run record. Partial runs (daily jobs, early fights, filler) do not count."""
         if self._filler_now is not None or getattr(self, "_challenge_now", None) \
@@ -76,7 +112,9 @@ class RunFlow:
                 if short or res.success:
                     self._main_short = {**(self._main_short or {}), account_id: short}
             ledger = RunLedger(self.profile_service.storage, account_id)
-            if res.success is not True:
+            if waiting_note(key, res):
+                pass                         # neither a good run nor a failure
+            elif res.success is not True:
                 ledger.failure(key)
             elif not (key == "monster_task" and telemetry.get("dispatched_fleets") == 0):
                 ledger.success(key)          # no fleet sent (all slots taken, no fuel): not one of today's runs
@@ -304,11 +342,33 @@ class RunFlow:
         return bool(building and gather and gather <= now and building - now > JOIN_BUILDING_S
                     and self._follows_dynamic_schedule(account_id, script.id))
 
+    def _full_visit_at(self, account_id: str, script_id: str) -> float:
+        """From when on the whole script runs again. 0 = it never ran to its end."""
+        last = float(RunLedger(self.profile_service.storage, account_id).record(f"full_visit:{script_id}").get("last_ok") or 0)
+        return last + self.FULL_VISIT_S if 0 < last <= time.time() else 0.0
+
+    def _is_build_visit(self, account_id: str, script: Any, priority_index: int) -> bool:
+        """The schedule brought us here for the building; everything else had its turn a short while ago."""
+        return priority_index >= 0 and is_growing(script) and self._follows_dynamic_schedule(account_id, script.id) \
+            and time.time() < self._full_visit_at(account_id, script.id)
+
+    def _note_visit(self, account_id: str, script: Any) -> None:
+        """The script came to its end."""
+        try:
+            if is_growing(script) and not self._short_run and not self._build_visit:
+                RunLedger(self.profile_service.storage, account_id).success(f"full_visit:{script.id}")
+        except Exception:
+            logger.exception("The full visit could not be recorded")
+
     def _let_builders_go_first(self, account_id: str, script: Any, priority_index: int) -> bool:
         """Settle whether this is a short run. True = it was put off, because another account is due with real work."""
-        self._short_run = False
+        self._short_run = self._build_visit = False
         try:
             if not self._is_short_run(account_id, script, priority_index):
+                self._build_visit = self._is_build_visit(account_id, script, priority_index)
+                if self._build_visit:
+                    at = time.strftime("%H:%M", time.localtime(self._full_visit_at(account_id, script.id)))
+                    self._emit("log_emitted", "INFO", "SCRIPT", f"{BUILD_VISIT_NOTE}; lượt đầy đủ từ {at}.")
                 return False
             now = time.time()
             for item in self.scheduler.queued_items(self.profile_id):

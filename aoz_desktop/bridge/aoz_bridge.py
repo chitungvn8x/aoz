@@ -356,7 +356,7 @@ def skipped_steps(runner: Any) -> Dict[str, List[Dict[str, str]]]:
         if turn_of.get(account) != key:
             turn_of[account], found[account] = key, []
         reason = str(item.get("reason") or "")
-        if item.get("status") == "SKIPPED" and reason and not reason.startswith("Task disabled"):
+        if item.get("status") in ("SKIPPED", "WAITING") and reason and not reason.startswith("Task disabled"):
             found[account].append({"task_key": str(item.get("task_key") or ""), "name": str(item.get("task_name") or ""),
                                    "reason": re.sub(r"^Bỏ qua:\s*", "", reason)})
     return found

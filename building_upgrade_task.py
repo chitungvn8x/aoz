@@ -4358,6 +4358,9 @@ class BuildingUpgradeTask:
             os.makedirs(base, exist_ok=True)
             path = os.path.join(base, f"dependency_{tag}_{int(time.time() * 1000)}.png")
             if cv2.imwrite(path, screen):
+                if not self.config.screenshot_dir:
+                    from aoz_desktop.core.debug_frames import prune_job_pictures
+                    prune_job_pictures(base)
                 return path
         except Exception as e:
             logger.debug("Failed to save dependency diagnostic: %s", e)
@@ -4807,6 +4810,27 @@ class BuildingUpgradeTask:
         self._dependency_chain = [canonical]
         return self._resolve_dependencies(target_key=canonical)
 
+    DIALOG_BOTTOM = .88                                  # below this lie the buttons of the upgrade panel itself
+
+    def _gold_button(self, screen: Optional[np.ndarray], threshold: Optional[float] = None):
+        """The gold button of a dialog. The panel behind it has one of its own at the very bottom ("Lập tức hoàn
+        thành"), always there and very like it, which is no sign that the dialog asks for gold."""
+        if screen is None or getattr(screen, "size", 0) == 0:
+            return None
+        found = self._match_landmark(screen[:int(screen.shape[0] * self.DIALOG_BOTTOM)], "building_resource_gold",
+                                     threshold=threshold)
+        return found and (found[0], found[1] * self.DIALOG_BOTTOM, *found[2:])
+
+    def _keep_dialog_picture(self, screen: Optional[np.ndarray], tag: str) -> None:
+        """The picture taken after the task shows the city again; what was refused is only seen here."""
+        if not self._phone_checks:
+            return
+        try:
+            from aoz_desktop.core.debug_frames import save_debug_frame
+            save_debug_frame(screen, "", "building_upgrade_task", tag)
+        except Exception as exc:
+            logger.debug("Dialog picture not saved: %s", exc)
+
     def _refuse_gold_prompt(self, screen: Optional[np.ndarray]) -> bool:
         """The game offers to buy the missing resources (or the finished building) with gold: close it, press nothing.
 
@@ -4824,6 +4848,7 @@ class BuildingUpgradeTask:
         self._error = "Thiếu tài nguyên, game đòi mua bằng vàng: không mua"
         self.last_error_code = "ERR_INSUFFICIENT_RESOURCES"
         self._report_progress("CHECKING_RESOURCES", "Gold prompt closed, nothing bought.")
+        self._keep_dialog_picture(screen, "gold_prompt")
         self._press_esc()
         self.sleep_fn(0.5)
         self._press_esc()
@@ -4880,10 +4905,7 @@ class BuildingUpgradeTask:
         # Gold, diamond instant-build, and VIP speed-up prompts are all
         # forbidden. Optional landmarks make new prompt templates fail closed
         # without introducing fixed UI coordinates.
-        gold_ref = self.store.get_ref_box("building_resource_gold")
-        gold_match = self._match_landmark(screen_dialog, "building_resource_gold", roi_norm=gold_ref)
-        if gold_match is None:
-            gold_match = self._match_landmark(screen_dialog, "building_resource_gold")
+        gold_match = self._gold_button(screen_dialog)
 
         premium_prompt = next(
             (
@@ -4902,6 +4924,9 @@ class BuildingUpgradeTask:
             forbidden = "gold" if gold_match is not None else premium_prompt
             self._error = f"Forbidden {forbidden} expenditure prompt detected. Aborting safely."
             self.last_error_code = "ERR_GOLD_FORBIDDEN"
+            if gold_match is not None:
+                logger.info("[RESOURCES] Gold button of the dialog at (%.3f, %.3f), score %.2f.", *gold_match[:3])
+            self._keep_dialog_picture(screen_dialog, f"refused_{forbidden}")
             self._press_esc()
             self.sleep_fn(0.5)
             self._press_esc()
@@ -4917,7 +4942,7 @@ class BuildingUpgradeTask:
             screen_dialog = self._capture_screen()
             if self._refuse_gold_prompt(screen_dialog):
                 return BuildingUpgradeResult.INSUFFICIENT_RESOURCES
-            if self._match_landmark(screen_dialog, "building_resource_gold", threshold=.78) is not None:
+            if self._gold_button(screen_dialog, threshold=.78) is not None:
                 self.last_error_code = "ERR_GOLD_FORBIDDEN"
                 self._press_esc()
                 return BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED
@@ -4927,6 +4952,8 @@ class BuildingUpgradeTask:
         confirm_match = self._match_landmark(screen_dialog, "building_resource_confirm", roi_norm=confirm_ref)
         if confirm_match is None:
             confirm_match = self._match_landmark(screen_dialog, "building_resource_confirm")
+        if confirm_match is not None and confirm_match[1] > self.DIALOG_BOTTOM:
+            confirm_match = None                         # a button of the panel, not of the dialog
 
         if confirm_match is not None:
             self._click_norm(confirm_match[0], confirm_match[1])
@@ -4935,7 +4962,7 @@ class BuildingUpgradeTask:
                 return BuildingUpgradeResult.INSUFFICIENT_RESOURCES
             if used_resource_item:
                 after_use = self._capture_screen()
-                if self._match_landmark(after_use, "building_resource_gold", threshold=.78) is not None:
+                if self._gold_button(after_use, threshold=.78) is not None:
                     self.last_error_code = "ERR_GOLD_FORBIDDEN"
                     self._press_esc()
                     return BuildingUpgradeResult.GOLD_CONFIRMATION_BLOCKED
@@ -4948,6 +4975,7 @@ class BuildingUpgradeTask:
 
         # Dialog not recognized or failed
         self._error = "Resource dialog confirmation button not found"
+        self._keep_dialog_picture(screen_dialog, "dialog_not_known")
         self._press_esc()
         self.sleep_fn(0.5)
         self._press_esc()

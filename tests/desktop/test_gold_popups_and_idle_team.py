@@ -123,7 +123,7 @@ def test_building_task_never_touches_the_gold_button(monkeypatch, first, name):
     """first: popup hien ngay sau nut Nang cap (1) hoac sau khi da dung ruong (2)."""
     task = make("building_main_hall", picture("side_upgrade/hall_short_oil.png"), use_resources=True)
     popups, clicks = popup(name), []
-    monkeypatch.setattr(task, "_match_landmark", lambda screen, key, **k: (.5, .9) if key in (
+    monkeypatch.setattr(task, "_match_landmark", lambda screen, key, **k: (.5, .72) if key in (
         "building_resource_more" if screen is not popups and len(clicks) == 0 else "",
         "building_upgrade_confirm", "building_resource_confirm") else None)
 

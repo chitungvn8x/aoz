@@ -20,6 +20,7 @@ SKIP: Dict[str, str] = {
     "NO_EXPLORATION_AVAILABLE": "Chưa có lượt thám hiểm", "NO_HELP_NEEDED": "Không ai cần giúp", "SKILL_ON_COOLDOWN": "Kỹ năng đang hồi",
     "SKIPPED_NO_DONATION": "Hết lượt cống hiến", "QUEUE_FULL": "Các đoàn quân đang ở ngoài thành", "OUT_OF_MOBILITY": "Hết thể lực",
     "QUEUE_BUSY": "Đội xây đang bận, để lượt sau", "ALL_SLOTS_BUSY": "Các ô đều đang bận", "INSUFFICIENT_RESOURCES": "Thiếu tài nguyên, để lượt sau",
+    "GOLD_CONFIRMATION_BLOCKED": "Thiếu tài nguyên, rương trong túi không đủ, bot không dùng vàng",
     "RESOURCES_LACKING": "Thiếu tài nguyên, để lượt sau", "NO_RECRUIT_AVAILABLE": "Chưa có lượt chiêu mộ miễn phí", "NO_TROOPS": "Không còn quân để đi",
     "NO_TROOPS_AVAILABLE": "Không còn quân để đi", "NO_WOUNDED_OR_ACTION_NEEDED": "Không có thương binh", "NO_CHANCES_REMAINING": "Hết lượt trong ngày",
     "ALREADY_CLAIMED": "Đã nhận từ trước", "SKIPPED_ALREADY_CLAIMED": "Đã nhận từ trước", "SKIPPED_DISABLED": "Việc này đang tắt",

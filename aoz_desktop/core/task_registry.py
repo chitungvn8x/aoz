@@ -1512,7 +1512,7 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "title": "Lễ vật liên minh",
             "type": "boolean",
             "default": False,
-            "description": "Nhận nhiệm vụ liên minh hàng ngày, lễ vật liên minh và rương bảng xếp hạng. Tòa nhà không có hộp quà thì bỏ qua.",
+            "description": "Nhận nhiệm vụ liên minh hàng ngày, lễ vật liên minh và rương bảng xếp hạng. Tòa nhà không có hộp quà thì bỏ qua. Thành phố còn khai phá thì để sau.",
         },
         "enable_z_coin_shop": {
             "title": "Giao dịch xu Z",

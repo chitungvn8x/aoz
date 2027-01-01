@@ -113,6 +113,7 @@ class CityExpansionConfig:
     side_jobs: bool = True           # thieu tai nguyen thi cho doi xay nang mo / trai linh (side_upgrade)
     side_job_until: float = 0.0      # doi xay dang lam viec phu toi gio nay: khong tang toc cho no
     side_wait_until: float = 0.0     # lan truoc tim khap ma khong co viec phu nao hop: toi gio nay moi tim lai
+    side_quick: bool = False         # luot ghe ngan: viec phu la cong trinh dau tien hop dieu kien, khong tim ban thap nhat
     side_memory: Optional[Dict] = None    # cap thap nhat da biet cua tung loai (side_upgrade), do phai mo lai tung nha
     # Chi tim viec cho doi xay dang ranh roi dung: {"need": {...}, "short": [...]} cua cong trinh dang cho tai nguyen
     side_only: Optional[Dict] = None
@@ -1620,7 +1621,7 @@ class CityExpansionTask:
                   else "Khong con cong trinh chinh: tim viec cho doi xay")
         found = side_upgrade.run_side_job(self._building_config, self._raw_adapter, self._recovery(), self._wait, need, short,
                                           lambda text: self._log("SIDE", text), budget, lambda: self._wait(0), memory=self._side_memory,
-                                          groups=groups)
+                                          groups=groups, quick=self.config.side_quick)
         why = self._finish.summary
         if found.building:
             self.side_job = f"{found.building} Lv.{found.level}"

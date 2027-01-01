@@ -336,8 +336,11 @@ def _task_class():
 def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sleep_fn: Callable[[float], None],
                  need: Dict[str, int], short: List[str], note: Callable[[str], None],
                  budget_s: float = BUDGET_S, stopped: Callable[[], None] = lambda: None,
-                 memory: Optional[Dict[str, Dict[str, float]]] = None, groups: Any = DEFAULT_GROUPS) -> SideResult:
+                 memory: Optional[Dict[str, Dict[str, float]]] = None, groups: Any = DEFAULT_GROUPS,
+                 quick: bool = False) -> SideResult:
     """Tim va nang MOT cong trinh phu. ``stopped`` duoc goi giua cac buoc, nem loi khi nguoi dung bam dung.
+
+    ``quick`` (luot ghe ngan): nang ngay cong trinh dau tien dat dieu kien, khong di tim ban thap nhat.
 
     ``memory`` (rieng tung tai khoan, ham nay tu cap nhat) de lan sau khoi mo lai tung nha:
       floors  loai -> cap cua ban thap nhat nang duoc lan truoc. Cap chi tang, nen gap ban cap do la nang ngay.
@@ -358,7 +361,7 @@ def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sl
         task = SideTask(adapter, config, entry_recovery=recovery, sleep_fn=sleep_fn)
         task.need, task.pick, task.deadline, task.note = need, pick, deadline, note
         lowest = 1 if kind in GROUPS["garage"] + GROUPS["houses"] else MINE_FLOOR      # hai loai nay khong duoc nang mien phi
-        task.floor = max(lowest, int(floors.get(kind) or 0))
+        task.floor = float("inf") if quick else max(lowest, int(floors.get(kind) or 0))
         result = task.prepare().run()
         stopped()
         return task, result

@@ -135,7 +135,7 @@ FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     "market_speedup_build": ("Chợ đen: lấy Tăng tốc xây dựng", "Mua và đổi lấy, ưu tiên thứ ba."),
     "market_speedup_heal": ("Chợ đen: lấy Tăng tốc chữa trị", "Mua và đổi lấy, ưu tiên cuối."),
     "enable_soldier_promotion": ("Thăng chức binh sĩ", "Nhận lính đã thăng chức xong rồi gửi đợt mới: chỉ lính cấp I và II, cấp thấp trước, giữ nguyên số lượng game điền sẵn. Không có lính phù hợp thì bỏ qua. Không dùng vàng, không tăng tốc."),
-    "enable_alliance_gifts": ("Lễ vật liên minh", "Nhận nhiệm vụ liên minh hàng ngày, lễ vật liên minh và rương bảng xếp hạng. Tòa nhà không có hộp quà thì bỏ qua."),
+    "enable_alliance_gifts": ("Lễ vật liên minh", "Nhận nhiệm vụ liên minh hàng ngày, lễ vật liên minh và rương bảng xếp hạng. Tòa nhà không có hộp quà thì bỏ qua. Thành phố còn khai phá thì để sau."),
     "enable_z_coin_shop": ("Giao dịch xu Z", "Bán hết mảnh sĩ quan màu xanh lấy xu Z, dùng xu Z mua tăng tốc dùng chung và tăng tốc xây dựng. Không bán mảnh cam, không dùng vàng làm mới."),
     "z_sell_purple": ("Bán cả mảnh sĩ quan màu tím", "Bỏ chọn thì chỉ bán mảnh màu xanh."),
     "z_buy_orange": ("Mua mảnh sĩ quan màu cam", "Chỉ mua mảnh của các sĩ quan được chọn. Thứ tự mua: mảnh sĩ quan cam, mảnh thiết bị, rồi tăng tốc. Không đủ xu cho món ưu tiên thì mua món tiếp theo."),
