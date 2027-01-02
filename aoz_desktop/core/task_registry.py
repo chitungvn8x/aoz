@@ -219,6 +219,14 @@ GLOBAL_PARAMETER_METADATA: Dict[str, Dict[str, Any]] = {
         "type": "boolean",
         "default": False,
     },
+    "max_minutes": {
+        "title": "Thời gian đánh tối đa (phút)",
+        "description": "Hết thời gian này thì không gửi thêm xe, sang việc kế tiếp; thể lực còn lại để lượt sau. 0 = không giới hạn. Không tính sự kiện, quái siêu cấp và lúc bot làm việc khác trong khi chờ xe.",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 120,
+    },
     "search_only": {
         "title": "Chỉ tìm kiếm (Không đánh)",
         "description": "Chỉ tìm vị trí quái và định vị mục tiêu, không gửi quân tấn công",
@@ -800,6 +808,7 @@ TASK_UI_EXPLICIT_FIELDS: Dict[str, List[str]] = {
         "auto_level",
         "configured_level",
         "fleet_count",
+        "max_minutes",
         "enable_event_boss",
         "enable_iron_fist",
         "enable_elite_monster",
@@ -1065,6 +1074,7 @@ FALLBACK_SCHEMAS: Dict[str, Dict[str, Any]] = {
     },
     "monster_task": {
         "auto_level": dict(GLOBAL_PARAMETER_METADATA["auto_level"]),
+        "max_minutes": dict(GLOBAL_PARAMETER_METADATA["max_minutes"]),
         "configured_level": {
             "title": "Cấp độ quái mục tiêu",
             "type": "integer",
@@ -2316,6 +2326,7 @@ TASK_AUTHORITATIVE_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "configured_level": 8,
         "max_dispatches": 0,
         "fleet_count": 2,
+        "max_minutes": 0,
         "enable_event_boss": True,
         "enable_iron_fist": True,
         "enable_elite_monster": True,

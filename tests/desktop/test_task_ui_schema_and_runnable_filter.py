@@ -149,6 +149,7 @@ class TestTaskUiSchemaFiltering:
             "auto_level",
             "configured_level",
             "fleet_count",
+            "max_minutes",
             "enable_event_boss",
             "enable_iron_fist",
             "enable_elite_monster",

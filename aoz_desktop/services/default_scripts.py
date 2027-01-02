@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 SEEDED_SETTING_KEY = "default_scripts_seeded"
 MIGRATED_SETTING_KEY = "default_scripts_migrated"
+EARLY_MONSTER_MINUTES = 15      # a young city, mostly with one vehicle, took 25 minutes on average to use up its mobility
 
 DAILY_LIMITED_SCRIPT_ID = "default_daily_limited"
 CONTINUOUS_SCRIPT_ID = "default_continuous"
@@ -115,7 +116,7 @@ DEFAULT_SCRIPTS: List[Dict[str, Any]] = [
             ("alliance_help_task", {}),
             ("army_task", {"target_level": 0, "cond_from_level": 8}),
             ("monster_task", {"auto_level": True, "cond_from_level": 8, "cond_max_runs": 2, "cond_min_hours": 6,
-                              "cond_rest_hours": 4}),
+                              "cond_rest_hours": 4, "max_minutes": EARLY_MONSTER_MINUTES}),
             # Below level 15 a random pick can only be food or oil (gather_task.RESOURCE_CITY_LEVEL).
             ("gather_task", {"random_resource": True, "max_level": 6, "fleet_count": 2}),
         ],
@@ -161,8 +162,18 @@ def _drop_revival_plan(storage) -> None:
         storage.save_script(script)
 
 
-# Each runs once per storage, so a user who puts the task back keeps it.
-MIGRATIONS = {"new_account_without_revival_plan": _drop_revival_plan}
+def _limit_early_monsters(storage) -> None:
+    """2027-01-02: the first template stops after 15 minutes of monsters. A number the user has set stays."""
+    script = storage.get_script(EARLY_SCRIPT_ID)
+    steps = [t for t in (script.tasks if script else []) if t.task_key == "monster_task" and "max_minutes" not in (t.config or {})]
+    for step in steps:
+        step.config = {**(step.config or {}), "max_minutes": EARLY_MONSTER_MINUTES}
+    if steps:
+        storage.save_script(script)
+
+
+# Each runs once per storage, so a user who changes it back keeps that.
+MIGRATIONS = {"new_account_without_revival_plan": _drop_revival_plan, "early_monster_minutes": _limit_early_monsters}
 
 
 def migrate_default_scripts(script_service) -> None:

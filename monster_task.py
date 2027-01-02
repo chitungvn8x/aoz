@@ -65,6 +65,7 @@ class MonsterResult(Enum):
     INVALID_LEVEL = "INVALID_LEVEL"
     MAIN_CITY_UNREACHABLE = "MAIN_CITY_UNREACHABLE"
     OUT_OF_MOBILITY = "OUT_OF_MOBILITY"
+    TIME_LIMIT = "TIME_LIMIT"            # max_minutes used up; mobility may be left
     QUEUE_FULL = "QUEUE_FULL"
     STOPPED = "STOPPED"
 # Longest total wait for a fleet to come home while its countdown is readable,
@@ -115,6 +116,7 @@ class MonsterConfig:
     wait_home_at_end: bool = True  # False: Gather runs later in the script and waits for these fleets itself
     auto_level: bool = False  # True: the level is computed so that every fleet wins; configured_level is the fallback
     ledger: Any = None  # monster_auto.MonsterLedger of the account (auto_level)
+    max_minutes: float = 0  # 0 = no limit; time spent on other tasks while fleets are out does not count
 
 
 @dataclass
@@ -2812,6 +2814,11 @@ class MonsterTask:
             poll_interval = getattr(self.config, 'poll_interval', 5.0)
             dispatch_count = 0
             consecutive_transition_failures = 0
+            time_limit = max(0.0, float(getattr(self.config, 'max_minutes', 0) or 0)) * 60.0
+            loop_start = time.monotonic()       # moved on by the time other tasks take
+
+            def _time_is_up(ahead: float = 0.0) -> bool:
+                return bool(time_limit and dispatch_count and time.monotonic() - loop_start + ahead >= time_limit)
 
             # Marches already on the map before this task (gather etc.). Read
             # as visible bars + hidden "X Nhiều hơn" count, confirmed twice.
@@ -2840,9 +2847,20 @@ class MonsterTask:
                 return MonsterLoopResult(total_dispatches=dispatch_count, terminal_reason=reason,
                                          start_active_fleets=start_active)
 
+            def _out_of_time():
+                """Like the end of the mobility: the fleets still out come home while the script goes on."""
+                print(f"[MonsterLoop] Time limit of {time_limit / 60:g} min reached after {dispatch_count} dispatches.")
+                if getattr(self.config, "wait_home_at_end", True):
+                    tracker.wait_for_all_fleets_return(self.adapter, poll_interval=poll_interval,
+                                                       cancel_check=getattr(self, "check_cancelled", None))
+                self._ensure_world_map()
+                return _result(MonsterResult.TIME_LIMIT)
+
             while True:
                 if limit is not None and dispatch_count >= limit:
                     return _result(MonsterResult.SUCCESS)
+                if _time_is_up():
+                    return _out_of_time()
 
                 # Proactive queue check: measure active fleets on World Map
                 if fleet_count is not None:
@@ -2914,7 +2932,9 @@ class MonsterTask:
                             if home_in >= MIN_AWAY_S:
                                 print(f"[MonsterLoop] All fleets out, first one home in about {home_in:.0f}s. "
                                       "Running other tasks meanwhile.")
+                                away_from = time.monotonic()
                                 worked = self.run_while_waiting(home_in)
+                                loop_start += time.monotonic() - away_from
                                 if worked is None:
                                     return _result(MonsterResult.STOPPED)
                                 if worked:
@@ -2927,6 +2947,10 @@ class MonsterTask:
                                     fleet_gate_deadline = fleet_gate_start + timeout
                                     continue
                                 self.run_while_waiting = None
+
+                        if time_limit and dispatch_count and (
+                                _time_is_up() or _time_is_up(self._seconds_until_fleet_home(tracker, sc_verify))):
+                            return _out_of_time()       # the next fleet would only be home after the limit
 
                         print(f"[MonsterLoop] All {fleet_count} fleets occupied ({active} on map). "
                               f"Waiting for a fleet to return at WORLD_MAP_READY ({poll_interval}s polling)...")

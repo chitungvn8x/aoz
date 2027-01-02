@@ -1002,6 +1002,10 @@ class UnifiedTaskAdapter:
             if screenshot_dir is not None and not isinstance(screenshot_dir, str):
                 raise ValueError("screenshot_dir must be a string or null")
 
+            max_minutes = as_int("max_minutes", cfg.get("max_minutes", 0) or 0)
+            if max_minutes < 0:
+                raise ValueError("max_minutes must be zero or greater")
+
             m_cfg = MonsterConfig(
                 configured_level=configured_level,
                 screenshot_dir=screenshot_dir,
@@ -1012,6 +1016,7 @@ class UnifiedTaskAdapter:
                 fleet_count=fleet_count,
                 use_preset=as_bool("use_preset", cfg.get("use_preset", True)),
                 override_preset=as_bool("override_preset", cfg.get("override_preset", False)),
+                max_minutes=max_minutes,
             )
         except ValueError as exc:
             return TaskExecutionResult(
@@ -1065,6 +1070,7 @@ class UnifiedTaskAdapter:
             MonsterResult.FOUND,
             MonsterResult.QUEUE_FULL,
             MonsterResult.OUT_OF_MOBILITY,
+            MonsterResult.TIME_LIMIT,
         )
         res_str = raw_res.value if hasattr(raw_res, "value") else str(raw_res)
         telemetry: Dict[str, Any] = {}
@@ -1080,6 +1086,8 @@ class UnifiedTaskAdapter:
             }
             summary += (f" (dispatched={loop_result.total_dispatches}, "
                         f"marches_on_map_at_start={start_active})")
+            if raw_res == MonsterResult.TIME_LIMIT:
+                summary += f"; đủ {max_minutes} phút đánh quái, thể lực còn lại để lượt sau"
             logger.info("[MonsterAdapter] %s", summary)
         if m_cfg.auto_level and m_cfg.ledger is not None:
             summary += f"; {m_cfg.ledger.describe() or 'chưa chọn được cấp quái'}"

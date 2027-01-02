@@ -118,6 +118,7 @@ FIELD_LOCALIZATION_VI: Dict[str, Tuple[str, str]] = {
     "max_level": ("Cấp độ mỏ tối đa", "Cấp bậc mỏ tài nguyên cao nhất tìm kiếm"),
     "fleet_count": ("Số xe tối đa (Fleets)", "Số xe/đạo quân tối đa hoạt động đồng thời trên bản đồ (mặc định 2). Chia đều quân theo số xe, xe về tiếp tục đánh."),
     "max_dispatches": ("Giới hạn tổng số lượt đánh", "Tổng số lượt xuất quân tối đa (0 = Không giới hạn, đánh đến khi hết thể lực/xăng)"),
+    "max_minutes": ("Thời gian đánh tối đa (phút)", "Hết thời gian này thì không gửi thêm xe, sang việc kế tiếp; thể lực còn lại để lượt sau. 0 = không giới hạn. Không tính sự kiện, quái siêu cấp và lúc bot làm việc khác trong khi chờ xe."),
     "max_scan_passes": ("Số lượt quét tìm mỏ", "Số lần quét khu vực xung quanh trước khi kết thúc tác vụ"),
     "use_preset": ("Tổng số quân các xe bằng nhau", ""),
     "override_preset": ("Tối ưu hóa tỷ lệ lính", "Tự động phân bổ lại tỷ lệ các loại lính tối ưu khi xuất trận"),
