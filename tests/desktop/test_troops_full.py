@@ -334,6 +334,26 @@ def test_counts_after_collecting_and_then_decides(due, before, after, recruits):
     assert t.run_recruitment.called is recruits and t._close_army_menu.call_count == int(due or not recruits)
 
 
+@pytest.mark.parametrize("enough", [True, False])
+@pytest.mark.parametrize("second_ok", [True, False])
+def test_slots_covered_before_the_garage_are_collected_after_it(enough, second_ok):
+    t = army()
+    t.troop_ledger, t.check_troops = Ledger(True, enough), MagicMock()
+    passes = []
+
+    def collect(close_menu_on_exit=True, again=False):
+        passes.append((close_menu_on_exit, again))
+        t.collected_count = 3 if again else 1
+        t._skipped_slots = [] if again else ["r1c1", "r1c2", "r1c3"]
+        return t._build_result(second_ok or not again, "SUCCESS")
+
+    t.run_collection = collect
+    res = t.run()
+    assert passes == [(False, False), (enough, True)]       # the menu stays open for the recruitment
+    assert res.success is second_ok and res.collected_count == 3 and "bỏ qua" not in (res.summary or "")
+    assert t.run_recruitment.called is (second_ok and not enough)
+
+
 def test_switched_off_never_goes_to_the_garage():
     t = army(stop_when_full=False)
     t.troop_ledger, t.check_troops = Ledger(True, True), MagicMock()

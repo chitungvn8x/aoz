@@ -1688,6 +1688,8 @@ class CityExpansionTask:
         """
         progress = tuple(self.stats.values())
         if progress != self._after_progress:
+            if self._after_progress:
+                self._beacon_tries = 0         # Chu thanh vua len cap co the mo o moi (Longan 02/01/2027: 3 lan thu da het o o cu)
             self._after_progress, self._view_resets, self._label_taps = progress, 0, 0
         label = find_lock_label(img)
         if label and self._label_taps < 3:

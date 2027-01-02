@@ -91,6 +91,35 @@ def test_one_odd_slot_is_left_alone(monkeypatch):
     assert len(calls) == 1 + ArmyTask.COLLECTION_UNKNOWN_RESCANS
 
 
+TOP_ROW = ("r1c1", "r1c2", "r1c3")
+
+
+@pytest.mark.parametrize("looks", [3, 5, ArmyTask.COLLECTION_RIBBON_RESCANS])
+def test_event_ribbon_over_the_top_row_is_waited_out(monkeypatch, looks):
+    """Farm, 2027-01-02: 14 runs left finished soldiers behind a ribbon that was gone seconds later."""
+    reads = [ArmySlotState.UNKNOWN] * looks + [ArmySlotState.READY, ArmySlotState.NOT_READY]
+    task, calls = _collection_task(monkeypatch, reads, odd=TOP_ROW)
+    claimed = []
+    monkeypatch.setattr(task, "_click_collect", lambda facility, slot_id=None: claimed.append(slot_id) or True)
+    result = task.run_collection(close_menu_on_exit=False)
+    assert result.success and result.result_type == "SUCCESS" and result.collected_count == 1
+    assert claimed == ["r1c1"] and task.saved == [] and len(calls) == looks + 2
+
+
+def test_top_row_that_stays_covered_is_left_alone(monkeypatch):
+    task, calls = _collection_task(monkeypatch, [ArmySlotState.UNKNOWN] * 20, odd=TOP_ROW)
+    result = task.run_collection(close_menu_on_exit=False)
+    assert result.success and result.result_type == "PARTIAL_SUCCESS" and task.saved == ["unknown_slot_r1c1_r1c2_r1c3"]
+    assert len(calls) == 1 + ArmyTask.COLLECTION_RIBBON_RESCANS
+
+
+def test_second_pass_adds_to_the_first(monkeypatch):
+    task, _ = _collection_task(monkeypatch, [ArmySlotState.READY, ArmySlotState.NOT_READY], odd=TOP_ROW)
+    monkeypatch.setattr(task, "_click_collect", lambda facility, slot_id=None: True)
+    task.collected_count = 4
+    assert task.run_collection(close_menu_on_exit=False, again=True).collected_count == 5
+
+
 def test_building_not_built_yet_is_no_odd_slot(monkeypatch):
     pytest.importorskip("winrt.windows.media.ocr")
     screen = _screen("ready")                            # its technology workshop says "Chưa xây dựng"

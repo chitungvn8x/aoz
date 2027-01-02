@@ -1606,13 +1606,20 @@ class ArmyTask:
         return self._build_result(True, ArmyResultType.SUCCESS.value)
 
     COLLECTION_UNKNOWN_RESCANS = 2
+    # The point ribbon of an event slides over the status line of the whole top row after a claim. Farm,
+    # 2027-01-02: gone 4 to 7.5 s later, when the bot had given up after 4.5 s. One look takes 1.5 to 2 s.
+    COLLECTION_RIBBON_RESCANS = 8
+    TOP_ROW_SLOTS = frozenset({"r1c1", "r1c2", "r1c3"})
 
-    def run_collection(self, close_menu_on_exit: bool = True) -> ArmyTaskResult:
-        """Troop Collection: per READY slot click collect_button -> IDLE until none LEFT."""
+    def run_collection(self, close_menu_on_exit: bool = True, again: bool = False) -> ArmyTaskResult:
+        """Troop Collection: per READY slot click collect_button -> IDLE until none LEFT.
+
+        again: a second pass of the same run, its claims are added to the first ones.
+        """
         if not self._open_army_menu():
             self._recover_to_main_city_best_effort()
             return self._build_result(False, ArmyResultType.FAILED.value, error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
-        collected = 0
+        collected = self.collected_count if again else 0
         unknown_rescans = 0
         self._skipped_slots = []
         while True:
@@ -1642,7 +1649,8 @@ class ArmyTask:
                     print(f"[ArmyTask] Collection UNKNOWN slots: {unknown_slots}")
                     # Right after a claim the reward toast hides the top row for
                     # a moment (Farm_Phone_03, 2026-12-23): read again first.
-                    if unknown_rescans < self.COLLECTION_UNKNOWN_RESCANS:
+                    covered = self.TOP_ROW_SLOTS <= set(unknown_slots) < set(COLLECT_SLOT_IDS)
+                    if unknown_rescans < (self.COLLECTION_RIBBON_RESCANS if covered else self.COLLECTION_UNKNOWN_RESCANS):
                         unknown_rescans += 1
                         time.sleep(1.0)
                         continue
@@ -1738,6 +1746,12 @@ class ArmyTask:
                 self._last_result = self._build_result(False, ArmyResultType.FAILED.value,
                                                        error_code=ArmyErrorCode.ERR_UNKNOWN_STATE.value)
                 return self._last_result
+            if self._skipped_slots:                  # a minute has passed: what covered them is gone
+                col_result = self.run_collection(close_menu_on_exit=enough, again=True)
+                if not col_result.success:
+                    self.lifecycle_state = "FAILED"
+                    self._last_result = col_result
+                    return col_result
         if _as_bool(self.config.stop_when_full) and enough:
             if not checked:                          # after a check the menu is closed already
                 self._close_army_menu()

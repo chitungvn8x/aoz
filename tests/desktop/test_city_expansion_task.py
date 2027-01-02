@@ -540,6 +540,20 @@ def test_next_plot_is_attacked_when_the_plan_icon_is_gone():
     assert task.stats["battles_skipped"] == 1
 
 
+def test_beacon_is_tried_again_after_progress():
+    """Longan 02/01/2027: 3 lan thu het o cot sang cu, Chu thanh len cap mo o moi ma bot khong nhin nua."""
+    game, task, _ = play({"busy_city": SPEEDUP_STATES["busy_city"]}, "busy_city")
+    img = frame("beacon_short")
+    task._wait = lambda s: None
+    task._reset_view = lambda i: None
+    task._after_progress, task._beacon_tries = (), 3
+    task._continue_after_plan(img)
+    assert task._beacon_tries == 3                     # chua co gi moi: khong thu lai cot sang cu
+    task.stats["battles_started"] += 1
+    task._continue_after_plan(img)
+    assert task._beacon_tries == 0
+
+
 def test_next_plot_that_does_not_react_ends_the_run():
     toggle = (30, 799, 12)
     game, task, result = play({"plot": ("beacon_short", [(*toggle, "world")], None),
