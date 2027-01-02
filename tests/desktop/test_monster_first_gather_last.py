@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+import entry_recovery
 import monster_task as mt
 from aoz_desktop.core.models import ScriptTaskItem
 from aoz_desktop.core.storage import EncryptedLocalStorage
@@ -252,9 +253,9 @@ def test_loop_stops_when_told_to(monkeypatch):
 
 # ---------------------------------------------------------- gather adapter
 
-def _gather(rows, counts, returns, plan_size=2, fleet_count=3):
+def _gather(rows, counts, returns, plan_size=2, fleet_count=3, vehicles=3, counted=None):
     """Run the gather adapter; the fake task sends fleets as GatherTask.run does."""
-    typed, waits = [], []
+    typed, waits, looks = [], [], []
     dev = SimpleNamespace(serial="me", click=lambda *a: None,
                           capture_game_area=lambda: np.zeros((822, 400, 3), np.uint8))
     inst = MagicMock()
@@ -296,10 +297,13 @@ def _gather(rows, counts, returns, plan_size=2, fleet_count=3):
          patch("fleet_tracker.FleetTracker.wait_for_fleet_return", wait), \
          patch("formation_ratio.apply_formation_ratio", ratio), \
          patch("aoz_desktop.core.debug_frames.save_debug_frame"), \
+         patch.object(entry_recovery.EntryRecovery, "ensure_entry_state", lambda self, target, **k: (True, target)), \
+         patch("vehicle_count.count_vehicles", lambda army: looks.append(1) or counted), \
          patch("gather_share.MONSTER_WAIT_CEILING_S", 300.0 if returns else 0.0):
         res = UnifiedTaskAdapter("gather_task", dev).execute({
             "resource_type": "oil", "fleet_count": fleet_count, "estimated_gather_time": "01:00:00",
-            "_monster_plan_size": plan_size})
+            "_monster_plan_size": plan_size, "_vehicles": vehicles})
+    assert len(looks) == int(vehicles is None and fleet_count > 1)      # one look at most, none when it is known
     return res, typed, waits, seen
 
 
@@ -311,6 +315,32 @@ def test_gather_sends_one_fleet_then_waits_for_the_last_monster_fleet():
     assert res.success and typed == [67, 50, None]   # None = 100 %, nothing typed
     assert waits == [2]                              # 1 monster + 1 gather on the map
     assert set(seen) == {2}                          # no preset is selected or saved
+
+
+@pytest.mark.parametrize("vehicles, counted", [("seen", None), (None, "look")])
+@pytest.mark.parametrize("has, wanted, sent", [(1, 3, 1), (2, 3, 2), (3, 3, 3), (3, 2, 2), (1, 1, 1)])
+def test_gather_shares_among_the_vehicles_of_the_city(vehicles, counted, has, wanted, sent):
+    """Farm, 2027-01-02: 3 set, 1 vehicle there: 33% of the troops left and a refill was planned for 30 min later."""
+    res, typed, _, _ = _gather([], 0, [], plan_size=None, fleet_count=wanted,
+                               vehicles=has if vehicles else None, counted=has if counted else None)
+    assert res.success and len(typed) == sent and res.telemetry["fleet_count"] == sent
+
+
+def test_gather_keeps_the_setting_when_the_vehicles_are_not_read():
+    res, typed, _, _ = _gather([], 0, [], plan_size=None, fleet_count=3, vehicles=None)
+    assert res.success and len(typed) == 3
+
+
+def test_gather_one_vehicle_still_out_with_monsters():
+    """The only vehicle is on its way home from a monster: wait for it, then send everything."""
+    res, typed, waits, _ = _gather([MONSTER_ROW], 1, [(True, 0)], plan_size=1, vehicles=1)
+    assert res.success and typed == [None] and waits == [1]
+
+
+def test_gather_one_vehicle_already_gathering():
+    row = {"text": "Thu thap (Tien hanh) | 02.10.00", "seconds": 7800, "gathering": True}
+    res, typed, _, _ = _gather([row], 1, [], plan_size=1, vehicles=1)
+    assert res.result_type == "QUEUE_FULL" and typed == [] and not res.telemetry["refill_retry"]
 
 
 def test_gather_sends_what_it_can_when_the_monster_fleet_stays_away():

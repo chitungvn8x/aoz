@@ -206,7 +206,6 @@ def test_filler_jobs_keep_their_own_rules():
     import side_upgrade
     side_task = side_upgrade._task_class()[0]
     assert side_task._resolve_dependencies is not bu.BuildingUpgradeTask._resolve_dependencies      # no limit check there
-    assert side_task._evaluate_candidate is not bu.BuildingUpgradeTask._evaluate_candidate
 
 
 def test_form_saves_only_allowed_levels():

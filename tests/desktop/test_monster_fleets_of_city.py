@@ -114,7 +114,8 @@ def fight(monkeypatch, real, wanted, auto=True, in_city=True, **more):
     monkeypatch.setattr(mt.MonsterTask, "run_loop", run_loop)
     adapter = UnifiedTaskAdapter("monster_task", SimpleNamespace(serial="x"))
     more.get("prepare", lambda a: None)(adapter)
-    adapter._run_monster_task({"auto_level": auto, "fleet_count": wanted, "max_dispatches": 0, "_max_dispatches_explicit": True})
+    res = adapter._run_monster_task({"auto_level": auto, "fleet_count": wanted, "max_dispatches": 0, "_max_dispatches_explicit": True})
+    assert res.telemetry.get("vehicles") == (real if seen["looks"] and isinstance(real, int) else None)   # for the gather run
     return seen
 
 

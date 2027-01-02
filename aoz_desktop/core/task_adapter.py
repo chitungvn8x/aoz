@@ -509,7 +509,9 @@ class UnifiedTaskAdapter:
         mapped_res_type = GATHER_RESOURCE_MAP.get(raw_res_type, raw_res_type)
 
         raw_fc = cfg.get("fleet_count")
-        fleet_count = int(raw_fc) if raw_fc is not None else 2
+        # Farm, 2027-01-02: 3 fleets set, 1 vehicle in the city: it left with 33% of the troops and the bot
+        # came back after 30 minutes to fill two places that do not exist.
+        fleet_count = self._fleets_of_city(int(raw_fc) if raw_fc is not None else 2, cfg.get("_vehicles"))
         max_level = int(cfg.get("max_level", 6)) if cfg.get("max_level") is not None else 6
         target_max_lvl = max(1, min(6, max_level))
 
@@ -885,23 +887,28 @@ class UnifiedTaskAdapter:
             logger.exception("[MonsterAdapter] %s failed; continuing with the other monsters", label)
             return f"; {label} lỗi: {exc}"
 
-    def _fleets_of_city(self, wanted: Optional[int]) -> Optional[int]:
-        """Fleets to share the troops among: the number set by the user, but never more than the city has."""
+    def _fleets_of_city(self, wanted: Optional[int], has: Optional[int] = None) -> Optional[int]:
+        """Fleets to share the troops among: the number set by the user, but never more than the city has.
+
+        has: vehicles counted by an earlier task of the same visit; the menu is opened only without it.
+        """
         if not wanted or wanted < 2:
             return wanted
         from vehicle_count import ROW, count_vehicles
-        has = None
+        name = "GatherAdapter" if self.canonical_key == "gather_task" else "MonsterAdapter"
         try:
             from army_task import ArmyConfig, ArmyTask
             from entry_recovery import EntryRecovery, EntryState
             # ArmyTask does not recognise every World Map (S10+, 2027-01-01), and this task starts there.
-            if EntryRecovery(self.device_adapter).ensure_entry_state(EntryState.MAIN_CITY, max_attempts=3)[0]:
+            if has is None and EntryRecovery(self.device_adapter).ensure_entry_state(
+                    EntryState.MAIN_CITY, max_attempts=3)[0]:
                 has = count_vehicles(ArmyTask(self.device_adapter, ArmyConfig()))
         except Exception:
             self._monster_stop_check()
-            logger.exception("[MonsterAdapter] The vehicles of the city could not be counted")
+            logger.exception("[%s] The vehicles of the city could not be counted", name)
         self._monster_stop_check()
-        logger.info("[MonsterAdapter] Vehicles in the city: %s, configured: %d.",
+        self._vehicles = has
+        logger.info("[%s] Vehicles in the city: %s, configured: %d.", name,
                     "not read" if has is None else f"{has} or more" if has >= ROW else has, wanted)
         return wanted if has is None or has >= ROW else min(wanted, has)
 
@@ -1089,6 +1096,8 @@ class UnifiedTaskAdapter:
             if raw_res == MonsterResult.TIME_LIMIT:
                 summary += f"; đủ {max_minutes} phút đánh quái, thể lực còn lại để lượt sau"
             logger.info("[MonsterAdapter] %s", summary)
+        if getattr(self, "_vehicles", None) is not None:
+            telemetry["vehicles"] = self._vehicles       # the gather run of this visit shares by it too
         if m_cfg.auto_level and m_cfg.ledger is not None:
             summary += f"; {m_cfg.ledger.describe() or 'chưa chọn được cấp quái'}"
         summary += event_note + fist_note + elite_note

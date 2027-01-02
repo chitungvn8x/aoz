@@ -101,10 +101,10 @@ def test_between_two_full_visits_only_building_and_gathering(farm):  # noqa: F81
     farm.runner.FULL_VISIT_S = RunFlow.FULL_VISIT_S
     farm.results[EXPAND] = wakes_at(40, result_type="OUT_OF_SPEEDUPS")
     farm.run(EARLY)
-    assert "monster_task" in farm.ran and farm.configs[EXPAND]["side_quick"] is False
+    assert "monster_task" in farm.ran
     farm.wake(EARLY, building=-1)
     assert farm.run(EARLY) is True and farm.ran == [EXPAND, "gather_task"]
-    assert farm.configs[EXPAND]["side_quick"] is True and farm.why["quest_task"].startswith("Lượt ghé ngắn")
+    assert farm.why["quest_task"].startswith("Lượt ghé ngắn")
     assert farm.due(EARLY) == 40
 
     farm.run(EARLY, priority=-1)                                    # "run now" is always the whole script
@@ -112,7 +112,7 @@ def test_between_two_full_visits_only_building_and_gathering(farm):  # noqa: F81
     ledger = RunLedger(farm.storage, farm.a.id)
     ledger._save(f"full_visit:{EARLY}", {"last_ok": time.time() - 4 * 3600 - 5})
     farm.run(EARLY)
-    assert "quest_task" in farm.ran and farm.configs[EXPAND]["side_quick"] is False
+    assert "quest_task" in farm.ran
 
 
 def test_other_scripts_have_no_short_visits(farm):  # noqa: F811
@@ -134,16 +134,6 @@ def test_a_visit_that_was_stopped_does_not_count_as_full(farm):  # noqa: F811
     farm.results["read_email_task"] = stop
     farm.run(EARLY)
     assert farm.runner._full_visit_at(farm.a.id, EARLY) == 0
-
-
-def test_quick_filler_takes_the_first_building_that_fits(monkeypatch):
-    copies, memory = {"building_farm": [8, 6, 7]}, {}
-    game = side.Fake(monkeypatch, copies)
-    got = game.go(quick=True, memory=memory)
-    assert game.pressed == [("building_farm", 8)] and len(game.runs) == 1 and got.level == 8 and not memory["floors"]
-    dear = side.Fake(monkeypatch, copies, costs={("building_farm", 8): side.rows(oil=(192170, 150000))})
-    dear.go(quick=True)
-    assert dear.pressed == [("building_farm", 6)]                  # the rules themselves stay
 
 
 # -- research and pictures ---------------------------------------------------------------------------------------------------

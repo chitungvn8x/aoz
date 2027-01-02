@@ -137,8 +137,8 @@ def test_only_ticked_buildings_are_opened(monkeypatch):
     game = Fake(monkeypatch, {"building_farm": [5], "building_camp": [5], "building_garage": [7], "building_house": [4, 2, 3]})
     assert game.go(groups=("garage",)).building == "building_garage"
     game.runs, game.pressed = [], []
-    assert game.go(groups=("houses",)).level == 2                     # the lowest one, also below level 5
-    assert {kind for kind, _ in game.runs} == {"building_house"}
+    assert game.go(groups=("houses",)).level == 4                     # the first one that fits, also below level 5
+    assert set(game.runs) == {"building_house"}
 
 
 @pytest.mark.parametrize("picked,calls", [(None, 1), (["houses"], 1), ([], 0)])

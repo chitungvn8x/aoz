@@ -1708,7 +1708,7 @@ class ProfileRunner(QObject, RunFlow):
             cycle_key = (profile.id, account_id, script_id)
             offset = self.scheduler._task_offsets.get(cycle_key, 0)
             from aoz_desktop.services.script_service import has_monster_and_gather
-            self._monster_plan_size = None
+            self._monster_plan_size = self._vehicles_seen = None
             self._run_while_waiting = None
             self._gather_follows = has_monster_and_gather(script.tasks, self.script_service.registry.normalize_key)
             done_early = set()  # steps already run while monster fleets were out
@@ -2346,6 +2346,7 @@ class ProfileRunner(QObject, RunFlow):
                 memory = self._gather_memory.get((account_id, script_id), {})
                 cfg_copy["_refill_retries"] = memory.get("refills", 0)
                 cfg_copy["_gather_fleets"] = memory.get("fleets")
+                cfg_copy["_vehicles"] = getattr(self, "_vehicles_seen", None)
                 if getattr(self, "_gather_follows", False):
                     cfg_copy["_monster_plan_size"] = getattr(self, "_monster_plan_size", None)
             elif task_key == "monster_task":
@@ -2391,7 +2392,6 @@ class ProfileRunner(QObject, RunFlow):
                 progress = self.profile_service.city_progress(account_id)
                 cfg_copy.update({k: progress[k] for k in ("target_pressed", "side_job_until", "side_wait_until", "side_memory", "tap_points") if progress.get(k)})
                 cfg_copy["save_frames"] = True
-                cfg_copy["side_quick"] = self._build_visit
                 if filler is not None:
                     cfg_copy.update(side_only=filler, max_runtime_s=900.0)
                     cfg_copy["filler_buildings"] = filler.get("filler_buildings", cfg_copy.get("filler_buildings"))
@@ -2792,6 +2792,7 @@ class ProfileRunner(QObject, RunFlow):
 
             if task_key == "monster_task":
                 sent = dict(getattr(res, "telemetry", None) or {})
+                self._vehicles_seen = sent.get("vehicles", getattr(self, "_vehicles_seen", None))
                 if sent.get("dispatched_fleets"):
                     self._monster_plan_size = sent.get("plan_size")
 

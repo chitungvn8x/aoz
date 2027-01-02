@@ -128,12 +128,11 @@ class Fake:
 
         def run(task, cancel_token=None):
             kind, task._start_time = task.config.target_building, time.time()
-            fake.runs.append((kind, task.pick and task.pick.level))
+            fake.runs.append(kind)
             assert not task.config.use_resources and not task.config.search_other_zones
             copies = fake.city.get(kind, [])
-            for n, level in enumerate(copies):
+            for level in copies:
                 fake.now = kind, level
-                task.here = (f"Z{n}", .5, .5)
                 if task._resolve_dependencies() == B.SUCCESS:
                     fake.pressed.append((kind, level))
                     task._build_done_at = 5000.0
@@ -156,17 +155,19 @@ class Fake:
                                self.notes.append, **kw)
 
 
-def test_lowest_copy_is_upgraded_and_only_one(monkeypatch):
+def test_first_copy_that_fits_is_upgraded_and_only_one(monkeypatch):
+    """Nguoi dung 02/01/2027: duoi 2 gio, khong ruong, khong tang toc la nang; khong tim ban thap nhat."""
     game = Fake(monkeypatch, {"building_farm": [8, 6, 7], "building_oil_refinery": [6]})
     got = game.go()
-    assert game.pressed == [("building_farm", 6)] and (got.building, got.level) == ("building_farm", 6)
-    assert game.runs == [("building_farm", None), ("building_farm", 6)] and got.done_at > 5000
+    assert game.pressed == [("building_farm", 8)] and (got.building, got.level) == ("building_farm", 8)
+    assert game.runs == ["building_farm"] and got.done_at > 5000
 
 
-def test_a_level_five_mine_is_taken_at_once(monkeypatch):
-    game = Fake(monkeypatch, {"building_farm": [7, 5, 6]})
+def test_a_copy_over_two_hours_is_passed_by(monkeypatch):
+    game = Fake(monkeypatch, {"building_farm": [9, 6, 7]})
+    monkeypatch.setattr(su, "read_clock", lambda img: 7201 if game.now[1] == 9 else 7200)
     game.go()
-    assert game.pressed == [("building_farm", 5)] and len(game.runs) == 1
+    assert game.pressed == [("building_farm", 6)] and game.runs == ["building_farm"]
 
 
 def test_too_dear_copy_falls_back_to_the_next_then_the_next_kind(monkeypatch):
@@ -195,43 +196,17 @@ def test_unconfirmed_press_is_never_followed_by_a_second_one(monkeypatch):
     assert game.pressed == [("building_farm", 5)] and got.building == "building_farm" and got.done_at
 
 
-def test_known_lowest_level_saves_opening_every_copy(monkeypatch):
-    game, memory = Fake(monkeypatch, {"building_farm": [8, 6, 7, 6]}), {}
-    game.go(memory=memory)
-    assert memory["floors"] == {"building_farm": 6}
-    game.city["building_farm"], game.runs = [8, 7, 7, 6], []
-    game.go(memory=memory)
-    assert game.pressed[-1] == ("building_farm", 6) and len(game.runs) == 1          # nang ngay, khong di vong hai
-    game.city["building_farm"], game.runs = [8, 7, 7, 7], []
-    game.go(memory=memory)
-    assert game.pressed[-1] == ("building_farm", 7) and memory["floors"] == {"building_farm": 7}
-
-
-def test_a_lowest_copy_that_is_not_found_again_does_not_waste_the_others(monkeypatch):
-    """Farm 29/12: ban Lv.8 khong tim lai duoc, Lv.9 va Lv.10 bi bo, doi xay nghi 40 phut."""
-    game = Fake(monkeypatch, {"building_farm": [10, 8, 9]})
-    walk = bu.BuildingUpgradeTask.run
-
-    def run(task, cancel_token=None):
-        if task.pick is not None:
-            game.city["building_farm"] = [10, 9]
-        return walk(task, cancel_token)
-    monkeypatch.setattr(bu.BuildingUpgradeTask, "run", run)
-    assert game.go().level == 9 and game.pressed == [("building_farm", 9)]
-    assert any("khong tim lai duoc ban Lv.8" in n for n in game.notes)
-
-
 def test_a_kind_that_waits_for_the_main_hall_is_not_opened_again_for_hours(monkeypatch):
     game, memory = Fake(monkeypatch, {"building_farm": [8], "building_camp": [10]}, {("building_farm", 8): rows(hall=False)}), {}
     game.go(memory=memory)
     assert set(memory["skip"]) == {"building_farm", "building_camp"}
     game.runs = []
     game.go(memory=memory)
-    assert not {"building_farm", "building_camp"} & {k for k, _ in game.runs}
+    assert not {"building_farm", "building_camp"} & set(game.runs)
     memory["skip"] = dict.fromkeys(memory["skip"], time.time() - 1)
     game.runs = []
     game.go(memory=memory)
-    assert {"building_farm", "building_camp"} <= {k for k, _ in game.runs}
+    assert {"building_farm", "building_camp"} <= set(game.runs)
 
 
 def test_lack_of_resources_is_looked_at_again_next_time(monkeypatch):

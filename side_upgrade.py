@@ -2,7 +2,8 @@
 
 Nhom nao duoc nang la do nguoi dung chon (filler_buildings), theo thu tu: cac mo (tu Lv.5 tro len, toi khi game doi nang
 Chu thanh) -> Doanh trai, Xuong co gioi (toi Lv.10) -> Xuong xe -> Khu dan cu.
-Trong mot loai luon nang ban cap THAP nhat; moi lan chay chi mot cong trinh; khong dung ruong, tang toc hay vang.
+Gap ban nao dat dieu kien la nang ngay, khong di tim ban thap nhat (nguoi dung 02/01/2027: 70 lan tim them ton 96 phut,
+21 lan khong thap hon cap nao); moi lan chay chi mot cong trinh; khong dung ruong, tang toc hay vang.
 Dieu kien nguoi dung duyet 2026-12-26:
   * loai tai nguyen cong trinh chinh dang DU  -> tru xong van phai du cho cong trinh chinh;
   * loai dang THIEU                            -> chi ton toi da 10% luong cong trinh chinh can;
@@ -18,7 +19,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -136,7 +137,6 @@ MINE_FLOOR = 5                       # mo da duoc nang mien phi toi Lv.5: khong 
 MAX_BUILD_S = 2 * 3600
 MISSING_SHARE = .10
 BUDGET_S = 600.0                     # tong thoi gian di tim
-MAX_PICKS = 3                        # khong tim lai duoc ban thap nhat thi thu ban hop ke tiep, toi da chung nay lan
 SKIP_KIND_S = 6 * 3600               # ca loai deu vuong dieu kien khong tu het duoc: bay lau moi mo ra xem lai
 _LASTING = ("da Lv.", "can nang Chu thanh truoc", "xay ")      # ly do khong doi khi tai nguyen tang len
 
@@ -243,40 +243,21 @@ class SideResult:
     searched: bool = False           # da xem het cac loai ma khong co cai nao hop
 
 
-class _Copy(NamedTuple):
-    level: int
-    zone: str
-    x: float
-    y: float
-
-
 def _task_class():
     from building_upgrade_task import BuildingUpgradeResult, BuildingUpgradeTask, read_panel_building
     from city_expansion_task import read_upgrade, read_upgrade_level
 
     class SideTask(BuildingUpgradeTask):
-        """Task Xay dung, nhung moi bang mo ra deu phai qua reject_reason roi moi duoc nang.
-
-        Lan dau (pick=None): xem het cac ban cung loai, chi nang ngay khi khong the co ban thap hon.
-        Lan hai: di thang toi ban thap nhat da thay.
-        """
+        """Task Xay dung, nhung moi bang mo ra deu phai qua reject_reason roi moi duoc nang."""
 
         need: Dict[str, int] = {}
-        pick: Optional[_Copy] = None
-        floor = MINE_FLOOR                               # khong con ban nao thap hon cap nay: gap la nang ngay
         deadline = float("inf")
         note: Callable[[str], None] = staticmethod(lambda text: None)
+        stopped: Callable[[], None] = staticmethod(lambda: None)
 
         def prepare(self):
-            self.fit: List[_Copy] = []
             self.refused: List[str] = []
-            self.here: Tuple[str, float, float] = ("", 0.0, 0.0)
             self.chosen_level: Optional[int] = None
-            if self.pick is not None:
-                pick, scan = self.pick, self.scanner.scan_current_view
-                self.navigator.get_zones_for_building = lambda key: [pick.zone]
-                self.scanner.scan_current_view = lambda *a, **kw: sorted(
-                    scan(*a, **kw), key=lambda c: np.hypot(c.norm_x - pick.x, c.norm_y - pick.y))
             return self
 
         def _check_cancellation(self, cancel_token=None):
@@ -284,10 +265,6 @@ def _task_class():
                 self.note("het thoi gian danh cho viec phu")
                 self.cancel()
             return super()._check_cancellation(cancel_token)
-
-        def _evaluate_candidate(self, cand, zone_id=None, cancel_token=None):
-            self.here = (zone_id or "", cand.norm_x, cand.norm_y)
-            return super()._evaluate_candidate(cand, zone_id=zone_id, cancel_token=cancel_token)
 
         def _resolve_dependencies(self, cancel_token=None, target_key=None):
             kind = self.config.target_building
@@ -315,12 +292,7 @@ def _task_class():
                 self.note(f"{label}: bo qua, {why}")
                 self.refused.append(why)
                 return BuildingUpgradeResult.BLOCKED_BY_CITY_HALL        # nhanh nay dong bang ma khong bam gi
-            copy = _Copy(level, *self.here)
-            lowest = level <= self.floor if self.pick is None else level <= self.pick.level
-            if not lowest:
-                self.note(f"{label}: duoc, xem con ban nao thap hon khong")
-                self.fit.append(copy)
-                return BuildingUpgradeResult.BLOCKED_BY_CITY_HALL
+            self.stopped()                               # doc gio mat vai giay: nguoi dung bam dung thi khong nang nua
             self.note(f"{label}: nang")
             self.chosen_level = level
             return BuildingUpgradeResult.SUCCESS
@@ -336,32 +308,27 @@ def _task_class():
 def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sleep_fn: Callable[[float], None],
                  need: Dict[str, int], short: List[str], note: Callable[[str], None],
                  budget_s: float = BUDGET_S, stopped: Callable[[], None] = lambda: None,
-                 memory: Optional[Dict[str, Dict[str, float]]] = None, groups: Any = DEFAULT_GROUPS,
-                 quick: bool = False) -> SideResult:
-    """Tim va nang MOT cong trinh phu. ``stopped`` duoc goi giua cac buoc, nem loi khi nguoi dung bam dung.
-
-    ``quick`` (luot ghe ngan): nang ngay cong trinh dau tien dat dieu kien, khong di tim ban thap nhat.
+                 memory: Optional[Dict[str, Dict[str, float]]] = None, groups: Any = DEFAULT_GROUPS) -> SideResult:
+    """Nang MOT cong trinh phu, cai dau tien dat dieu kien. ``stopped`` duoc goi giua cac buoc, nem loi khi nguoi dung bam dung.
 
     ``memory`` (rieng tung tai khoan, ham nay tu cap nhat) de lan sau khoi mo lai tung nha:
-      floors  loai -> cap cua ban thap nhat nang duoc lan truoc. Cap chi tang, nen gap ban cap do la nang ngay.
       skip    loai -> gio moi xem lai, vi moi ban deu can Chu thanh cao hon / da du cap / xay qua 2 gio.
     """
     memory = {} if memory is None else memory
-    floors, skip = memory.setdefault("floors", {}), memory.setdefault("skip", {})
+    skip = memory.setdefault("skip", {})
     SideTask, Result = _task_class()
     deadline = time.time() + budget_s
 
-    def attempt(kind: str, pick: Optional[_Copy]):
+    def attempt(kind: str):
         config = make_config()
         config.target_building = kind
         config.use_resources = False                     # khong bao gio mo ruong cho viec phu
         config.search_other_zones = False
-        config.lowest_first = False                      # SideTask tu tim ban thap nhat
+        config.lowest_first = False                      # gap ban dat dieu kien la nang, khong xem het roi moi chon
         config.max_scan_passes = 0                       # tai khoan chua co loai do thi thoi, khong keo ban do di tim
         task = SideTask(adapter, config, entry_recovery=recovery, sleep_fn=sleep_fn)
-        task.need, task.pick, task.deadline, task.note = need, pick, deadline, note
-        lowest = 1 if kind in GROUPS["garage"] + GROUPS["houses"] else MINE_FLOOR      # hai loai nay khong duoc nang mien phi
-        task.floor = float("inf") if quick else max(lowest, int(floors.get(kind) or 0))
+        task.need, task.deadline, task.note = need, deadline, note
+        task.stopped = stopped
         result = task.prepare().run()
         stopped()
         return task, result
@@ -373,18 +340,10 @@ def run_side_job(make_config: Callable[[], Any], adapter: Any, recovery: Any, sl
             note(f"{kind[9:]}: lan truoc moi ban deu chua nang duoc, chua xem lai")
             continue
         skip.pop(kind, None)
-        task, result = attempt(kind, None)
+        task, result = attempt(kind)
         stop_here = (Result.QUEUE_BUSY, Result.ENTRY_STATE_INVALID, Result.NAVIGATION_REFERENCE_LOST,
                      Result.RESET_TO_MAIN_ZONE_FAILED)
-        if task.chosen_level is None and task.fit:
-            floors[kind] = min(task.fit).level
-            for pick in sorted(task.fit)[:MAX_PICKS]:
-                if time.time() > deadline or task.chosen_level is not None or result in stop_here:
-                    break
-                if task.pick is not None:
-                    note(f"{kind[9:]}: khong tim lai duoc ban Lv.{task.pick.level}, thu ban Lv.{pick.level}")
-                task, result = attempt(kind, pick)
-        elif task.chosen_level is None and task.refused and result not in (*stop_here, Result.CANCELLED) \
+        if task.chosen_level is None and task.refused and result not in (*stop_here, Result.CANCELLED) \
                 and all(why.startswith(_LASTING) for why in task.refused):
             skip[kind] = time.time() + SKIP_KIND_S
         if task.chosen_level is not None:                # da quyet dinh nang: du ket qua the nao cung khong bam cai thu hai

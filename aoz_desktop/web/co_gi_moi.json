@@ -2,6 +2,8 @@
   {
     "date": "02/01/2027",
     "items": [
+      "Đội xây rảnh: gặp công trình nâng dưới 2 giờ, không cần mở rương hay tăng tốc là nâng ngay, không còn đi tìm bản cấp thấp nhất.",
+      "Thu thập: chia quân theo số xe thật có trong thành phố, giống Diệt quái. Cài 3 xe mà thành phố có 1 xe thì xe đó mang hết quân, và bot không quay lại sau 30 phút để gửi bù xe không có.",
       "Tuyển lính: chờ thông báo điểm sự kiện trôi qua rồi mới thu lính hàng đầu, không còn bỏ lại xưởng đã huấn luyện xong.",
       "Khai phá: Chủ thành vừa lên cấp thì bot tìm lại ô đất mới mở, kể cả khi đã thử hết lượt ở ô cũ.",
       "Khai phá: công trình phụ mà Chủ thành đòi được nâng liên tục tới khi bằng cấp Chủ thành, không còn đi lại từ Chủ thành sau mỗi cấp.",
