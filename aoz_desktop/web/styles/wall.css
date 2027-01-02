@@ -235,7 +235,7 @@ span.wpick { cursor: default; box-shadow: none; }
 .wpa.on { background: var(--w-accbg); color: var(--w-acct); }
 .wpa .wmut { flex: 0 1 auto; }
 .wtall { max-height: min(430px, 60vh) !important; }
-.wfarm { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 40px 74px 96px repeat(4, minmax(0, 1fr)) 142px 112px; gap: 10px; }
+.wfarm { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 40px 104px 96px repeat(4, minmax(0, 1fr)) 142px 112px; gap: 10px; }
 .wfarm .wn { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .wfarm .wn.by { color: var(--w-acct); font-weight: 800; }
 .wfarm .btn { padding: 0 6px; }
@@ -250,6 +250,11 @@ span.wpick { cursor: default; box-shadow: none; }
 .wxy:hover { color: var(--w-acct); text-decoration: underline; }
 .wally { flex: none; justify-self: start; padding: 0 6px; border: 1px solid var(--w-line2); border-radius: 6px; color: var(--w-text); font: 700 11.5px/18px var(--font-sans); white-space: nowrap; }
 .wally.none { border: 0; padding: 0; color: var(--w-mute); font-weight: 500; }
+.wjoin { overflow: hidden; max-width: 100%; border-color: var(--w-acct); background: none; color: var(--w-acct); text-overflow: ellipsis; cursor: pointer; }
+.wjoin:hover { background: var(--w-accbg); }
+.wjoin.wait { border-color: var(--w-line2); color: var(--w-sub); }
+.wjoin.bad { border-color: currentColor; color: var(--w-bad); }
+.wjoinf input[type="radio"] { width: auto; height: auto; }
 .wxyf { display: grid; gap: 9px; padding: 4px; }
 .wxyf label { display: flex; align-items: center; gap: 6px; font-weight: 650; }
 .wxyf input { width: 62px; height: 30px; padding: 0 8px; border: 1px solid var(--w-line2); border-radius: 8px; background: var(--w-fld); color: var(--w-text); font: 600 13px var(--font-sans); }

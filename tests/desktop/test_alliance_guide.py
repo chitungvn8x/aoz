@@ -120,6 +120,26 @@ def test_account_without_alliance_ends_the_super_monster_at_once(page):
     assert phone.taps == []
 
 
+def test_pages_of_an_account_without_alliance_are_closed_down_to_the_map():
+    """Left open, they kept the vehicles of the city from being counted (farm, 2027-01-02)."""
+    pages = [shot("no_alliance_intro"), shot("no_alliance"),
+             cv2.imread(os.path.join(FIX, "elite_monster", "map.png"))]
+    keys = []
+
+    class Layers:
+        def capture_game_area(self):
+            return pages[len(keys)]
+
+        def send_key(self, key):
+            keys.append(key)
+
+        def click(self, *_a):
+            raise AssertionError("nothing may be tapped here")
+
+    elite_monster.EliteMonster(Layers(), sleep_fn=lambda _s: None).leave()
+    assert keys == ["{ESC}"] * 2
+
+
 # ------------------------------------------------------------------ waiting for a fleet
 
 def test_green_grass_is_not_a_march():

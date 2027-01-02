@@ -299,7 +299,7 @@ class ProfileService:
             acc.city_level, acc.city_level_at = None, 0.0        # another login is another city
             if (coord_x, coord_y) in ((None, None), (acc.coord_x or "", acc.coord_y or "")):
                 coord_x = coord_y = ""
-            acc.alliance, acc.alliance_at = None, 0.0
+            acc.alliance, acc.alliance_at, acc.alliance_join = None, 0.0, None
             self._place_doubts.pop((account_id, "coords"), None)
             self._place_doubts.pop((account_id, "alliance"), None)
             acc.troop_check = None
@@ -410,12 +410,79 @@ class ProfileService:
                 done = False
         if alliance is not None:
             same = acc.alliance is not None and same_alliance(alliance, acc.alliance)
-            if accepted("alliance", alliance, acc.alliance, same):
+            # The approval the user is waiting for needs no second reading.
+            join = acc.alliance_join or {}
+            expected = bool(alliance) and join.get("state") == "REQUESTED" and same_alliance(alliance, join.get("tag") or "")
+            if accepted("alliance", alliance, acc.alliance, same or expected):
                 acc.alliance, acc.alliance_at = acc.alliance if same else alliance, now
+                if acc.alliance:
+                    acc.alliance_join = None             # in an alliance: nothing left to join
             else:
                 done = False
         self.storage.save_account(acc)
         return done
+
+    # -- joining an alliance, asked for on the dashboard (alliance_join.py) ----------------------------------
+
+    ALLIANCE_JOIN_LEVEL = 8                  # user rule 2027-01-02: smaller cities stay out of an alliance
+    ALLIANCE_JOIN_TRIES = 3
+
+    def request_alliance_join(self, account_id: str, tag: str = "", now: Optional[float] = None) -> str:
+        """Join at the next login; tag '' = quick join. Returns the reason when it is refused, else ''."""
+        from alliance_join import valid_tag
+        acc = self.storage.get_account(account_id)
+        if not acc:
+            return "Không tìm thấy tài khoản."
+        if acc.alliance:
+            return f"Tài khoản đã ở trong liên minh {acc.alliance}."
+        tag = (tag or "").strip()
+        if tag and not valid_tag(tag):
+            return "Tên viết tắt của liên minh gồm đúng 3 ký tự, chỉ chữ không dấu và số."
+        acc.alliance_join = {"tag": tag, "state": "PENDING", "message": "", "tries": 0,
+                             "at": time.time() if now is None else now}
+        self.storage.save_account(acc)
+        return ""
+
+    def cancel_alliance_join(self, account_id: str) -> bool:
+        acc = self.storage.get_account(account_id)
+        if not acc:
+            return False
+        acc.alliance_join = None
+        self.storage.save_account(acc)
+        return True
+
+    def alliance_join_due(self, account_id: str) -> Optional[Dict[str, Any]]:
+        """The wish of the user when it is to be carried out now; None when there is none or the city is too small."""
+        acc = self.storage.get_account(account_id)
+        join = acc.alliance_join if acc else None
+        if not join or join.get("state") != "PENDING" or acc.alliance:
+            return None
+        return join if (acc.city_level or 0) >= self.ALLIANCE_JOIN_LEVEL else None
+
+    def note_alliance_join(self, account_id: str, wish: Dict[str, Any], state: str, message: str,
+                           now: Optional[float] = None) -> str:
+        """Save what came of it and return the saved state. A wish changed or cancelled meanwhile is left alone."""
+        acc = self.storage.get_account(account_id)
+        now = time.time() if now is None else now
+        if not acc:
+            return state
+        if state in ("JOINED", "MEMBER"):                # true whatever the user typed meanwhile
+            tag = (wish.get("tag") or "") if state == "JOINED" else ""
+            acc.alliance, acc.alliance_at = tag or None, now if tag else 0.0
+            self._place_doubts.pop((account_id, "alliance"), None)
+            # After a quick join the name is not known before the next look at the player page.
+            acc.alliance_join = None if acc.alliance else {"tag": "", "state": "JOINED", "message": message, "tries": 0, "at": now}
+            self.storage.save_account(acc)
+            return "JOINED"
+        join = acc.alliance_join
+        if not join or join.get("at") != wish.get("at"):
+            return state
+        tries = int(join.get("tries") or 0) + 1
+        if state == "FAILED" and tries < self.ALLIANCE_JOIN_TRIES:
+            state = "PENDING"                            # tried again at the next login
+        acc.alliance_join = {**join, "state": state, "message": message, "tries": tries, "done_at": now}
+        self.storage.save_account(acc)
+        return state
 
     # -- two script templates, one for the first levels and one for later (services/stages.py) ----------------
 

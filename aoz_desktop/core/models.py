@@ -174,6 +174,11 @@ class FarmAccount(SerializableBaseModel):
     coords_at: float = Field(default=0.0, description="Unix time the bot last read these coordinates in game; 0 = typed in by the user")
     alliance: Optional[str] = Field(default=None, description="Alliance tag read on the player page, '' = in no alliance, None = not read yet")
     alliance_at: float = Field(default=0.0, description="Unix time of the last reading of alliance")
+    alliance_join: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Alliance the user wants this city to join: tag ('' = quick join), state PENDING / REQUESTED / JOINED / NOT_FOUND / FAILED, "
+                    "message, at, tries (see ProfileService.request_alliance_join)",
+    )
     assigned_script_id: Optional[str] = Field(default=None, description="Optional account-specific script override ID")
     creation_state: Literal["", "PENDING", "OPENING", "CREATED"] = Field(
         default="",

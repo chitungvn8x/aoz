@@ -302,6 +302,9 @@ class EliteMonster:
                 yes = text.find("xac nhan", (0, .45, .5, .65), .65)
                 if yes:
                     self._tap(yes.center, "Xac nhan bo qua")
+            elif text and without_alliance(text):
+                # Bang gioi thieu che tren danh sach lien minh: moi lop mot lan ESC (log farm 02/01/2027).
+                self._esc("roi trang chua co lien minh")
             elif page == Page.UNKNOWN and unknown >= 3:
                 return                   # man la: de bo phuc hoi cua monster_task xu ly
             else:

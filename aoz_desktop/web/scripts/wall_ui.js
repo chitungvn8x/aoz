@@ -416,12 +416,32 @@
     },
 
     // Alliance read on the player page: null = not read yet, '' = in no alliance.
-    allianceHtml: function (a, none = '') {
-      if (!a || a.alliance == null) return none;
-      const tip = `${a.alliance ? `Liên minh ${a.alliance}` : 'Chưa vào liên minh'}${a.alliance_at ? ` · đọc ${readAt(a.alliance_at)}` : ''}`;
-      return `<span class="wally ${a.alliance ? '' : 'none'}" data-tip="${e(tip)}">${a.alliance ? e(a.alliance) : 'Không liên minh'}</span>`;
+    // In no alliance: a button to join one, which then tells how far the bot is.
+    allianceHtml: function (a, none = '', p = null) {
+      if (!a) return none;
+      const read = a.alliance_at ? ` · đọc ${readAt(a.alliance_at)}` : '';
+      if (a.alliance) return `<span class="wally" data-tip="${e(`Liên minh ${a.alliance}${read}`)}">${e(a.alliance)}</span>`;
+      const join = this.joinState(a);
+      if (join?.joined) return `<span class="wally none" data-tip="${e(join.tip)}">${e(join.text)}</span>`;
+      if (!join && a.alliance == null) return none;
+      if (!p) return '<span class="wally none">Không liên minh</span>';
+      const { text, tip, kind } = join || { text: 'Gia nhập', tip: `Chưa vào liên minh${read}. Bấm để cho bot gia nhập`, kind: '' };
+      return `<button type="button" class="wally wjoin ${kind}" data-act="join" data-id="${e(idOf(p))}" data-acc="${e(idOf(a))}" data-tip="${e(tip)}">${e(text)}</button>`;
     },
-    placeHtml: function (p, a) { return a ? `<div class="wrow wplace">${this.allianceHtml(a)}${this.coordsHtml(p, a)}</div>` : ''; },
+    JOIN_LEVEL: 8,                     // ProfileService.ALLIANCE_JOIN_LEVEL
+    joinState: function (a) {
+      const join = a?.alliance_join;
+      if (!join) return null;
+      const where = join.tag || 'nhanh';
+      const note = join.message ? ` ${join.message}.` : '';
+      if (join.state === 'JOINED') return { joined: true, text: 'Đã vào', tip: 'Đã vào liên minh. Bot đọc tên ở lượt đăng nhập sau' };
+      if (join.state === 'REQUESTED') return { text: `Chờ duyệt ${join.tag}`, tip: `Đã đăng ký vào ${join.tag}, chờ liên minh duyệt. Bấm để đổi`, kind: 'wait' };
+      if (join.state === 'NOT_FOUND') return { text: `Không có ${join.tag}`, tip: `Không tìm thấy liên minh ${join.tag}. Bấm để nhập tên khác`, kind: 'bad' };
+      if (join.state === 'FAILED') return { text: 'Chưa vào được', tip: `${note.trim()} Bot đã thử ${join.tries} lần. Bấm để đặt lại`, kind: 'bad' };
+      if (!(Number(a.city_level) >= this.JOIN_LEVEL)) return { text: `Chờ cấp ${this.JOIN_LEVEL}: ${where}`, tip: `Bot gia nhập ở lượt đăng nhập đầu tiên sau khi thành phố đạt cấp ${this.JOIN_LEVEL}. Bấm để đổi hoặc hủy`, kind: 'wait' };
+      return { text: `Sẽ vào ${where}`, tip: `Bot gia nhập ở lượt đăng nhập kế tiếp.${note} Bấm để đổi hoặc hủy`, kind: 'wait' };
+    },
+    placeHtml: function (p, a) { return a ? `<div class="wrow wplace">${this.allianceHtml(a, '', p)}${this.coordsHtml(p, a)}</div>` : ''; },
 
     // What the phone does: [title, detail, is an error]
     jobText: function (p) {
@@ -1009,7 +1029,7 @@
       const compare = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' }).compare;
       const total = (a) => { const all = RESOURCES.map(([key]) => amount(a, key)).filter(n => n !== null); return all.length ? all.reduce((x, y) => x + y, 0) : null; };
       const value = { name: (p, a) => accName(a), phone: (p) => this.shortName(p), level: (p, a) => (level(a) === '–' ? null : level(a)), total: (p, a) => total(a),
-        coords: (p, a) => coordsOf(a) || null, alliance: (p, a) => a?.alliance || null, at: (p, a) => { const age = ageMs(scannedAt(a)); return age === null ? null : -age; } }[by] || ((p, a) => amount(a, by));
+        coords: (p, a) => coordsOf(a) || null, alliance: (p, a) => a?.alliance ?? null, at: (p, a) => { const age = ageMs(scannedAt(a)); return age === null ? null : -age; } }[by] || ((p, a) => amount(a, by));
       return this.sortedForCards(this.dashboardData?.rows || [], 'goc').flatMap(p => (p.accounts || []).map(a => [p, a, value(p, a)]))
         .sort(([, , x], [, , y]) => {
           if (x === null || y === null) return (x === null) - (y === null);       // nothing known: last, both ways round
@@ -1029,7 +1049,7 @@
       const cell = ([key, name]) => { const n = amount(a, key); return `<span class="wn ${key === by ? 'by' : ''}" data-tip="${name}${n === null ? '' : `: ${n.toLocaleString('vi-VN')}`}">${n === null ? '—' : e(this.resourceFieldText(snapshotOf(a), key))}</span>`; };
       const ids = `data-id="${e(idOf(p))}" data-acc="${e(idOf(a))}"`;
       return `<div class="wpa wfarm" role="button" tabindex="0" data-act="farm" ${ids}><b class="wcut">${e(accName(a))}</b><span class="wmut wcut">${e(this.shortName(p))}</span><span class="wlv">${level(a)}</span>
-        ${this.allianceHtml(a, '<span class="wmut">—</span>').replace('Không liên minh', 'Không có')}${this.coordsHtml(p, a).replace('Chưa có tọa độ', '—')}${RESOURCES.map(cell).join('')}${this.farmAge(p, a)}
+        ${this.allianceHtml(a, '<span class="wmut">—</span>', p)}${this.coordsHtml(p, a).replace('Chưa có tọa độ', '—')}${RESOURCES.map(cell).join('')}${this.farmAge(p, a)}
         <button type="button" class="btn btn-secondary btn-sm" disabled data-tip="Sắp có: bot chuyển sang farm này trước và cho toàn bộ quân ra khỏi thành để thu hoạch">Di tản binh sĩ</button></div>`;
     },
 
@@ -1038,7 +1058,7 @@
       const pop = $('wpop');
       pop.innerHTML = '<label class="wfind">' + ic('search') + '<input placeholder="Tìm thành phố hoặc máy. Bấm tên cột để xếp, bấm một dòng để tới máy của nó"></label><div class="wfarm wfh"></div><div class="wls wtall"></div>';
       this.drawFarmList();
-      this.placePop(rect, Math.min(1080, window.innerWidth - 40));
+      this.placePop(rect, Math.min(1150, window.innerWidth - 40));
       const input = pop.querySelector('input');
       input.focus();
       input.oninput = () => this.drawFarmList();
@@ -1081,6 +1101,41 @@
           if (answer.success) { this.closePop(); this.refreshDashboard(false); }
         });
       };
+    },
+
+    // Which alliance the bot is to join: any (quick) or the one with this short name.
+    openJoin: function (profileId, accountId, rect) {
+      const a = (this.rowOf(profileId)?.accounts || []).find(x => idOf(x) === accountId);
+      if (!a) return;
+      const join = a.alliance_join;
+      const open = join && ['PENDING', 'REQUESTED'].includes(join.state);
+      const small = !(Number(a.city_level) >= this.JOIN_LEVEL);
+      const never = a.is_active === false ? 'Tài khoản đang tắt, bot chưa đăng nhập nên chưa gia nhập được.' : a.has_script === false ? 'Tài khoản chưa gán kịch bản, bot chưa đăng nhập nên chưa gia nhập được.' : '';
+      const pop = $('wpop');
+      pop.innerHTML = `<form class="wxyf wjoinf"><b>Gia nhập liên minh · ${e(accName(a))}</b>
+        <label><input type="radio" name="how" value="quick" ${join?.tag ? '' : 'checked'}>Gia nhập nhanh, game tự chọn liên minh</label>
+        <div class="wrow"><label><input type="radio" name="how" value="tag" ${join?.tag ? 'checked' : ''}>Tên viết tắt</label><input class="wtag" maxlength="3" autocomplete="off" spellcheck="false" aria-label="Tên viết tắt của liên minh, 3 ký tự" placeholder="WF3" value="${e(join?.tag || '')}"></div>
+        <span class="wmut">${small ? `Bot chỉ gia nhập khi thành phố đạt cấp ${this.JOIN_LEVEL}${a.city_level ? `, hiện là cấp ${e(a.city_level)}` : ''}.` : 'Bot gia nhập ở lượt đăng nhập kế tiếp.'} Liên minh cần duyệt thì bot đăng ký rồi chờ.</span>
+        ${never ? `<span class="wold">${e(never)}</span>` : ''}
+        <div class="wrow"><button class="btn btn-primary btn-sm">Lưu</button>${join ? `<button type="button" class="btn btn-secondary btn-sm" data-join-cancel>${open ? 'Hủy lệnh' : 'Xóa thông báo'}</button>` : ''}</div></form>`;
+      this.placePop(rect, 330);
+      const form = pop.querySelector('form');
+      const tag = form.querySelector('.wtag');
+      const done = (message) => (raw) => {
+        const answer = JSON.parse(raw);
+        window.showToast?.(answer.success ? message : answer.error);
+        if (answer.success) { this.closePop(); this.refreshDashboard(false); }
+      };
+      tag.oninput = () => { tag.value = tag.value.replace(/[^A-Za-z0-9]/g, ''); form.how.value = 'tag'; };
+      tag.onfocus = () => { form.how.value = 'tag'; };
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        const named = form.how.value === 'tag';
+        if (named && tag.value.length !== 3) { window.showToast?.('Tên viết tắt của liên minh gồm đúng 3 ký tự.'); tag.focus(); return; }
+        call('joinAlliance', accountId, named ? tag.value : '', done(`${accName(a)}: ${small ? `bot gia nhập khi đạt cấp ${this.JOIN_LEVEL}` : 'bot gia nhập ở lượt đăng nhập kế tiếp'}.`));
+      };
+      const cancel = form.querySelector('[data-join-cancel]');
+      if (cancel) cancel.onclick = () => call('cancelJoinAlliance', accountId, done(open ? 'Đã hủy lệnh gia nhập liên minh.' : 'Đã xóa thông báo.'));
     },
 
     showFarm: function (profileId, accountId) {
@@ -1134,6 +1189,7 @@
       const acc = node.dataset.acc;
       if (act === 'farm-sort') { this.sortFarms(node.dataset.by); return; }
       if (act === 'coords') { this.openCoords(id, node.dataset.acc, rect); return; }
+      if (act === 'join') { this.openJoin(id, node.dataset.acc, rect); return; }
       if (act === 'farms') { this.openFarmList(node.dataset.by, rect); return; }
       if (act === 'look-menu') { const at = $('btn-detail-more').getBoundingClientRect(); this.closePop(); this.openLookPicker(at); return; }
       if (act === 'detail-more') { const open = $('detail-menu').hidden; this.closePop(); $('detail-menu').hidden = !open; return; }

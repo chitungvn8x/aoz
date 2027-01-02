@@ -1718,7 +1718,8 @@ class ProfileRunner(QObject, RunFlow):
             self._challenge_tried = False
             self._script_tasks = list(script.tasks)
             carried = False                      # the 7-day plan of the previous template had its turn
-            if not offset:
+            self._run_alliance_join(profile, account_id)
+            if not offset and not self._stop_event.is_set():
                 self._run_challenge_first(profile, account_id, script_id, priority_index)
                 self._run_daily_jobs_first(profile, account_id, script_id, priority_index, script.tasks)
             for step_idx, t_item in enumerate(script.tasks, 1):
@@ -1956,6 +1957,46 @@ class ProfileRunner(QObject, RunFlow):
             self._execute_single_task_with_recovery(profile, account_id, script_id, priority_index, task_key)
         finally:
             self._daily_jobs_phase = "_skip_jobs"    # for the rest of this cycle
+
+    def _run_alliance_join(self, profile, account_id: str) -> None:
+        """Right after the login: join the alliance the user asked for on the dashboard. Never stops the script."""
+        try:
+            wish = self.profile_service.alliance_join_due(account_id)
+        except Exception:
+            logger.exception("[RUNTIME] The wish to join an alliance could not be read")
+            return
+        if not isinstance(wish, dict) or self._stop_event.is_set() or profile.status == "BLOCKED" or self._device_adapter is None:
+            return
+        from alliance_join import FAILED, STOPPED, AllianceJoin, JoinResult
+        from entry_recovery import EntryRecovery, EntryState
+        tag = wish.get("tag") or ""
+        self._current_step_text = f"Gia nhập liên minh {tag}" if tag else "Gia nhập nhanh một liên minh"
+        self._task_status, self._task_started_ts, self._last_task_error = "RUNNING", time.time(), None
+        self._emit("log_emitted", "INFO", "ALLIANCE", f"{self._account_name(account_id)}: {self._current_step_text}")
+
+        def to_city() -> bool:
+            # Also plays the guide that follows joining, without moving the city (alliance_guide).
+            return EntryRecovery(self._device_adapter, pattern_dir=_PATTERNS_DIR).safe_return_to_target(
+                target_state=EntryState.MAIN_CITY, navigation_context={"phase": "ENTRY", "task_key": "alliance_join"},
+                max_steps=6, stop_event=self._stop_event)[0]
+
+        try:
+            if to_city():
+                result = AllianceJoin(self._device_adapter, tag, finish=to_city, should_stop=self._stop_event.is_set).run()
+            else:
+                result = JoinResult(FAILED, "Không về được thành phố")
+        except InterruptedError:
+            return
+        except Exception as exc:
+            logger.exception("[RUNTIME] Joining an alliance failed")
+            result = JoinResult(FAILED, f"Lỗi: {exc}")
+        if result.state == STOPPED or self._stop_event.is_set() and result.state == FAILED:
+            return                               # the wish stays for the next login
+        state = self.profile_service.note_alliance_join(account_id, wish, result.state, result.summary)
+        again = " Bot thử lại ở lượt đăng nhập sau." if state == "PENDING" else ""
+        self._emit("log_emitted", "WARNING" if state in ("PENDING", "FAILED", "NOT_FOUND") else "INFO", "ALLIANCE",
+                   f"{self._account_name(account_id)}: {result.summary}.{again}")
+        self._emit("resources_updated", self.profile_id, account_id)
 
     def _challenge_first(self, account_id: str, script_id: str) -> Optional[Dict[str, Any]]:
         """What the early challenge fights of the 7-day plan need; None when there is nothing to fight in this run."""

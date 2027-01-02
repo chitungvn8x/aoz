@@ -812,6 +812,7 @@ def _build_dashboard_data(
                 "coords_at": getattr(acc, "coords_at", None) or None,
                 "alliance": getattr(acc, "alliance", None),
                 "alliance_at": getattr(acc, "alliance_at", None) or None,
+                "alliance_join": getattr(acc, "alliance_join", None),
                 "is_active": acc.is_active,
                 "is_selected": bool(target_acc and acc.id == target_acc.id),
                 "script_id": acc_eff["script_id"],
@@ -857,6 +858,7 @@ def _build_dashboard_data(
                 "coords_at": getattr(target_acc, "coords_at", None) or None,
                 "alliance": getattr(target_acc, "alliance", None),
                 "alliance_at": getattr(target_acc, "alliance_at", None) or None,
+                "alliance_join": getattr(target_acc, "alliance_join", None),
                 "script_id": target_eff["script_id"],
                 "script": target_eff["script"],
                 "has_script": target_eff["has_script"],
@@ -4143,6 +4145,17 @@ class DashboardBridge(QObject):
             return json.dumps({"success": False, "error": "Tọa độ X và Y là hai số, ví dụ 512 và 748."}, ensure_ascii=False)
         saved = self.profile_service.update_farm_account(account_id, coord_x=x, coord_y=y)
         return json.dumps({"success": bool(saved), "error": "" if saved else "Không tìm thấy tài khoản."}, ensure_ascii=False)
+
+    @Slot(str, str, result=str)
+    def joinAlliance(self, account_id: str, tag: str) -> str:
+        """Join an alliance at the next login; tag '' = quick join."""
+        error = self.profile_service.request_alliance_join(account_id, tag)
+        return json.dumps({"success": not error, "error": error}, ensure_ascii=False)
+
+    @Slot(str, result=str)
+    def cancelJoinAlliance(self, account_id: str) -> str:
+        done = self.profile_service.cancel_alliance_join(account_id)
+        return json.dumps({"success": done, "error": "" if done else "Không tìm thấy tài khoản."}, ensure_ascii=False)
 
     @Slot(result=str)
     def getWallSettings(self) -> str:

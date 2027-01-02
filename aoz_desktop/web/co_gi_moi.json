@@ -2,6 +2,8 @@
   {
     "date": "02/01/2027",
     "items": [
+      "Gia nhập liên minh: thành phố chưa có liên minh có nút “Gia nhập” trên thẻ máy và trong bảng tài nguyên các farm. Chọn gia nhập nhanh hoặc nhập tên viết tắt 3 ký tự, bot làm ở lượt đăng nhập kế tiếp khi thành phố từ cấp 8. Liên minh cần duyệt thì bot đăng ký rồi chờ; không tìm thấy thì báo ngay trên nút đó.",
+      "Diệt quái: tài khoản chưa có liên minh thì bot tự đóng trang Liên minh, nên vẫn đếm được số xe trong thành phố và chia quân đúng.",
       "Đội xây rảnh: gặp công trình nâng dưới 2 giờ, không cần mở rương hay tăng tốc là nâng ngay, không còn đi tìm bản cấp thấp nhất.",
       "Thu thập: chia quân theo số xe thật có trong thành phố, giống Diệt quái. Cài 3 xe mà thành phố có 1 xe thì xe đó mang hết quân, và bot không quay lại sau 30 phút để gửi bù xe không có.",
       "Tuyển lính: chờ thông báo điểm sự kiện trôi qua rồi mới thu lính hàng đầu, không còn bỏ lại xưởng đã huấn luyện xong.",
