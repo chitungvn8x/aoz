@@ -310,6 +310,7 @@ class AccountCreationTask(CityExpansionTask):
     """on_state(state) duoc goi ngay khi trang thai tai khoan doi, de app khoa co 'Chua tao'."""
 
     config: AccountCreationConfig
+    KEEP_UPGRADING = False               # tan thu: ban tay huong dan quyet dinh buoc ke tiep
 
     def __init__(self, adapter=None, config: Optional[AccountCreationConfig] = None,
                  on_state: Optional[Callable[[str], None]] = None, **kwargs):

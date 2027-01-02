@@ -2,6 +2,7 @@
   {
     "date": "02/01/2027",
     "items": [
+      "Khai phá: công trình phụ mà Chủ thành đòi được nâng liên tục tới khi bằng cấp Chủ thành, không còn đi lại từ Chủ thành sau mỗi cấp.",
       "Diệt quái có thêm ô “Thời gian đánh tối đa (phút)”. Mẫu đầu được đặt sẵn 15 phút: hết giờ thì bot sang thu thập, thể lực còn lại để lượt sau. Đặt 0 để đánh đến hết thể lực như trước.",
       "Tuyển lính: lính cấp 4 không có nút tuyển thì bot lùi về cấp lính bạn đã chọn, không còn bỏ cả lượt.",
       "Tuyển lính: bot nhìn lại vài lần khi màn hình đang chuyển cảnh, và bấm lại nút về thành phố nếu cú bấm đầu bị mất.",

@@ -866,6 +866,7 @@ class CityExpansionTask:
     _TARGET_OFFSETS = ((0, 0), (0, .035), (.035, -.02), (-.035, .02))
     # Diem thu them khi cong trinh ben canh che mat muc tieu (phone 4, 2026-12-26: can Xuong luyen dau, mo ra nha ben canh).
     _WIDE_OFFSETS = _TARGET_OFFSETS + ((-.09, 0), (0, -.045), (.09, 0), (-.08, .04), (.08, .04), (-.08, -.04), (.08, -.04), (0, .07))
+    KEEP_UPGRADING = True                # nang xong mot cap cong trinh phu thi nang tiep ngay, khong di lai tu Chu thanh
     _MAX_FORWARDS = 40                   # so lan Chuyen tiep lien tiep ma khong nang duoc gi
 
     def __init__(self, adapter=None, config: Optional[CityExpansionConfig] = None,
@@ -927,6 +928,11 @@ class CityExpansionTask:
         self._learned: Set[Tuple[str, str]] = set(self._good_taps)      # diem cua lan truoc, lan nay chua thu
         self._hop_frame: Optional[np.ndarray] = None       # man hinh ngay truoc khi bam cong trinh dang can
         self._spot_tried: Set[Tuple[str, str]] = set()
+        self._panel_key: Optional[str] = None      # loai cong trinh cua bang nang cap dang mo, None khi khong doc chac
+        self._target_spot: Optional[Tuple[float, float]] = None     # diem vua bam (ti le man hinh) de mo cong trinh
+        self._stay: Optional[Tuple[str, int, Optional[Tuple[float, float]]]] = None    # cong trinh phu vua nang: loai, cap sau khi xong, diem bam
+        self._staying: Optional[Tuple[str, int, Optional[Tuple[float, float]]]] = None    # dang mo lai dung cong trinh do
+        self._leave_panel = False
         self._menu_tapped = False
         self._up_tapped = False                    # vua bam nut UP, chua thay bang nao mo ra
         self._wrong_pages = 0
@@ -1378,6 +1384,11 @@ class CityExpansionTask:
         """Nut Nang cap chi mo bang ruong / bang mua bang vang: chua xay gi."""
         self._just_built = self._hall_building = False
         self._goal_pressed = False
+        self._stay = None
+        if self._staying and self._finish is None:     # co the con viec khac Chu thanh can hon ma van du tai nguyen
+            self.stats["upgrades"] -= 1
+            self._go_round()
+            return
         if self._finish is None:
             self._finish = _Stop(CityExpansionResult.INSUFFICIENT_RESOURCES, why)
         self._esc(why)
@@ -1467,6 +1478,7 @@ class CityExpansionTask:
         h, w = img.shape[:2]
         self._still_esc = 0
         self._chest_tries = 0
+        self._leave_panel = False
         if self._expect in ("TARGET", "MENU") or (self._expect == "PLOT" and self._target_try):
             menu = self._settled_menu(img)
             if menu:
@@ -1484,6 +1496,9 @@ class CityExpansionTask:
         if self._expect in ("TARGET", "MENU"):
             bad = self._bad_taps.get(self._hop, 0) if self._hop else 0
             offsets = self._WIDE_OFFSETS[bad:] if bad else self._TARGET_OFFSETS
+            if self._staying and self._staying[2]:         # camera chua di dau: bam lai dung cho da mo duoc no
+                x, y = self._staying[2]
+                offsets = ((x - .5, y - .48),) + offsets[:2]
             if self._target_try < len(offsets):
                 spot = None
                 if bad and self._hop not in self._spot_tried:
@@ -1494,6 +1509,7 @@ class CityExpansionTask:
                 if self._expect == "TARGET":
                     self._hop_frame = img
                 self._expect = "MENU"
+                self._target_spot = (spot[0] / w, spot[1] / h) if spot else (.5 + dx, .48 + dy)
                 self._tap(spot or ((.5 + dx) * w, (.48 + dy) * h),
                           "Cong trinh dang can, nhan ra gan giua man hinh" if spot else "Cong trinh o giua man hinh")
                 return
@@ -1533,6 +1549,12 @@ class CityExpansionTask:
                 self._tap(team, "Doi ngu xay dung")
                 return
             self._expect = "PLAN"
+        self._staying = None
+        if self._stay and not self._side_busy:
+            self._staying, self._stay = self._stay, None
+            self._expect, self._target_try, self._hop, self._chain = "TARGET", 0, None, []
+            self._log("STAY", f"{self._staying[0]} vua len Lv.{self._staying[1]}: nang tiep, khong di vong")
+            return
         icon = find_rescue_icon(img)
         self._titan = False
         if icon is None:                       # chuong dau tien cua tai khoan moi
@@ -1834,7 +1856,7 @@ class CityExpansionTask:
         if self._press is None:
             return
         key, needed, pressed = self._press
-        self._press, self._just_built = None, False
+        self._press, self._just_built, self._stay = None, False, None
         self._team_unread += 1
         self.stats[key] -= 1
         self._goal_pressed = pressed
@@ -2014,6 +2036,13 @@ class CityExpansionTask:
             return True
         self._menu_tapped = False
         key, score, title = read_panel_building(img)
+        self._panel_key = key if key and score >= .75 else None
+        if self._staying and self._panel_key not in (self._staying[0], "building_main_hall"):
+            self._log("STAY", f"Bang mo ra la '{title}', khong phai {self._staying[0]}")
+            self._go_round()
+            return False
+        if self._panel_key == "building_main_hall":
+            self._staying = None
         if key is None or score < .75:
             return True
         hop = self._hop
@@ -2054,6 +2083,12 @@ class CityExpansionTask:
         if self._main_need is None:
             self._log("SIDE", "Khong doc ro cong trinh chinh can bao nhieu tai nguyen: se khong lam viec phu")
 
+    def _go_round(self) -> None:
+        """Khong nang tiep duoc ngay tai cho: dong bang, di lai tu o dat bi khoa nhu cu."""
+        self._staying, self._leave_panel = None, True
+        self._expect, self._hop, self._chain = "PLAN", None, []
+        self._esc("dong bang, di lai tu Chu thanh")
+
     def _close_wrong_panel(self) -> None:
         self._esc("bang nham cong trinh, khong nang")
 
@@ -2062,6 +2097,9 @@ class CityExpansionTask:
         self._settle_team_free()
         if self._finish is not None:
             self._esc("dong bang nang cap")
+            return
+        if self._leave_panel:
+            self._esc("dong bang, di lai tu Chu thanh")
             return
         self._upgrade_streak += 1
         if self._upgrade_streak > 15:
@@ -2073,7 +2111,8 @@ class CityExpansionTask:
             self._level_misses += 1
             self._wait(self.config.poll_s)
             return
-        self._level_misses = 0
+        if is_hall or not self._staying:
+            self._level_misses = 0
         goal = self.config.target_hall_level
         if level is not None and level >= goal:
             self._goal_pressed = True
@@ -2100,8 +2139,25 @@ class CityExpansionTask:
             here = self._chain[-1][0] if self._chain else ""
             self._hop = (here, needed_building(self._needed) or "")
             self._tap(view.forward, "Chuyen tiep toi cong trinh phu thuoc")
+            self._staying = None                   # het kha nang: game dan toi Chu thanh hoac cong trinh no can
             self._wait(self.config.settle_s)       # cho camera chay toi noi
             return
+        # Chi cong trinh ma Chuyen tiep da dan toi: no luon phai len bang cap Chu thanh nen nang mot mach.
+        needed = self.KEEP_UPGRADING and not is_hall and self._panel_key and (self._hop or self._staying)
+        own = read_upgrade_level(img) if needed and (view.free or view.upgrade or self._staying) else None
+        if self._staying and not is_hall:
+            if own is None and self._level_misses < 3:
+                self._level_misses += 1
+                self._wait(self.config.poll_s)
+                return
+            self._level_misses = 0
+            levels = {self._staying[1]} | ({self._stay[1]} if self._stay else set())      # vua bam Mien phi: bang con mo, da sang cap moi
+            if own not in levels or not (view.free or view.upgrade or self._free_looks):      # nha khac cung loai, hoac khong nang duoc nua
+                self._log("STAY", f"{self._staying[0]} Lv.{own}, cho Lv.{self._staying[1]}: khong nang tiep o day")
+                self._go_round()
+                return
+        if view.free or view.upgrade:
+            self._stay = (self._panel_key, own + 1, self._target_spot) if own is not None else None
         if (view.free or view.upgrade) and not is_hall:
             self._hall_left_team()
         if view.free or view.upgrade:
