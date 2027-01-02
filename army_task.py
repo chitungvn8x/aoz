@@ -1225,6 +1225,12 @@ class ArmyTask:
     def _open_army_menu(self) -> bool:
         screenshot = self._capture()
         state = self._detect_state(screenshot)
+        for _ in range(3):                   # one look during an animation ended 25 runs on 2027-01-01
+            if state != ArmyState.UNKNOWN or self._check_cancel():
+                break
+            time.sleep(1.0)
+            screenshot = self._capture()
+            state = self._detect_state(screenshot)
         if state == ArmyState.ARMY_MENU_OPEN:
             return True
         if state == ArmyState.ARMY_DETAIL_OPEN:
@@ -1540,7 +1546,11 @@ class ArmyTask:
                     ok, err = False, ArmyErrorCode.ERR_UNKNOWN_STATE.value
                 action, err_code = self._handle_resource_popup() if ok else ("failed", err)
                 cheaper = lvl - 1 if best else wanted
-                if action not in (("terminated", "failed") if best else ("terminated",)) or not 0 < cheaper < lvl:
+                if action == "failed":
+                    from aoz_desktop.core.debug_frames import save_debug_frame
+                    save_debug_frame(self._capture(), "", "army_task", f"level{lvl}_not_recruited")
+                # "failed" too: Lv.4 has no recruit button in some open cities (Fig and Apricot, 2027-01-02).
+                if action not in ("terminated", "failed") or not 0 < cheaper < lvl:
                     break
                 self.resource_terminated, self._level_4_too_dear, ask = False, True, cheaper
                 time.sleep(0.5)

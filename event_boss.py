@@ -494,6 +494,9 @@ class EventBoss(EliteMonster):
         if self._want_recall:
             self._esc("thu quan truoc da")
             return
+        # Dong chu hien ra sau lan bam dau (Longan Lv.8, 2027-01-02: bam 8 lan roi bao ket).
+        if text.find("co the khieu chien boss", (.1, .2, .95, .34), .72):
+            raise _End("FAILED", "Thanh pho chua du cap de danh (can Lv.9)")
         # Con 1 luot thi chi co mot nut o giua (x = .5). Nut danh nhieu luot (phai mua) o x = .67: ngoai vung tim.
         spot = text.find("tan cong 1 lan", (.1, .58, .58, .72), .72)
         self._tap(spot.center, "Tan cong 1 lan")

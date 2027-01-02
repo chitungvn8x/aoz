@@ -1,5 +1,17 @@
 [
   {
+    "date": "02/01/2027",
+    "items": [
+      "Tuyển lính: lính cấp 4 không có nút tuyển thì bot lùi về cấp lính bạn đã chọn, không còn bỏ cả lượt.",
+      "Tuyển lính: bot nhìn lại vài lần khi màn hình đang chuyển cảnh, và bấm lại nút về thành phố nếu cú bấm đầu bị mất.",
+      "Khai phá: đọc được dòng “Cấp chủ thành đạt Lv.X” ở cả những ảnh trước đây đọc ra trống, nên ít khi báo không còn đường đi.",
+      "Khai phá thua trận vì thiếu lính thì bot tuyển lính ngay, không còn hoãn.",
+      "Hội thoại chào mừng khi vừa vào liên minh được đóng cả khi hiện trên bản đồ, không phải khởi động lại game.",
+      "Mạt thế chủ mẫu: thành phố dưới cấp 9 thì bot ghi rõ lý do và dừng ngay.",
+      "Ảnh chụp màn hình bị hỏng giữa chừng thì bot chụp lại một lần thay vì bỏ tác vụ."
+    ]
+  },
+  {
     "date": "01/01/2027",
     "items": [
       "Khai phá: không thấy đường đi tiếp thì bot dò lại một lần, vẫn không thấy thì lưu ảnh và quay lại sau 30 phút. Trước đây đội xây có thể nằm không nhiều giờ.",

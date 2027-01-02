@@ -288,14 +288,17 @@ class PhoneFarmAdapter(DeviceAdapter):
             self._CAPTURE_COST[self.serial]["raw"] = float("inf")
             started = time.perf_counter()
 
-        res = self._run_adb_cmd(["exec-out", "screencap", "-p"], timeout=12)
-        if res.returncode != 0 or not res.stdout:
-            raise RuntimeError(f"Loi chup screencap tren {self.serial}: {res.stderr.decode('utf-8', errors='ignore')}")
+        for attempt in range(2):             # now and then a picture arrives cut off (2027-01-01, 2027-01-02)
+            res = self._run_adb_cmd(["exec-out", "screencap", "-p"], timeout=12)
+            if res.returncode != 0 or not res.stdout:
+                raise RuntimeError(f"Loi chup screencap tren {self.serial}: {res.stderr.decode('utf-8', errors='ignore')}")
 
-        _t_dec = time.perf_counter()
-        img_np = np.frombuffer(res.stdout, np.uint8)
-        img_bgr = cv2.imdecode(img_np, cv2.IMREAD_COLOR)
-        _timing_record("png_decode", time.perf_counter() - _t_dec)
+            _t_dec = time.perf_counter()
+            img_np = np.frombuffer(res.stdout, np.uint8)
+            img_bgr = cv2.imdecode(img_np, cv2.IMREAD_COLOR)
+            _timing_record("png_decode", time.perf_counter() - _t_dec)
+            if img_bgr is not None:
+                break
         if img_bgr is None:
             raise RuntimeError(f"Khong the decode anh PNG tu screencap (bytes={len(res.stdout)})")
 

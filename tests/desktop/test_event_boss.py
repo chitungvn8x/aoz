@@ -493,3 +493,22 @@ def test_new_officer_row_is_not_the_skill_panel():
     """"Le bao tan chi huy" in the event list read like "Ky nang chi huy": the list was closed five times (phone 4)."""
     img = frame("events_new_officer")
     assert eb.classify(img, eb.read_text(img)) == eb.Page.EVENTS
+
+
+def test_city_below_level_9_is_told_at_once():
+    """Longan (Lv.8), 2027-01-02: "Tan cong 1 lan" was pressed eight times before giving up."""
+    class LowCity(Game):
+        pressed = 0
+
+        def capture_game_area(self):
+            return frame("attack_low_level") if self.page == "attack" and self.pressed else super().capture_game_area()
+
+        def click(self, x, y):
+            if self.page == "attack":
+                self.pressed += 1
+            else:
+                super().click(x, y)
+
+    game = LowCity(left=10)
+    result, _ = play(game)
+    assert (result.status, result.attacks, game.pressed) == ("FAILED", 0, 1) and "Lv.9" in result.summary

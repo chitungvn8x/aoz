@@ -2451,8 +2451,23 @@ class BuildingUpgradeTask:
             self._is_main_city_screen,
             "Main City (Post-World Map)",
             max_popup_dismissals=3,
-            timeout=timeout,
+            timeout=min(timeout, 12.0),
         )
+        if not ok_city2 and err_city2 == BuildingUpgradeResult.SCREEN_TRANSITION_TIMEOUT:
+            # A lost tap: the phone stood on the World Map for a minute (Kiwano, Cantaloupe, 2027-01-02).
+            sc_lost = self._capture_screen()
+            lost = sc_lost is not None and self._is_world_map_screen(sc_lost)
+            if lost:
+                logger.info("[ZONE00_RESET] Still on the World Map: tapping the city once more")
+                self._click_norm(castle_match[0], castle_match[1])
+                self.sleep_fn(3.0)
+            if lost or timeout > 12.0:
+                ok_city2, err_city2 = self._verify_screen_with_popup_handling(
+                    self._is_main_city_screen,
+                    "Main City (Post-World Map)",
+                    max_popup_dismissals=3,
+                    timeout=timeout if lost else timeout - 12.0,
+                )
         if not ok_city2:
             logger.warning("Main City could not be verified after World Map toggle: %s", err_city2)
             self._result = BuildingUpgradeResult.RESET_TO_MAIN_ZONE_FAILED

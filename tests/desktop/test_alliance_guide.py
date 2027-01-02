@@ -173,3 +173,11 @@ def test_wait_reports_how_long_the_map_is_covered(monkeypatch):
         phone, 1, timeout=100, sleep_fn=lambda s: now.__setitem__(0, now[0] + s),
         world_map_check=lambda _sc: len(seen) >= 3, on_covered=lambda _sc, s: seen.append(s))
     assert ok and count == 0 and seen == [0.0, 5.0, 10.0]
+
+
+def test_skip_button_with_a_bright_map_behind_it():
+    """Jackfruit, 2027-01-02: the glass button over the sand of the World Map was not found, the game was restarted."""
+    page = shot("dialog_map")
+    assert guide.find_faded_skip(page) == (358, 36)
+    for other in ("bag_map", "bag_city", "tab", "after", "no_alliance", "grass_map", "first_kill"):
+        assert guide.find_skip_letters(shot(other)) is None

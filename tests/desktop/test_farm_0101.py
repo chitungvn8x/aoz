@@ -79,6 +79,19 @@ def test_lost_plot_ends_the_run_with_the_reason():
     assert result == ce.CityExpansionResult.INSUFFICIENT_RESOURCES and "cần thêm lính" or "can them linh" in \
         task.last_result().summary, (task.last_result(), game.log)
     assert game.log.count("clear>stronger") == 1
+    assert task.last_result().payload["needs_troops"] is True
+
+
+def test_soldiers_are_recruited_after_a_lost_plot():
+    """Longan, 2027-01-02: the hall waited for a plot, the army task for the hall."""
+    from aoz_desktop.runtime.run_flow import RunFlow
+    flow = RunFlow.__new__(RunFlow)
+    flow._filler_now = None
+    flow.profile_service = SimpleNamespace(storage=None)
+    for needs_troops in (False, True):
+        flow._note_task_run("a", "city_expansion_task", SimpleNamespace(
+            result_type="INSUFFICIENT_RESOURCES", success=True, telemetry={"needs_troops": needs_troops}))
+        assert flow._main_short["a"] is not needs_troops
 
 
 def test_plot_opened_by_mistake_is_left_alone():
@@ -206,3 +219,29 @@ def test_lower_levels_are_bounded():
 def test_an_open_level_stays_the_level_the_user_chose():
     result, levels = _locked_level(None, repeat(R.MONSTER_NOT_FOUND))
     assert levels == [13] and result.terminal_reason == R.MONSTER_NOT_FOUND
+
+
+def test_lock_line_that_only_reads_at_a_small_scale():
+    """Guava, 2027-01-02: no way on was found although "Cap chu thanh dat Lv.13" stood on the plot."""
+    img = cv2.imread(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "city_expansion", "lock_label_s10.png"))
+    x, y = ce.find_lock_label(img)
+    assert 240 <= x <= 300 and 355 <= y <= 380
+
+
+@pytest.mark.parametrize("cut_off, shots", [(1, 2), (2, 2)])
+def test_a_picture_that_arrives_cut_off_is_taken_once_more(cut_off, shots):
+    from phone_farm_adapter import PhoneFarmAdapter
+    good = cv2.imencode(".png", np.full((40, 20, 3), 90, np.uint8))[1].tobytes()
+    asked = []
+    phone = PhoneFarmAdapter.__new__(PhoneFarmAdapter)
+    phone.serial = "test"
+    phone._pick_capture_method = lambda: "png"
+    phone._record_capture_cost = lambda *a: None
+    phone._run_adb_cmd = lambda cmd, timeout: asked.append(cmd) or SimpleNamespace(
+        returncode=0, stderr=b"", stdout=b"no picture" if len(asked) <= cut_off else good)
+    if cut_off == 1:
+        assert phone.capture_raw().shape == (40, 20, 3)
+    else:
+        with pytest.raises(RuntimeError):
+            phone.capture_raw()
+    assert len(asked) == shots

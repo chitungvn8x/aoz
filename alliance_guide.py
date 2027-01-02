@@ -83,6 +83,28 @@ def is_shown(img: Optional[np.ndarray]) -> bool:
     return find_step(img) is not None or find_move_cancel(img) is not None
 
 
+def _skip_letters(img: np.ndarray) -> np.ndarray:
+    b, g, r = (img[:, :, k].astype(np.int16) for k in range(3))
+    return ((np.minimum(b, g) - r >= 18) & (g >= 95)).astype(np.float32)
+
+
+def find_skip_letters(page: np.ndarray, threshold: float = .62) -> Optional[Point]:
+    """"Bỏ qua" by the colour of its letters alone: the button is glass and a bright map shines through it.
+
+    2027-01-02 on Jackfruit: .54 as a picture, .71 by its letters. 531 other screens stay below .42.
+    """
+    button = _template("btn_dialog_skip.png")
+    if button is None:
+        return None
+    letters = _skip_letters(button[6:25, 14:60])
+    x0 = 320
+    area = _skip_letters(page[15:58, x0:])
+    if area.shape[0] < letters.shape[0] or area.shape[1] < letters.shape[1] or area.std() == 0:
+        return None
+    _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(area, letters, cv2.TM_CCOEFF_NORMED))
+    return (x0 + loc[0] + letters.shape[1] // 2, 15 + loc[1] + letters.shape[0] // 2) if score >= threshold else None
+
+
 def find_faded_skip(img: Optional[np.ndarray]) -> Optional[Point]:
     """"Bỏ qua" of a character dialog while it is half transparent: read instead of compared."""
     if not _usable(img):
@@ -93,6 +115,9 @@ def find_faded_skip(img: Optional[np.ndarray]) -> Optional[Point]:
     panel = page[int(.87 * page.shape[0]):]
     if panel.mean() > 75 or page.std() < 3:
         return None
+    letters = find_skip_letters(page)
+    if letters is not None:
+        return letters[0], letters[1] + top
     try:
         from screen_text import read_text
         text = read_text(page, (.7, 0, 1, .1), 3)

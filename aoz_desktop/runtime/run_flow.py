@@ -108,7 +108,10 @@ class RunFlow:
             telemetry = dict(getattr(res, "telemetry", None) or {})
             result = str(getattr(res, "result_type", "") or "").upper()
             if key in ("city_expansion_task", "building_upgrade_task"):
-                short = result in SHORT_OF_RESOURCES or bool(telemetry.get("main_short"))
+                # A plot lost for want of soldiers waits for the army task; putting that off locks the city for good
+                # (Longan, 2027-01-02).
+                short = (result in SHORT_OF_RESOURCES and not telemetry.get("needs_troops")) \
+                    or bool(telemetry.get("main_short"))
                 if short or res.success:
                     self._main_short = {**(self._main_short or {}), account_id: short}
             ledger = RunLedger(self.profile_service.storage, account_id)

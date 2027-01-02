@@ -134,3 +134,32 @@ def test_level_0_with_unreadable_padlocks_tries_downwards(monkeypatch):
 def test_a_slot_that_stays_idle_does_not_loop():
     task = Run(["camp_4_locked"] * 50, target_level=1)
     assert task.run_recruitment().success and len(task.pressed) == 8
+
+
+def test_level_4_without_a_recruit_button_falls_back_to_the_chosen_level():
+    """Apricot, 2027-01-02: the tab was open, the button was not found, and nothing was recruited at all."""
+    task = Run(["workshop_all_open", "camp_4_locked"], target_level=2, auto_level_4=True)
+    press = task._click_recruit
+    task._click_recruit = lambda: task.tab != 4 and press()
+    assert task.run_recruitment().success and task.pressed == [2, 2]
+
+
+@pytest.mark.parametrize("unread, opened", [(0, True), (2, True), (9, False)])
+def test_the_drawer_is_looked_for_again_while_the_screen_changes(unread, opened):
+    class Opening(at.ArmyTask):
+        looks, tapped = 0, False
+
+        def _capture(self): return frame("camp_4_locked")
+
+        def _detect_state(self, ss):
+            self.looks += 1
+            if self.looks <= unread:
+                return at.ArmyState.UNKNOWN
+            return at.ArmyState.ARMY_MENU_OPEN if self.tapped else at.ArmyState.ENTRY
+
+        def _click_strip_offset(self, name, offset, ss):
+            self.tapped = True
+            return True
+
+    task = Opening(object(), at.ArmyConfig())
+    assert task._open_army_menu() is opened and task.looks <= 6

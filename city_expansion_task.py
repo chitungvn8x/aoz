@@ -496,7 +496,8 @@ def find_titan_icon(img: np.ndarray) -> Optional[Tuple[int, int]]:
 
 def find_lock_label(img: np.ndarray) -> Optional[Tuple[int, int]]:
     """Dong 'Cap chu thanh dat Lv.X' tren o dat bi khoa; bam vao do thi camera ve Chu thanh."""
-    for scale in (3, 4):
+    # Guava, 2027-01-02: the line stood there plainly, 3 and 4 read nothing at all, 2 and 2.5 read it.
+    for scale in (3, 4, 2, 2.5):
         hit = read_text(img, (.2, .22, .95, .60), scale).find("cap chu thanh dat", threshold=.62)
         if hit:
             return round(hit.center[0]), round(hit.center[1])
@@ -888,6 +889,7 @@ class CityExpansionTask:
 
     def _reset_flow(self) -> None:
         self._expect: Optional[str] = None   # PLOT | TARGET | MENU | BUILD
+        self._needs_troops = False           # thua tran danh o dat ma cong trinh dang doi: tuyen linh, dung hoan
         self._just_built = False
         self._help_looks = 0                 # so lan da tim ban tay nho lien minh giup truoc khi mo bang doi xay
         self._help_taps: List[Tuple[int, int]] = []
@@ -1015,6 +1017,7 @@ class CityExpansionTask:
              "tap_points": {">".join(hop): n for hop, n in self._good_taps.items()},
              "side_job_until": self._side_until, "side_wait_until": self._side_wait, "side_memory": self._side_memory,
              "side_only": bool(getattr(self.config, "side_only", None)),
+             "needs_troops": self._needs_troops,
              "target_reached": result == CityExpansionResult.TARGET_LEVEL_REACHED}, None if ok else f"ERR-CE-{result.value}",
             self._wake_at if ok else None)
         self._log("DONE", f"{result.value}: {summary} {self.stats}")
@@ -1346,6 +1349,7 @@ class CityExpansionTask:
 
     def _on_clear_lost(self, img, text) -> None:
         if self._plot_taps and self._finish is None:
+            self._needs_troops = True
             self._finish = _Stop(CityExpansionResult.INSUFFICIENT_RESOURCES,
                                  "Cong trinh doi mot o dat nhung danh thua: can them linh")
         ok = text.find("duoc", (.25, .54, .75, .80), .7)

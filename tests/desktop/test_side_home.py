@@ -135,6 +135,26 @@ def test_young_city_is_brought_back_to_the_main_hall():
     assert task._last_screen is game.pictures["home"]
 
 
+def test_a_lost_tap_on_the_world_map_is_repeated(monkeypatch):
+    """Kiwano and Cantaloupe, 2027-01-02: the phone stood on the World Map for a minute, the recruiting run failed."""
+    import building_upgrade_task as module
+    clock = [0.0]
+    monkeypatch.setattr(module.time, "time", lambda: clock[0])
+    task = make_task()
+    task.sleep_fn = lambda s: clock.__setitem__(0, clock[0] + s)
+    game = Game(task)
+    tap, lost = task._click_norm, []
+
+    def click(x, y):
+        if game.now == "world" and not lost:
+            lost.append(1)
+        else:
+            tap(x, y)
+    task._click_norm = click
+    assert task.reset_to_main_zone() is True
+    assert lost and game.did[:3] == ["toggle", "toggle", "label"] and clock[0] < 60
+
+
 def test_reset_gives_up_when_the_hall_cannot_be_reached(monkeypatch):
     import building_upgrade_task as module
     clock = [0.0]
